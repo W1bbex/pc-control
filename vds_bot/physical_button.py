@@ -3,6 +3,7 @@
 import logging
 import threading
 import time
+import uuid
 
 LOG = logging.getLogger("pc-control-bot.physical_button")
 
@@ -243,39 +244,29 @@ class PhysicalButtonManager:
         return {"inline_keyboard": keyboard}
 
     def start_save_password(self, seq, chat_id, message_id=None):
-        cmd_id = self.mqtt.publish_esp_action("SET_PHYSICAL_PASSWORD", value=seq)
-        if not cmd_id:
-            self.ui.send_message(chat_id, "❌ Не удалось отправить команду в ESP (MQTT недоступен).", reply_markup=self.physical_control_markup(), message_id=message_id)
-            return None
-        with self._lock:
-            self.pending_command_id = cmd_id
-            self.pending_password_value = seq
-            self.pending_action_kind = "save"
-        self.ui.send_message(chat_id, "⏳ Сохраняю пароль в ESP...", message_id=message_id)
-        return cmd_id
+        return self._start_password_action("SET_PHYSICAL_PASSWORD", seq, "save", chat_id, message_id, "Сохраняю пароль в ESP...")
 
     def start_delete_password(self, chat_id, message_id=None):
-        cmd_id = self.mqtt.publish_esp_action("DELETE_PHYSICAL_PASSWORD")
-        if not cmd_id:
-            self.ui.send_message(chat_id, "❌ Не удалось отправить команду в ESP (MQTT недоступен).", reply_markup=self.physical_control_markup(), message_id=message_id)
-            return None
-        with self._lock:
-            self.pending_command_id = cmd_id
-            self.pending_password_value = None
-            self.pending_action_kind = "delete"
-        self.ui.send_message(chat_id, "⏳ Удаляю пароль из ESP...", message_id=message_id)
-        return cmd_id
+        return self._start_password_action("DELETE_PHYSICAL_PASSWORD", None, "delete", chat_id, message_id, "Удаляю пароль из ESP...")
 
     def start_unlock_input(self, chat_id, message_id=None):
-        cmd_id = self.mqtt.publish_esp_action("UNLOCK_PHYSICAL_INPUT")
-        if not cmd_id:
-            self.ui.send_message(chat_id, "❌ Не удалось отправить команду в ESP (MQTT недоступен).", reply_markup=self.physical_control_markup(), message_id=message_id)
-            return None
+        return self._start_password_action("UNLOCK_PHYSICAL_INPUT", None, "unlock_input", chat_id, message_id, "Снимаю блокировку физической кнопки...")
+
+    def _start_password_action(self, action, value, kind, chat_id, message_id, status):
+        cmd_id = f"esp-{uuid.uuid4().hex}"
         with self._lock:
             self.pending_command_id = cmd_id
-            self.pending_password_value = None
-            self.pending_action_kind = "unlock_input"
-        self.ui.send_message(chat_id, "⏳ Снимаю блокировку физической кнопки...", message_id=message_id)
+            self.pending_password_value = value
+            self.pending_action_kind = kind
+        self.ui.send_message(chat_id, status, message_id=message_id)
+        sent_id = self.mqtt.publish_esp_action(action, value=value, command_id=cmd_id)
+        if not sent_id:
+            with self._lock:
+                if self.pending_command_id == cmd_id:
+                    self.pending_command_id = None
+                    self.pending_password_value = None
+            self.ui.send_message(chat_id, "Не удалось отправить команду в ESP. MQTT недоступен.", reply_markup=self.physical_control_markup(), message_id=message_id)
+            return None
         return cmd_id
 
     def handle_command_timeout(self, cmd_id, chat_id):

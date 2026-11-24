@@ -388,9 +388,9 @@ class DummyApp:
         self.mqtt = self
         self.desktop_status = "online"
 
-    def publish_desktop_action(self, action, args=None):
+    def publish_desktop_action(self, action, args=None, command_id=None):
         self.published_actions.append((action, args))
-        return f"cmd_{len(self.published_actions)}"
+        return command_id or f"cmd_{len(self.published_actions)}"
 
     def answer_callback(self, cb_id, text=None, alert=False):
         self.answered_callbacks.append((cb_id, text, alert))

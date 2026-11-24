@@ -101,12 +101,12 @@ class MockMqttGateway:
         return cmd_id
 
     def publish_system_action(self, action, args=None, **kwargs):
-        cmd_id = f"sys-mock-{len(self.published_messages)}"
+        cmd_id = kwargs.get("command_id") or f"sys-mock-{len(self.published_messages)}"
         self.published_messages.append(("system", action, args, cmd_id))
         return cmd_id
 
     def publish_desktop_action(self, action, args=None, **kwargs):
-        cmd_id = f"desk-mock-{len(self.published_messages)}"
+        cmd_id = kwargs.get("command_id") or f"desk-mock-{len(self.published_messages)}"
         self.published_messages.append(("desktop", action, args, cmd_id))
         return cmd_id
 

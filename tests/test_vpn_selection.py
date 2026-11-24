@@ -347,7 +347,9 @@ def test_reboot_unlock_flow_lifecycle():
     app.power_flow.on_system_session_update("login_screen", ALLOWED_USER_ID)
 
     assert app.power_flow.stage == PowerFlowStage.UNLOCKING
-    assert app.power_flow.pending_unlock_command_id == "cmd-unlock-1"
+    unlock_id = app.power_flow.pending_unlock_command_id
+    assert unlock_id
+    mqtt.publish_system_action.assert_called_with("unlock", command_id=unlock_id)
 
     # Simulate unlock success
     mqtt.system_session = "unlocked"
@@ -391,7 +393,7 @@ def test_reboot_with_preselected_vpn_starts_workspace_after_new_login(vpn):
     mqtt.system_status = "online"
     mqtt.system_session = "login_screen"
     flow.on_system_session_update("login_screen", ALLOWED_USER_ID)
-    mqtt.publish_system_action.assert_called_with("unlock")
+    mqtt.publish_system_action.assert_called_with("unlock", command_id=flow.pending_unlock_command_id)
     flow.on_workspace_start_cb.assert_not_called()
 
     mqtt.system_session = "unlocked"

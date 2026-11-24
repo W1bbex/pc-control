@@ -115,6 +115,7 @@ class PowerSchedulerMixin:
         telem_age = self.monitoring.telemetry_age()
         app_lock = get_app_state_lock(self)
         with app_lock:
+            pending_id = getattr(self, "pending_shutdown_cmd_id", None)
             p_started = getattr(self, "pending_shutdown_started_at", None)
             s_offline = getattr(self, "shutdown_offline_detected_at", None)
             ack = getattr(self, "shutdown_acknowledged", False)
@@ -137,17 +138,30 @@ class PowerSchedulerMixin:
         ):
             if s_offline is None:
                 with app_lock:
-                    self.shutdown_offline_detected_at = now
+                    if (pending_id and self.pending_shutdown_cmd_id == pending_id
+                            and self.shutdown_offline_detected_at is None
+                            and self.shutdown_acknowledged):
+                        self.shutdown_offline_detected_at = now
                 LOG.info("Shutdown criteria met, starting sustain window (20s) at %s", now)
             elif (now - float(s_offline)) >= 20.0:
-                LOG.info("Shutdown criteria sustained for >= 20s. Confirming SHUTDOWN_OBSERVED.")
-                self.mqtt.health.set_shutdown_observed(ttl=3600.0, now=now)
-                self._clear_pending_shutdown()
-                return True
+                with app_lock:
+                    if not pending_id or getattr(self, "pending_shutdown_cmd_id", None) != pending_id:
+                        return False
+                    if self.pending_shutdown_started_at != p_started or not self.shutdown_acknowledged:
+                        return False
+                    if self.shutdown_offline_detected_at != s_offline:
+                        return False
+                    LOG.info("Shutdown criteria sustained for >= 20s. Confirming SHUTDOWN_OBSERVED.")
+                    self.mqtt.health.set_shutdown_observed(ttl=3600.0, now=now)
+                    self._clear_pending_shutdown()
+                    return True
         else:
-            if self.shutdown_offline_detected_at is not None:
-                LOG.info("Shutdown criteria broken, resetting sustain window")
-                self.shutdown_offline_detected_at = None
+            with app_lock:
+                if (pending_id and self.pending_shutdown_cmd_id == pending_id
+                        and self.shutdown_offline_detected_at == s_offline
+                        and s_offline is not None):
+                    LOG.info("Shutdown criteria broken, resetting sustain window")
+                    self.shutdown_offline_detected_at = None
 
         return False
 

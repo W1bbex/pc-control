@@ -336,7 +336,12 @@ class MqttDispatcherMixin:
                 elif result != "progress":
                     LOG.warning("Workspace setup %s ACK received: %s", result, ack_data)
                     self.workspace_execution_result = result or "failed"
+                    self.workspace_execution_data = ack_data
                     self.workspace_executed_event.set()
+                    for attr in ("vpn_ready_event", "happ_ready_event"):
+                        event = getattr(self, attr, None)
+                        if event:
+                            event.set()
 
             # Minimize ACK tracking
             pending_min = getattr(self, "pending_minimize_cmd_id", None)
@@ -345,9 +350,12 @@ class MqttDispatcherMixin:
                 self.minimize_ack_result = result
                 self.minimize_ack_event.set()
 
-            pending_telemetry = getattr(self, "pending_telemetry_cmd_ids", {})
-            if cmd_id in pending_telemetry:
-                target = pending_telemetry.pop(cmd_id)
+            with getattr(self, "state_lock", threading.RLock()):
+                pending_telemetry = getattr(self, "pending_telemetry_cmd_ids", {})
+                target = pending_telemetry.pop(cmd_id, None)
+                if target is not None:
+                    getattr(self, "pending_cmd_timestamps", {}).pop(cmd_id, None)
+            if target is not None:
                 if isinstance(target, tuple):
                     req_chat_id, req_msg_id = target
                 else:
@@ -364,9 +372,12 @@ class MqttDispatcherMixin:
                         message_id=req_msg_id,
                     )
 
-            pending_ag = getattr(self, "pending_antigravity_cmd_ids", {})
-            if cmd_id in pending_ag:
-                target = pending_ag.pop(cmd_id)
+            with getattr(self, "state_lock", threading.RLock()):
+                pending_ag = getattr(self, "pending_antigravity_cmd_ids", {})
+                target = pending_ag.pop(cmd_id, None)
+                if target is not None:
+                    getattr(self, "pending_cmd_timestamps", {}).pop(cmd_id, None)
+            if target is not None:
                 req_chat_id, req_msg_id, action_kind = target
 
                 if action_kind == "list":

@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import logging
 import threading
 import time
+import uuid
 
 try:
     from zoneinfo import ZoneInfo
@@ -205,15 +206,19 @@ def route_monitoring_callback(app, data: str, chat_id: int, message_id: int, cal
         if getattr(app.mqtt, "desktop_status", None) != "online":
             app.ui.answer_callback(callback_id, "Desktop-агент пока недоступен — свежую телеметрию получить нельзя.", alert=True)
             return True
-        cmd_id = app.mqtt.publish_desktop_action("telemetry")
-        if cmd_id:
+        cmd_id = f"desk-{uuid.uuid4().hex}"
+        with getattr(app, "state_lock", threading.RLock()):
+            app.pending_telemetry_cmd_ids[cmd_id] = (chat_id, message_id)
+            if not hasattr(app, "pending_cmd_timestamps"):
+                app.pending_cmd_timestamps = {}
+            app.pending_cmd_timestamps[cmd_id] = time.time()
+        sent_id = app.mqtt.publish_desktop_action("telemetry", command_id=cmd_id)
+        if sent_id:
             app.ui.answer_callback(callback_id, "Обновляю состояние...")
-            with getattr(app, "state_lock", threading.RLock()):
-                app.pending_telemetry_cmd_ids[cmd_id] = (chat_id, message_id)
-                if not hasattr(app, "pending_cmd_timestamps"):
-                    app.pending_cmd_timestamps = {}
-                app.pending_cmd_timestamps[cmd_id] = time.time()
         else:
+            with getattr(app, "state_lock", threading.RLock()):
+                app.pending_telemetry_cmd_ids.pop(cmd_id, None)
+                app.pending_cmd_timestamps.pop(cmd_id, None)
             app.ui.answer_callback(callback_id, "❌ Не удалось запросить телеметрию: сбой MQTT", alert=True)
         return True
 

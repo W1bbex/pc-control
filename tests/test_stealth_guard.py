@@ -631,7 +631,8 @@ def test_stealth_overlay_extraneous_key_resets_hotkey_sequence():
     overlay = StealthOverlay(hotkey="Win+W+1")
     overlay.stop = MagicMock()
 
-    with patch.object(overlay, "_are_modifiers_matching", return_value=True):
+    with patch.object(overlay, "_are_modifiers_matching", return_value=True), \
+         patch("core.stealth_guard.user32.GetAsyncKeyState", return_value=0):
         _send_mock_key(overlay, 0x57, is_up=False)
         _send_mock_key(overlay, 0x57, is_up=True)
         assert overlay._seq_idx == 1

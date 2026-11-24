@@ -307,7 +307,9 @@ def test_physical_button_none_attempts_and_delete_confirm():
     mqtt.publish_esp_action.assert_not_called()
 
     route_physical_callback(app, "physical_password_delete_confirm", 123, 55, "cb2")
-    mqtt.publish_esp_action.assert_called_once_with("DELETE_PHYSICAL_PASSWORD")
+    mqtt.publish_esp_action.assert_called_once_with(
+        "DELETE_PHYSICAL_PASSWORD", value=None, command_id=pb.pending_command_id,
+    )
 
 
 def test_console_service_respects_html_escaped_4096_limit():

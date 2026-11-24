@@ -5,6 +5,7 @@ import hashlib
 import logging
 import threading
 import time
+import uuid
 from typing import Optional
 
 LOG = logging.getLogger("pc-control-bot.routers.antigravity")
@@ -18,6 +19,17 @@ def _register_ag_cmd(app, cmd_id: str, item: tuple) -> None:
             app.pending_cmd_timestamps = {}
         app.pending_antigravity_cmd_ids[cmd_id] = item
         app.pending_cmd_timestamps[cmd_id] = time.time()
+
+
+def _publish_ag_cmd(app, action, args, item):
+    cmd_id = f"desk-{uuid.uuid4().hex}"
+    _register_ag_cmd(app, cmd_id, item)
+    sent_id = app.mqtt.publish_desktop_action(action, args, command_id=cmd_id)
+    if not sent_id:
+        with getattr(app, "state_lock", threading.RLock()):
+            app.pending_antigravity_cmd_ids.pop(cmd_id, None)
+            app.pending_cmd_timestamps.pop(cmd_id, None)
+    return sent_id
 
 
 def _resolve_account_id(app, account_id: str) -> str:
@@ -115,7 +127,7 @@ def open_antigravity_menu(app, chat_id: int, message_id: Optional[int] = None) -
         )
         return
 
-    cmd_id = app.mqtt.publish_desktop_action("antigravity_list", {})
+    cmd_id = _publish_ag_cmd(app, "antigravity_list", {}, (chat_id, message_id, "list"))
     if not cmd_id:
         app.ui.send_message(
             chat_id,
@@ -124,7 +136,6 @@ def open_antigravity_menu(app, chat_id: int, message_id: Optional[int] = None) -
             message_id=message_id,
         )
         return
-    _register_ag_cmd(app, cmd_id, (chat_id, message_id, "list"))
 
 
 def _back_markup(app, target: str) -> dict:
@@ -145,11 +156,10 @@ def switch_antigravity_account(app, chat_id: int, account_id: str, message_id: O
         app.ui.send_message(chat_id, "❌ Desktop-агент не в сети. Невозможно сменить профиль.", reply_markup=back_markup, message_id=message_id)
         return
 
-    cmd_id = app.mqtt.publish_desktop_action("antigravity_switch", {"account_id": account_id, "restart": True})
+    cmd_id = _publish_ag_cmd(app, "antigravity_switch", {"account_id": account_id, "restart": True}, (chat_id, message_id, "switch"))
     if not cmd_id:
         app.ui.send_message(chat_id, "❌ Не удалось отправить команду переключения: MQTT недоступен.", reply_markup=back_markup, message_id=message_id)
         return
-    _register_ag_cmd(app, cmd_id, (chat_id, message_id, "switch"))
 
 
 def restart_antigravity_ide(app, chat_id: int, message_id: Optional[int] = None) -> None:
@@ -163,11 +173,10 @@ def restart_antigravity_ide(app, chat_id: int, message_id: Optional[int] = None)
         app.ui.send_message(chat_id, "❌ Desktop-агент не в сети.", reply_markup=back_markup, message_id=message_id)
         return
 
-    cmd_id = app.mqtt.publish_desktop_action("antigravity_restart", {})
+    cmd_id = _publish_ag_cmd(app, "antigravity_restart", {}, (chat_id, message_id, "restart"))
     if not cmd_id:
         app.ui.send_message(chat_id, "❌ Не удалось отправить команду перезапуска IDE: MQTT недоступен.", reply_markup=back_markup, message_id=message_id)
         return
-    _register_ag_cmd(app, cmd_id, (chat_id, message_id, "restart"))
 
 
 def export_antigravity_accounts(app, chat_id: int) -> None:
@@ -179,11 +188,10 @@ def export_antigravity_accounts(app, chat_id: int) -> None:
         app.ui.send_message(chat_id, "❌ Desktop-агент не в сети.", reply_markup={"inline_keyboard": [app.ui.back_button("menu")]})
         return
 
-    cmd_id = app.mqtt.publish_desktop_action("antigravity_export", {})
+    cmd_id = _publish_ag_cmd(app, "antigravity_export", {}, (chat_id, None, "export"))
     if not cmd_id:
         app.ui.send_message(chat_id, "❌ Не удалось отправить команду экспорта: MQTT недоступен.", reply_markup={"inline_keyboard": [app.ui.back_button("menu")]})
         return
-    _register_ag_cmd(app, cmd_id, (chat_id, None, "export"))
 
 
 def heal_antigravity(app, chat_id: int, message_id: Optional[int] = None) -> None:
@@ -198,11 +206,6 @@ def heal_antigravity(app, chat_id: int, message_id: Optional[int] = None) -> Non
         app.ui.send_message(chat_id, "❌ Desktop-агент не в сети. Лечение недоступно при выключенном ПК.", reply_markup=back_markup, message_id=message_id)
         return
 
-    cmd_id = app.mqtt.publish_desktop_action("heal_antigravity", {"attempts": 3})
-    if not cmd_id:
-        app.ui.send_message(chat_id, "❌ Не удалось запустить лечение: MQTT недоступен.", reply_markup=back_markup, message_id=message_id)
-        return
-    _register_ag_cmd(app, cmd_id, (chat_id, message_id, "heal"))
     app.ui.send_message(
         chat_id,
         "🔄 <b>Запущено авто-лечение Antigravity & VPN:</b>\n"
@@ -213,3 +216,6 @@ def heal_antigravity(app, chat_id: int, message_id: Optional[int] = None) -> Non
         reply_markup=back_markup,
         message_id=message_id,
     )
+    cmd_id = _publish_ag_cmd(app, "heal_antigravity", {"attempts": 3}, (chat_id, message_id, "heal"))
+    if not cmd_id:
+        app.ui.send_message(chat_id, "❌ Не удалось запустить лечение: MQTT недоступен.", reply_markup=back_markup, message_id=message_id)

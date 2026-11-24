@@ -5,9 +5,11 @@ Handles launching applications, VPN connectivity verification, and progress repo
 """
 
 import inspect
+import html
 import logging
 import threading
 import time
+import uuid
 
 try:
     from .telegram_ui import ICONS
@@ -354,13 +356,15 @@ class WorkspaceRunnerMixin:
 
             # Issue launch_app command to agent.py
             ws_id = workspace_id or f"desk-ws-{int(time.time())}"
-            cmd_id = self.mqtt.publish_desktop_action(
+            cmd_id = f"desk-{uuid.uuid4().hex}"
+            self.active_workspace_cmd_id = cmd_id
+            sent_id = self.mqtt.publish_desktop_action(
                 "launch_app",
                 {"app": "Рабочий сетап", "workspace_id": ws_id, "vpn": active_vpn},
                 timeout=120,
+                command_id=cmd_id,
             )
-            self.active_workspace_cmd_id = cmd_id
-            if not cmd_id:
+            if not sent_id:
                 LOG.error("Failed to publish launch_app action to MQTT broker")
                 error_text = render_checklist() + "\n\n<b>Не удалось отправить команду запуска в MQTT.</b>\nПроверь статус соединения с брокером."
                 error_markup = {
@@ -386,7 +390,8 @@ class WorkspaceRunnerMixin:
             vpn_step_id = "incy_vpn" if active_vpn == "incy" else "happ_vpn"
             vpn_name = "INCY" if active_vpn == "incy" else "Happ"
 
-            if (not vpn_ready and (vpn_event and not vpn_event.is_set())) or self.app_statuses.get(vpn_step_id) in ("❌", "❌ Ошибка VPN"):
+            terminal_failure = self.workspace_execution_result not in (None, "executed")
+            if not terminal_failure and ((not vpn_ready and (vpn_event and not vpn_event.is_set())) or self.app_statuses.get(vpn_step_id) in ("❌", "❌ Ошибка VPN")):
                 self.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
                 self.app_statuses[vpn_step_id] = "❌ Ошибка VPN"
                 error_text = render_checklist() + f"\n\n<b>Не удалось подтвердить подключение {vpn_name} (VPN).</b>\nЗапуск зависимых приложений отменён в целях безопасности."
@@ -428,6 +433,9 @@ class WorkspaceRunnerMixin:
             if not ws_executed or self.workspace_execution_result != "executed":
                 self.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
                 error_text = render_checklist() + "\n\n<b>Ошибка выполнения рабочего сетапа.</b>\nDesktop-агент сообщил о сбое или запуск превысил таймаут."
+                if self.workspace_execution_result:
+                    reason = self.workspace_execution_data.get("error") or self.workspace_execution_result
+                    error_text += f"\nПричина: {html.escape(str(reason))}"
                 error_markup = {
                     "inline_keyboard": [
                         [{"text": "Повторить сетап", "style": "primary", "icon_custom_emoji_id": ICONS.get("refresh"), "callback_data": "workspace_start_direct"}],
@@ -464,9 +472,10 @@ class WorkspaceRunnerMixin:
             # 4. Standalone minimize_all and wait for ACK (only if not already minimized by agent)
             already_minimized = self.workspace_execution_data.get("desktop_minimized") is True
             if not already_minimized:
-                min_cmd_id = self.mqtt.publish_desktop_action("minimize_all", {"verify_codex": True})
+                min_cmd_id = f"desk-{uuid.uuid4().hex}"
                 self.pending_minimize_cmd_id = min_cmd_id
-                min_ack_received = self._wait_event_or_cancel(self.minimize_ack_event, 10.0) if min_cmd_id else False
+                sent_id = self.mqtt.publish_desktop_action("minimize_all", {"verify_codex": True}, command_id=min_cmd_id)
+                min_ack_received = self._wait_event_or_cancel(self.minimize_ack_event, 10.0) if sent_id else False
 
                 if self.workspace_cancel_event.is_set():
                     LOG.info("Runner thread detected cancellation during minimize_all wait. Halting.")
@@ -613,13 +622,15 @@ class WorkspaceRunnerMixin:
 
             # 1. Issue launch_app command to agent.py
             ws_id = workspace_id or f"game-ws-{int(time.time())}"
-            cmd_id = self.mqtt.publish_desktop_action(
+            cmd_id = f"desk-{uuid.uuid4().hex}"
+            self.active_workspace_cmd_id = cmd_id
+            sent_id = self.mqtt.publish_desktop_action(
                 "launch_app",
                 {"app": scenario_name, "workspace_id": ws_id, "vpn": active_vpn},
                 timeout=120,
+                command_id=cmd_id,
             )
-            self.active_workspace_cmd_id = cmd_id
-            if not cmd_id:
+            if not sent_id:
                 LOG.error("Failed to publish launch_app for game scenario to MQTT broker")
                 error_text = render_checklist() + "\n\n<b>Не удалось отправить команду запуска в MQTT.</b>\nПроверь статус соединения с брокером."
                 error_markup = {
@@ -645,7 +656,8 @@ class WorkspaceRunnerMixin:
             vpn_step_id = "incy_vpn" if active_vpn == "incy" else "happ_vpn"
             vpn_name = "INCY" if active_vpn == "incy" else "Happ"
 
-            if (not vpn_ready and (vpn_event and not vpn_event.is_set())) or self.app_statuses.get(vpn_step_id) in ("❌", "❌ Ошибка VPN"):
+            terminal_failure = self.workspace_execution_result not in (None, "executed")
+            if not terminal_failure and ((not vpn_ready and (vpn_event and not vpn_event.is_set())) or self.app_statuses.get(vpn_step_id) in ("❌", "❌ Ошибка VPN")):
                 self.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
                 self.app_statuses[vpn_step_id] = "❌ Ошибка VPN"
                 error_text = render_checklist() + f"\n\n<b>Не удалось подтвердить подключение {vpn_name} (VPN).</b>\nЗапуск игры отменён в целях безопасности."
@@ -687,6 +699,9 @@ class WorkspaceRunnerMixin:
             if not ws_executed or self.workspace_execution_result != "executed":
                 self.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
                 error_text = render_checklist() + f"\n\n<b>Ошибка запуска {game_name}.</b>\nDesktop-агент сообщил о сбое или запуск превысил таймаут."
+                if self.workspace_execution_result:
+                    reason = self.workspace_execution_data.get("error") or self.workspace_execution_result
+                    error_text += f"\nПричина: {html.escape(str(reason))}"
                 error_markup = {
                     "inline_keyboard": [
                         [{"text": "Повторить запуск", "style": "primary", "icon_custom_emoji_id": ICONS.get("refresh"), "callback_data": f"direct_game_vpn:{game}:{active_vpn}"}],

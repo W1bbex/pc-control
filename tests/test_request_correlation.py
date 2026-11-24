@@ -11,6 +11,15 @@ import pytest
 from vds_bot.bot import PcControlBotApp
 from vds_bot.mqtt_gateway import MqttGateway
 from vds_bot.routers.monitoring_router import route_monitoring_callback
+from vds_bot.routers.antigravity_router import (
+    open_antigravity_menu,
+    switch_antigravity_account,
+    restart_antigravity_ide,
+    export_antigravity_accounts,
+    heal_antigravity,
+)
+from vds_bot.physical_button import PhysicalButtonManager
+from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
 
 
 @pytest.fixture
@@ -89,6 +98,111 @@ def test_screenshot_publish_failure_clears_registered_request(app):
     app.mqtt.publish = MagicMock(return_value=False)
     assert route_monitoring_callback(app, "screenshot", 123, 555, "callback")
     assert app.pending_screenshots == {}
+
+
+def test_telemetry_reply_during_publish_is_delivered(app):
+    app.pending_telemetry_cmd_ids = {}
+    app.pending_cmd_timestamps = {}
+    app.monitoring.process_telemetry.return_value = []
+    app.mqtt.publish = reply_from_publish(app)
+    assert route_monitoring_callback(app, "telemetry_now", 123, 555, "callback")
+    app.monitoring.process_telemetry.assert_called_once()
+    assert app.pending_telemetry_cmd_ids == {}
+    assert app.pending_cmd_timestamps == {}
+
+
+def test_antigravity_reply_during_publish_is_delivered(app):
+    app.pending_antigravity_cmd_ids = {}
+    app.pending_cmd_timestamps = {}
+    app.mqtt.publish = reply_from_publish(app)
+    open_antigravity_menu(app, 123, 555)
+    app.ui.antigravity_card_text.assert_called_once()
+    assert app.pending_antigravity_cmd_ids == {}
+    assert app.pending_cmd_timestamps == {}
+
+
+@pytest.mark.parametrize("operation", [
+    lambda app: open_antigravity_menu(app, 123, 555),
+    lambda app: switch_antigravity_account(app, 123, "account", 555),
+    lambda app: restart_antigravity_ide(app, 123, 555),
+    lambda app: export_antigravity_accounts(app, 123),
+    lambda app: heal_antigravity(app, 123, 555),
+])
+def test_antigravity_publish_failure_clears_registration(app, operation):
+    app.pending_antigravity_cmd_ids = {}
+    app.pending_cmd_timestamps = {}
+    app.mqtt.publish = MagicMock(return_value=False)
+    operation(app)
+    assert app.pending_antigravity_cmd_ids == {}
+    assert app.pending_cmd_timestamps == {}
+    assert app.mqtt.pending_commands == {}
+
+
+def test_telemetry_publish_failure_clears_registration(app):
+    app.pending_telemetry_cmd_ids = {}
+    app.pending_cmd_timestamps = {}
+    app.mqtt.publish = MagicMock(return_value=False)
+    assert route_monitoring_callback(app, "telemetry_now", 123, 555, "callback")
+    assert app.pending_telemetry_cmd_ids == {}
+    assert app.pending_cmd_timestamps == {}
+    assert app.mqtt.pending_commands == {}
+
+
+@pytest.mark.parametrize("method,value,kind", [
+    ("start_save_password", "CH", "save"),
+    ("start_delete_password", None, "delete"),
+    ("start_unlock_input", None, "unlock_input"),
+])
+def test_physical_ack_during_publish(app, method, value, kind):
+    manager = PhysicalButtonManager(app.ui, app.mqtt)
+    manager.saved_password = "old"
+    manager.esp_locked = True
+
+    def publish(topic, payload, qos=1):
+        cmd_id = payload.split("|")[1]
+        manager.handle_ack({"id": cmd_id, "result": "executed"}, 123)
+        return True
+
+    app.mqtt.publish = publish
+    args = (value, 123) if kind == "save" else (123,)
+    assert getattr(manager, method)(*args)
+    assert manager.pending_command_id is None
+    if kind == "save":
+        assert manager.saved_password == value
+    elif kind == "delete":
+        assert manager.saved_password is None
+    else:
+        assert not manager.esp_locked
+
+
+def test_physical_publish_failure_clears_registration(app):
+    manager = PhysicalButtonManager(app.ui, app.mqtt)
+    app.mqtt.publish = MagicMock(return_value=False)
+    assert manager.start_save_password("CH", 123) is None
+    assert manager.pending_command_id is None
+    assert manager.pending_password_value is None
+    assert app.mqtt.pending_commands == {}
+
+
+def test_unlock_ack_during_publish_is_processed_once(app, monkeypatch):
+    manager = PowerFlowManager(app.ui, app.mqtt)
+    monkeypatch.setattr(manager, "save_state", lambda: None)
+    monkeypatch.setattr(manager, "_update_launch_card", lambda **kwargs: None)
+    manager.stage = PowerFlowStage.UNLOCKING
+    manager.chat_id = 123
+    app.mqtt.health.update("windows_system", "online", ts=time.time())
+    app.mqtt.health.update("windows_session", "locked", ts=time.time())
+
+    def publish(topic, payload, qos=1):
+        request = json.loads(payload)
+        manager.handle_ack({"id": request["id"], "result": "failed", "data": {}})
+        return True
+
+    app.mqtt.publish = publish
+    manager.check_and_trigger_unlock(123)
+    assert manager.unlock_attempts == 1
+    assert manager.pending_unlock_command_id is None
+    assert app.ui.send_message.call_count == 1
 
 
 def test_shutdown_fast_ack_remains_acknowledged(app):

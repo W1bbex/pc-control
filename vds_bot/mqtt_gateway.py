@@ -395,8 +395,8 @@ class MqttGateway:
             LOG.exception("Publish to %s failed", topic)
             return False
 
-    def publish_esp_action(self, action, value=None):
-        action_id = f"esp-{int(time.time()*1000)}-{secrets.token_hex(3)}"
+    def publish_esp_action(self, action, value=None, command_id=None):
+        action_id = command_id or self.generate_command_id("esp")
         expires = int(time.time()) + 30
         payload = f"{action}|{action_id}|{expires}"
         if value is not None:

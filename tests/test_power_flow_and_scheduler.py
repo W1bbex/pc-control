@@ -675,9 +675,9 @@ def test_power_flow_concurrent_check_and_trigger_unlock_dispatches_once():
     mock_mqtt.system_status = "online"
     mock_mqtt.system_session = "locked"
 
-    def _slow_publish(action):
+    def _slow_publish(action, command_id=None):
         time.sleep(0.05)
-        return "sys-unlock-once"
+        return command_id
 
     mock_mqtt.publish_system_action.side_effect = _slow_publish
 
@@ -706,7 +706,39 @@ def test_power_flow_concurrent_check_and_trigger_unlock_dispatches_once():
         assert not errors
         assert mock_mqtt.publish_system_action.call_count == 1
         assert flow.unlock_attempts == 1
-        assert flow.pending_unlock_command_id == "sys-unlock-once"
+        assert flow.pending_unlock_command_id == mock_mqtt.publish_system_action.call_args.kwargs["command_id"]
+
+
+def test_shutdown_confirmation_is_claimed_once_by_concurrent_checks():
+    app = PcControlBotApp.__new__(PcControlBotApp)
+    app.state_lock = threading.RLock()
+    app.pending_shutdown_cmd_id = "shutdown-1"
+    app.pending_shutdown_started_at = 100.0
+    app.shutdown_acknowledged = True
+    app.shutdown_offline_detected_at = 110.0
+    app.monitoring = MagicMock()
+    barrier = threading.Barrier(2)
+
+    def telemetry_age():
+        barrier.wait(timeout=2)
+        return 30.0
+
+    app.monitoring.telemetry_age.side_effect = telemetry_age
+    app.monitoring.latest_received_at = 90.0
+    app.mqtt = MagicMock(system_status="offline", desktop_status="offline", mqtt_online=True)
+    app.save_state = MagicMock()
+    results = []
+
+    def check():
+        results.append(app._check_shutdown_confirmation(now=140.0))
+
+    threads = [threading.Thread(target=check) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=2)
+    assert sorted(results) == [False, True]
+    app.mqtt.health.set_shutdown_observed.assert_called_once()
 
 
 def test_power_flow_concurrent_on_unlock_success_invokes_workspace_once():

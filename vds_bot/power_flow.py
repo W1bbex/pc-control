@@ -684,25 +684,20 @@ class PowerFlowManager:
             with self._lock:
                 if self.stage != PowerFlowStage.UNLOCKING:
                     return
-                self._early_unlock_ack = None
+                cmd_id = f"sys-{uuid.uuid4().hex}"
+                self.pending_unlock_command_id = cmd_id
+                self.pending_unlock_sent_at = now
             # Send unlock command to boot_agent.py
-            cmd_id = self.mqtt.publish_system_action("unlock")
-            if not cmd_id:
+            sent_id = self.mqtt.publish_system_action("unlock", command_id=cmd_id)
+            if not sent_id:
                 LOG.warning("Failed to publish unlock action (MQTT offline or publish error)")
                 with self._lock:
-                    self.unlock_attempts = max(0, self.unlock_attempts - 1)
+                    if self.pending_unlock_command_id == cmd_id:
+                        self.pending_unlock_command_id = None
+                        self.pending_unlock_sent_at = None
+                        self.unlock_attempts = max(0, self.unlock_attempts - 1)
                 return
             LOG.info("Sent unlock action to boot_agent.py (cmd_id=%s)", cmd_id)
-            early_ack = None
-            with self._lock:
-                if getattr(self, "_early_unlock_ack", None) and self._early_unlock_ack.get("id") == cmd_id:
-                    early_ack = self._early_unlock_ack
-                    self._early_unlock_ack = None
-                else:
-                    self.pending_unlock_command_id = cmd_id
-                    self.pending_unlock_sent_at = now
-            if early_ack:
-                self.handle_ack(early_ack)
         finally:
             with self._lock:
                 self._unlock_dispatch_in_flight = False
@@ -737,9 +732,6 @@ class PowerFlowManager:
                     attempts = self.unlock_attempts
                     cid = self.chat_id or 0
                     mid = self.message_id
-                elif getattr(self, "_unlock_dispatch_in_flight", False):
-                    self._early_unlock_ack = ack_data
-                    return
 
         if matched:
             sess = data.get("session") or self.mqtt.system_session
