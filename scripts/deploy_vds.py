@@ -62,13 +62,23 @@ MANIFEST_FILES = [
     "routers/power_router.py",
     "routers/workspace_router.py",
     "routers/antigravity_router.py",
+    "core/__init__.py",
+    "core/premium_checker.py",
 ]
+
+
+def release_source(filename):
+    if filename == "core/__init__.py":
+        return Path(__file__).resolve().parent / "vds_core_init.py"
+    if filename == "core/premium_checker.py":
+        return LOCAL_DIR.parent / filename
+    return LOCAL_DIR / filename
 
 
 def compute_manifest():
     manifest = {"timestamp": int(time.time()), "files": {}}
     for filename in MANIFEST_FILES:
-        filepath = LOCAL_DIR / filename
+        filepath = release_source(filename)
         if not filepath.exists():
             raise FileNotFoundError(f"Missing required release file: {filepath}")
         content = filepath.read_bytes()
@@ -169,7 +179,7 @@ def stage_release():
     tar_buf = io.BytesIO()
     with tarfile.open(fileobj=tar_buf, mode="w:gz") as tar:
         for filename in MANIFEST_FILES:
-            local_path = LOCAL_DIR / filename
+            local_path = release_source(filename)
             tar.add(local_path, arcname=filename)
         manifest_bytes = json.dumps(manifest, indent=2).encode("utf-8")
         ti = tarfile.TarInfo(name="release_manifest.json")
@@ -229,7 +239,7 @@ def run_preflight(remote_release_dir):
     # 2. Strict import check with isolated PYTHONPATH
     import_cmd = (
         f"PYTHONPATH={remote_release_dir} {REMOTE_BASE}/venv/bin/python -c \""
-        f"import sys; "
+        f"import sys; sys.path.insert(0, {remote_release_dir!r}); from core.premium_checker import PremiumChecker; "
         f"import action_helpers; import bot; import health_engine; import history; import monitoring; "
         f"import mqtt_gateway; import physical_button; import power_flow; import power_state; import power_ui; import telegram_ui; "
         f"from routers import antigravity_router, command_router, console_router, monitoring_router, "
@@ -254,27 +264,17 @@ def rollback_to_previous():
     print(f"[*] Rolling back to previous release: {prev_release} ({prev_dir})")
 
     quoted_prev = shlex.quote(prev_release)
-    stage_rb = f"{REMOTE_BASE}/.stage_rollback_{int(time.time())}"
+    restore_script = (Path(__file__).resolve().parent / "restore_release.py").read_bytes()
     restore_cmd = (
-        f"set -e && "
-        f"rm -rf {stage_rb} && mkdir -p {stage_rb} && "
-        f"for f in {' '.join(MANIFEST_FILES)}; do "
-        f"  if [ -f {prev_dir}/$f ]; then "
-        f"    mkdir -p $(dirname {stage_rb}/$f) $(dirname {REMOTE_BASE}/$f) && "
-        f"    cp {prev_dir}/$f {stage_rb}/$f && "
-        f"    mv -fT {stage_rb}/$f {REMOTE_BASE}/$f; "
-        f"  fi; "
-        f"done && "
-        f"rm -rf {stage_rb} && "
-        f"printf '%s\\n' {quoted_prev} > {REMOTE_BASE}/.current_release.tmp && "
-        f"mv -f {REMOTE_BASE}/.current_release.tmp {REMOTE_BASE}/current_release && "
-        f"chown -R root:pccontrol {REMOTE_BASE}/*.py {REMOTE_BASE}/requirements.txt {REMOTE_BASE}/resources {REMOTE_BASE}/routers 2>/dev/null || true && "
-        f"chmod 0644 {REMOTE_BASE}/*.py {REMOTE_BASE}/requirements.txt 2>/dev/null || true && "
+        f"{REMOTE_BASE}/venv/bin/python - {shlex.quote(REMOTE_BASE)} {quoted_prev} && "
+        f"(chown -R root:pccontrol {REMOTE_BASE}/*.py {REMOTE_BASE}/requirements.txt {REMOTE_BASE}/resources {REMOTE_BASE}/routers 2>/dev/null || true) && "
+        f"(chmod 0644 {REMOTE_BASE}/*.py {REMOTE_BASE}/requirements.txt 2>/dev/null || true) && "
         f"if [ -d {REMOTE_BASE}/resources ]; then find {REMOTE_BASE}/resources -type d -exec chmod 0755 {{}} + && find {REMOTE_BASE}/resources -type f -exec chmod 0644 {{}} +; fi && "
         f"if [ -d {REMOTE_BASE}/routers ]; then chmod 0755 {REMOTE_BASE}/routers && find {REMOTE_BASE}/routers -maxdepth 1 -name '*.py' -exec chmod 0644 {{}} +; fi && "
+        f"if [ -d {REMOTE_BASE}/core ]; then chmod 0755 {REMOTE_BASE}/core && chmod 0644 {REMOTE_BASE}/core/*.py; fi && "
         f"systemctl restart pc-control-bot.service"
     )
-    run_ssh(restore_cmd)
+    run_ssh(restore_cmd, input_bytes=restore_script)
     time.sleep(3)
 
     status_res = run_ssh("systemctl is-active pc-control-bot.service", check=False)
@@ -320,6 +320,7 @@ def deploy_and_verify(release_tag, remote_release_dir):
         f"chmod 0644 {REMOTE_BASE}/*.py {REMOTE_BASE}/requirements.txt 2>/dev/null || true && "
         f"if [ -d {REMOTE_BASE}/resources ]; then find {REMOTE_BASE}/resources -type d -exec chmod 0755 {{}} + && find {REMOTE_BASE}/resources -type f -exec chmod 0644 {{}} +; fi && "
         f"if [ -d {REMOTE_BASE}/routers ]; then chmod 0755 {REMOTE_BASE}/routers && find {REMOTE_BASE}/routers -maxdepth 1 -name '*.py' -exec chmod 0644 {{}} +; fi && "
+        f"if [ -d {REMOTE_BASE}/core ]; then chmod 0755 {REMOTE_BASE}/core && chmod 0644 {REMOTE_BASE}/core/*.py; fi && "
         f"echo DEPLOY_START_TS=$(date +%s) && "
         f"systemctl restart pc-control-bot.service"
     )
@@ -365,7 +366,7 @@ def diff_remote():
     print("[*] Comparing local vds_bot/ with remote VDS production...")
     has_diff = False
     for filename in MANIFEST_FILES:
-        local_path = LOCAL_DIR / filename
+        local_path = release_source(filename)
         local_bytes = local_path.read_bytes() if local_path.exists() else b""
         local_hash = hashlib.sha256(local_bytes).hexdigest()
 
@@ -397,7 +398,7 @@ def pull_remote():
     for filename in MANIFEST_FILES:
         res = run_ssh(f"cat {shlex.quote(f'{REMOTE_BASE}/{filename}')}", check=False)
         if res.returncode == 0 and res.stdout is not None:
-            local_path = LOCAL_DIR / filename
+            local_path = release_source(filename)
             local_path.parent.mkdir(parents=True, exist_ok=True)
             tmp_path = local_path.with_name(f".{local_path.name}.tmp")
             tmp_path.write_text(res.stdout, encoding="utf-8")
