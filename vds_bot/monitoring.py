@@ -80,6 +80,16 @@ def format_number(value, suffix="", digits=0):
     return f"{number:.{digits}f}{suffix}" if digits else f"{int(round(number))}{suffix}"
 
 
+def _format_memory_gib(memory, field):
+    size_bytes = memory.get(f"{field}_bytes")
+    try:
+        if size_bytes is None:
+            size_bytes = float(memory.get(f"{field}_gb")) * 1_000_000_000
+        return format_number(float(size_bytes) / 2**30, " ГиБ", 1)
+    except (TypeError, ValueError, OverflowError):
+        return "н/д"
+
+
 class MonitoringManager:
     def __init__(self, telegram_ui, mqtt_gateway, history_db_path=None):
         del telegram_ui
@@ -303,8 +313,7 @@ class MonitoringManager:
             gpu_parts.append(format_number(gpu.get("power_w"), " Вт", 1))
         ram_text = (
             f"{format_number(memory.get('used_percent'), '%', 1)} · "
-            f"{format_number(memory.get('used_gb'), ' ГБ', 1)} / "
-            f"{format_number(memory.get('total_gb'), ' ГБ', 1)}"
+            f"{_format_memory_gib(memory, 'used')} / {_format_memory_gib(memory, 'total')}"
         )
 
         disk_lines = []

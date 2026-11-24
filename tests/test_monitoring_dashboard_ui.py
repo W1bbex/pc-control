@@ -4,6 +4,8 @@ import json
 import time
 from unittest.mock import MagicMock
 
+import pytest
+
 import vds_bot.monitoring as monitoring_mod
 import vds_bot.telegram_ui as telegram_ui_mod
 from vds_bot.bot import PcControlBotApp, resolve_menu_view
@@ -83,6 +85,19 @@ def test_gateway_accepts_legacy_telemetry_timestamp():
 
     assert gateway.health.get_status("telemetry") == "fresh"
     assert events and events[-1][0] == "telemetry"
+
+
+@pytest.mark.parametrize(("memory", "expected"), [
+    ({"used_percent": 54.9, "used_gb": 9.4, "total_gb": 17.1}, "54.9% · 8.8 ГиБ / 15.9 ГиБ"),
+    ({"used_percent": 54.9, "used_bytes": int(8.74 * 2**30), "total_bytes": 17_098_002_432,
+      "used_gb": 9.4, "total_gb": 17.1}, "54.9% · 8.7 ГиБ / 15.9 ГиБ"),
+    ({"used_percent": 0, "used_bytes": 0, "total_bytes": 16 * 2**30}, "0.0% · 0.0 ГиБ / 16.0 ГиБ"),
+    ({}, "н/д · н/д / н/д"),
+])
+def test_dashboard_displays_ram_in_binary_units(tmp_path, memory, expected):
+    manager = MonitoringManager(None, FakeMqtt(), history_db_path=tmp_path / "history.db")
+    manager.process_telemetry({"memory": memory})
+    assert f"RAM: {expected}" in manager.dashboard_text()
 
 
 def test_dashboard_renders_media_playback_when_active():

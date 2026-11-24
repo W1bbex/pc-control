@@ -201,7 +201,9 @@ def test_boot_agent_network_rates_returns_zero_when_counters_none():
         assert rates["upload_mbps"] == 0.0
 
 
-def test_boot_agent_collect_telemetry_ignores_null_sensor_values():
+def test_boot_agent_collect_telemetry_ignores_null_sensor_values(monkeypatch):
+    memory = MagicMock(total=16 * 2**30, used=8 * 2**30, percent=50)
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: memory)
     agent = boot_agent.SystemAgent.__new__(boot_agent.SystemAgent)
     agent.read_sensors = MagicMock(return_value=[
         {"name": "Fan 1", "type": "Fan", "value": None, "hardware_type": "Motherboard"},
@@ -217,9 +219,15 @@ def test_boot_agent_collect_telemetry_ignores_null_sensor_values():
     data = agent.collect_telemetry()
     assert isinstance(data, dict)
     assert data.get("cpu", {}).get("temp_c") == 45.5
+    assert data["memory"] == {
+        "used_bytes": 8 * 2**30, "total_bytes": 16 * 2**30,
+        "used_gb": 8.6, "total_gb": 17.2, "used_percent": 50.0,
+    }
 
 
-def test_desktop_telemetry_collect_ignores_null_sensor_values():
+def test_desktop_telemetry_collect_ignores_null_sensor_values(monkeypatch):
+    memory = MagicMock(total=16 * 2**30, used=8 * 2**30, percent=50)
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: memory)
     mixin = DesktopTelemetry()
     mixin.sensor_helper = MagicMock()
     mixin.sensor_helper.snapshot.return_value = [
@@ -246,6 +254,8 @@ def test_desktop_telemetry_collect_ignores_null_sensor_values():
     assert isinstance(data, dict)
     assert data.get("cpu", {}).get("temp_c") is None
     assert len(data.get("sensors", [])) == 1
+    assert data["memory"]["used_bytes"] == 8 * 2**30
+    assert data["memory"]["total_bytes"] == 16 * 2**30
 
 
 def test_hardware_monitor_and_telemetry_query_gpu_handle_empty_stdout():

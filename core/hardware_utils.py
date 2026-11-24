@@ -32,6 +32,17 @@ def get_local_ip() -> str:
         return "unknown"
 
 
+def memory_telemetry(memory) -> dict[str, int | float]:
+    """Report exact RAM sizes alongside the legacy decimal GB fields."""
+    return {
+        "used_bytes": memory.used,
+        "total_bytes": memory.total,
+        "used_gb": round(memory.used / 1_000_000_000, 1),
+        "total_gb": round(memory.total / 1_000_000_000, 1),
+        "used_percent": round(memory.percent, 1),
+    }
+
+
 def _optional_gpu_number(value: str) -> float | None:
     if value.upper() in {"N/A", "[N/A]", "NOT SUPPORTED"}:
         return None

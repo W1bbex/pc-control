@@ -12,6 +12,7 @@ from core.hardware_utils import (
     compute_network_rates,
     get_cpu_name as read_cpu_name,
     get_local_ip as resolve_local_ip,
+    memory_telemetry,
     query_nvidia_gpu,
 )
 from system.constants import BASE_DIR, DATA_DIR, LOG, REAL_BOOT_TIME
@@ -173,11 +174,7 @@ class HardwareMonitorMixin:
                     else None
                 ),
             },
-            "memory": {
-                "used_gb": round(memory.used / 1_000_000_000, 1),
-                "total_gb": round(memory.total / 1_000_000_000, 1),
-                "used_percent": round(memory.percent, 1),
-            },
+            "memory": memory_telemetry(memory),
             "gpu": self.query_gpu(),
             "disks": disks,
             "network": self.network_rates(),
