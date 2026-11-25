@@ -48,6 +48,10 @@ class MqttDispatcherMixin:
     Mixin for PcControlBotApp providing MQTT event routing and handling.
     """
 
+    def _on_mqtt_event_with_delivery(self, event_type, data):
+        with self.ui.delivery.event_context():
+            self._on_mqtt_event(event_type, data)
+
     def _on_mqtt_event(self, event_type, data):
         target_user = getattr(self, "allowed_user_id", ALLOWED_USER_ID)
 
@@ -249,7 +253,11 @@ class MqttDispatcherMixin:
                             self.early_console_acks.pop(next(iter(self.early_console_acks)), None)
                         self.early_console_acks[cmd_id] = data
             if pending_cmd:
-                self._handle_console_ack(pending_cmd, data)
+                delivery = self.ui.__dict__.get("delivery")
+                if delivery is not None:
+                    delivery.submit(pending_cmd["chat_id"], lambda: self._handle_console_ack(pending_cmd, data))
+                else:
+                    self._handle_console_ack(pending_cmd, data)
 
             pending_shutdown = getattr(self, "pending_shutdown_cmd_id", None)
             if cmd_id and pending_shutdown and cmd_id == pending_shutdown:

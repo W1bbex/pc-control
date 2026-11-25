@@ -11,6 +11,7 @@ import requests
 from requests.adapters import HTTPAdapter
 
 try:
+    from .telegram_delivery import TelegramDelivery
     from .ui_templates import (
         CANONICAL_ICONS,
         ICONS,
@@ -23,6 +24,7 @@ try:
         UiTemplatesMixin,
     )
 except ImportError:
+    from telegram_delivery import TelegramDelivery
     from ui_templates import (
         CANONICAL_ICONS,
         ICONS,
@@ -53,6 +55,7 @@ class TelegramBotApi(UiTemplatesMixin):
         self._sessions = []
         self._thread_sessions = []
         self._sessions_lock = threading.Lock()
+        self.delivery = TelegramDelivery()
 
     @staticmethod
     def _build_session():
@@ -113,6 +116,9 @@ class TelegramBotApi(UiTemplatesMixin):
         self._session_override = value
 
     def close_sessions(self):
+        delivery = getattr(self, "delivery", None)
+        if delivery is not None:
+            delivery.close()
         lock = getattr(self, "_sessions_lock", None)
         if lock is not None:
             with lock:
@@ -201,7 +207,29 @@ class TelegramBotApi(UiTemplatesMixin):
         LOG.warning("Telegram API %s error: %s", method, safe_data)
         return None
 
+    def _run_delivery(self, chat_id, operation, callback=None):
+        delivery = getattr(self, "delivery", None)
+        if delivery is not None:
+            return delivery.run(chat_id, operation, callback)
+        result = operation()
+        if callback:
+            callback(result)
+        return result
+
     def send_message(self, chat_id, text, reply_markup=None, message_id=None, business_connection_id=None):
+        return self._run_delivery(
+            chat_id,
+            lambda: self._send_message(chat_id, text, reply_markup, message_id() if callable(message_id) else message_id, business_connection_id),
+        )
+
+    def send_message_with_callback(self, chat_id, text, callback, reply_markup=None, message_id=None, business_connection_id=None):
+        return self._run_delivery(
+            chat_id,
+            lambda: self._send_message(chat_id, text, reply_markup, message_id() if callable(message_id) else message_id, business_connection_id),
+            callback=callback,
+        )
+
+    def _send_message(self, chat_id, text, reply_markup=None, message_id=None, business_connection_id=None):
         if message_id:
             payload = {
                 "chat_id": chat_id,
@@ -241,6 +269,9 @@ class TelegramBotApi(UiTemplatesMixin):
         return self.call("sendMessage", payload, timeout=15)
 
     def delete_message(self, chat_id, message_id, business_connection_id=None):
+        return self._run_delivery(chat_id, lambda: self._delete_message(chat_id, message_id, business_connection_id))
+
+    def _delete_message(self, chat_id, message_id, business_connection_id=None):
         if not chat_id or not message_id:
             return None
         payload = {
@@ -288,6 +319,12 @@ class TelegramBotApi(UiTemplatesMixin):
         business_connection_id=None,
         filename="cover.jpg",
     ):
+        return self._run_delivery(
+            chat_id,
+            lambda: self._send_photo(chat_id, photo, caption, reply_markup, business_connection_id, filename),
+        )
+
+    def _send_photo(self, chat_id, photo, caption=None, reply_markup=None, business_connection_id=None, filename="cover.jpg"):
         data = {
             "chat_id": chat_id,
             "parse_mode": "HTML",
@@ -316,6 +353,12 @@ class TelegramBotApi(UiTemplatesMixin):
         reply_markup=None,
         business_connection_id=None,
     ):
+        return self._run_delivery(
+            chat_id,
+            lambda: self._send_document(chat_id, document, filename, caption, reply_markup, business_connection_id),
+        )
+
+    def _send_document(self, chat_id, document, filename="output.txt", caption=None, reply_markup=None, business_connection_id=None):
         data = {
             "chat_id": chat_id,
             "parse_mode": "HTML",
@@ -340,6 +383,12 @@ class TelegramBotApi(UiTemplatesMixin):
         reply_markup=None,
         business_connection_id=None,
     ):
+        return self._run_delivery(
+            chat_id,
+            lambda: self._edit_message_caption(chat_id, message_id, caption, reply_markup, business_connection_id),
+        )
+
+    def _edit_message_caption(self, chat_id, message_id, caption, reply_markup=None, business_connection_id=None):
         payload = {
             "chat_id": chat_id,
             "message_id": message_id,
@@ -373,6 +422,12 @@ class TelegramBotApi(UiTemplatesMixin):
         business_connection_id=None,
         filename="cover.jpg",
     ):
+        return self._run_delivery(
+            chat_id,
+            lambda: self._edit_message_media(chat_id, message_id, photo, caption, reply_markup, business_connection_id, filename),
+        )
+
+    def _edit_message_media(self, chat_id, message_id, photo, caption=None, reply_markup=None, business_connection_id=None, filename="cover.jpg"):
         media_dict = {
             "type": "photo",
             "parse_mode": "HTML",

@@ -8,8 +8,10 @@ import uuid
 LOG = logging.getLogger("pc-control-bot.physical_button")
 
 try:
+    from .telegram_delivery import send_message_with_callback
     from .telegram_ui import ICONS
 except ImportError:
+    from telegram_delivery import send_message_with_callback
     from telegram_ui import ICONS
 
 MORSE_UNLOCK_WINDOW_SECONDS = 300.0  # 5 minutes
@@ -386,11 +388,14 @@ class PhysicalButtonManager:
                     target_msg_id = self.input_message_id or self.active_message_id
                 if target_msg_id:
                     text = "<b>🕹 Физическая кнопка — диагностика</b>\n\n" + "\n".join(entries_snapshot)
-                    res = self.ui.send_message(chat_id, text, reply_markup={"inline_keyboard": [self.ui.back_button("physical_button")]}, message_id=target_msg_id)
-                    if res and res.get("message_id"):
+                    def remember_test_card(res):
+                        if not res or not res.get("message_id"):
+                            return
                         with self._lock:
-                            self.input_message_id = res["message_id"]
-                            self.active_message_id = res["message_id"]
+                            if self.mode == "test" and (self.input_message_id or self.active_message_id) == target_msg_id:
+                                self.input_message_id = res["message_id"]
+                                self.active_message_id = res["message_id"]
+                    send_message_with_callback(self.ui, chat_id, text, remember_test_card, reply_markup={"inline_keyboard": [self.ui.back_button("physical_button")]}, message_id=target_msg_id)
                 return
 
             # 2. Live password recording mode via physical button
@@ -401,10 +406,13 @@ class PhysicalButtonManager:
                     text = self.password_record_text()
                     markup = self.password_record_markup()
                     msg_id = self.active_message_id
-                res = self.ui.send_message(chat_id, text, reply_markup=markup, message_id=msg_id)
-                if res and res.get("message_id"):
+                def remember_password_card(res):
+                    if not res or not res.get("message_id"):
+                        return
                     with self._lock:
-                        self.active_message_id = res["message_id"]
+                        if self.mode == "record_password" and self.active_message_id == msg_id:
+                            self.active_message_id = res["message_id"]
+                send_message_with_callback(self.ui, chat_id, text, remember_password_card, reply_markup=markup, message_id=msg_id)
                 return
 
             # 3. Live unlock pattern recording mode via physical button
@@ -415,10 +423,13 @@ class PhysicalButtonManager:
                     text = self.unlock_builder_text()
                     markup = self.unlock_builder_markup()
                     msg_id = self.active_message_id
-                res = self.ui.send_message(chat_id, text, reply_markup=markup, message_id=msg_id)
-                if res and res.get("message_id"):
+                def remember_unlock_card(res):
+                    if not res or not res.get("message_id"):
+                        return
                     with self._lock:
-                        self.active_message_id = res["message_id"]
+                        if self.mode == "record_unlock_pattern" and self.active_message_id == msg_id:
+                            self.active_message_id = res["message_id"]
+                send_message_with_callback(self.ui, chat_id, text, remember_unlock_card, reply_markup=markup, message_id=msg_id)
                 return
 
             # 4. Normal gesture recognition (only when not in configuration modes)

@@ -1,0 +1,308 @@
+import threading
+from unittest.mock import MagicMock
+
+import pytest
+
+from vds_bot.bot import PcControlBotApp
+from vds_bot.mqtt_gateway import MqttGateway
+from vds_bot.telegram_delivery import TelegramDelivery, send_message_with_callback
+from vds_bot.telegram_ui import TelegramBotApi
+from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
+from scripts.deploy_vds import compute_manifest
+
+
+def test_slow_telegram_does_not_delay_next_mqtt_ack():
+    started = threading.Event()
+    release = threading.Event()
+    ack_received = threading.Event()
+    ui = TelegramBotApi("test")
+    ui._send_message = MagicMock(side_effect=lambda *args: (started.set(), release.wait(3)))
+    app = PcControlBotApp.__new__(PcControlBotApp)
+    app.ui = ui
+    app.allowed_user_id = 123
+    app.monitoring = MagicMock()
+    app.monitoring.latest_telemetry = {}
+    app.monitoring.process_telemetry.return_value = ["alert"]
+    app._is_user_in_telegram_on_pc = lambda: False
+    app.power_flow = MagicMock()
+    app.power_flow.handle_ack.side_effect = lambda data: ack_received.set()
+    app.physical_btn = MagicMock()
+    app.state_lock = threading.RLock()
+    app.pending_console_cmds = {}
+    app.pending_telemetry_cmd_ids = {}
+    app.pending_antigravity_cmd_ids = {}
+    gateway = MqttGateway("offline", "offline", on_event_callback=app._on_mqtt_event_with_delivery)
+    app.mqtt = gateway
+    gateway._dispatch_thread.start()
+    try:
+        gateway._emit("telemetry", {})
+        assert started.wait(2)
+        gateway._emit("ack", {"id": "next", "result": "executed", "data": {}})
+        assert ack_received.wait(2)
+    finally:
+        release.set()
+        gateway._stop_event.set()
+        gateway._dispatch_thread.join(timeout=3)
+        ui.close_sessions()
+
+
+def test_delivery_module_is_in_release_manifest():
+    assert "telegram_delivery.py" in compute_manifest()["files"]
+
+
+def test_same_chat_preserves_order_and_delivers_actual_message_id():
+    started = threading.Event()
+    release = threading.Event()
+    received = []
+    ui = TelegramBotApi("test")
+
+    def send(chat_id, text, *args):
+        if text == "first":
+            started.set()
+            assert release.wait(3)
+        received.append(text)
+        return {"message_id": 55}
+
+    ui._send_message = send
+    result_ids = []
+    try:
+        with ui.delivery.event_context():
+            send_message_with_callback(ui, 123, "first", lambda res: result_ids.append(res["message_id"]))
+            assert started.wait(2)
+            ui.send_message(123, "second", message_id=55)
+        release.set()
+        ui.delivery.close()
+        assert received == ["first", "second"]
+        assert result_ids == [55]
+    finally:
+        release.set()
+        ui.close_sessions()
+
+
+def test_synchronous_reply_waits_for_prior_event_and_uses_callers_thread():
+    started = threading.Event()
+    release = threading.Event()
+    delivered = []
+    ui = TelegramBotApi("test")
+
+    def send(chat_id, text, *args):
+        if text == "event":
+            started.set()
+            assert release.wait(3)
+        delivered.append((text, threading.current_thread().name))
+        return {"message_id": 44}
+
+    ui._send_message = send
+    try:
+        with ui.delivery.event_context():
+            ui.send_message(123, "event", message_id=44)
+        assert started.wait(2)
+        user_thread = threading.Thread(target=lambda: ui.send_message(123, "reply", message_id=44), name="telegram-callback")
+        user_thread.start()
+        assert user_thread.is_alive()
+        release.set()
+        user_thread.join(timeout=3)
+        assert not user_thread.is_alive()
+        assert [text for text, _ in delivered] == ["event", "reply"]
+        assert delivered[-1][1] == "telegram-callback"
+    finally:
+        release.set()
+        ui.close_sessions()
+
+
+def test_delivery_timeout_cancels_queued_work():
+    started = threading.Event()
+    release = threading.Event()
+    ui = TelegramBotApi("test")
+    ui._send_message = MagicMock(side_effect=lambda *args: (started.set(), release.wait(3)))
+    try:
+        with ui.delivery.event_context():
+            ui.send_message(123, "first")
+            assert started.wait(2)
+            ui.send_message(123, "second")
+        ui.delivery.close(timeout=0.05)
+        release.set()
+        ui.delivery._executor.shutdown(wait=True)
+        assert ui._send_message.call_count == 1
+    finally:
+        release.set()
+        ui.close_sessions()
+
+
+def test_delivery_queue_limit_reports_rejection():
+    started = threading.Event()
+    release = threading.Event()
+    delivery = TelegramDelivery(workers=1, max_pending=1)
+    try:
+        delivery.submit(1, lambda: (started.set(), release.wait(3)))
+        assert started.wait(2)
+        rejected = delivery.submit(1, lambda: None)
+        assert isinstance(rejected.exception(timeout=1), RuntimeError)
+    finally:
+        release.set()
+        delivery.close()
+
+
+def test_slow_chat_does_not_block_delivery_to_another_chat():
+    started = threading.Event()
+    release = threading.Event()
+    other_delivered = threading.Event()
+    ui = TelegramBotApi("test")
+
+    def send(chat_id, text, *args):
+        if chat_id == 1:
+            started.set()
+            assert release.wait(3)
+        else:
+            other_delivered.set()
+        return {"message_id": 42}
+
+    ui._send_message = send
+    try:
+        with ui.delivery.event_context():
+            ui.send_message(1, "slow")
+            assert started.wait(2)
+            ui.send_message(2, "other")
+        assert other_delivered.wait(2)
+    finally:
+        release.set()
+        ui.close_sessions()
+
+
+def test_failed_delivery_does_not_prevent_later_updates():
+    delivered = []
+    ui = TelegramBotApi("test")
+
+    def send(chat_id, text, *args):
+        if text == "first":
+            raise RuntimeError("failed")
+        delivered.append(text)
+        return {"message_id": 42}
+
+    ui._send_message = send
+    try:
+        with ui.delivery.event_context():
+            ui.send_message(123, "first")
+            ui.send_message(123, "second")
+        ui.delivery.close()
+        assert delivered == ["second"]
+    finally:
+        ui.close_sessions()
+
+
+def test_pending_power_card_uses_returned_id_for_later_update(monkeypatch):
+    started = threading.Event()
+    release = threading.Event()
+    calls = []
+    ui = TelegramBotApi("test")
+
+    def send(chat_id, text, markup, message_id, business_id):
+        calls.append(message_id)
+        if len(calls) == 1:
+            started.set()
+            assert release.wait(3)
+        return {"message_id": 55}
+
+    ui._send_message = send
+    mqtt = MagicMock(system_status="online", system_session="locked")
+    monkeypatch.setattr(PowerFlowManager, "load_state", lambda self: None)
+    monkeypatch.setattr(PowerFlowManager, "save_state", lambda self: None)
+    flow = PowerFlowManager(ui, mqtt)
+    flow.flow_id = "active-flow"
+    flow.stage = PowerFlowStage.UNLOCKING
+    flow.chat_id = 123
+    try:
+        with ui.delivery.event_context():
+            flow._update_launch_card(force=True)
+            assert started.wait(2)
+            flow.on_unlock_success(123)
+        release.set()
+        ui.delivery.close()
+        assert calls == [None, 55]
+        assert flow.message_id == 55
+    finally:
+        release.set()
+        ui.close_sessions()
+
+
+@pytest.mark.parametrize("mode", ["workspace", "game"])
+def test_autostart_receives_pending_card_id_without_blocking_mqtt(monkeypatch, mode):
+    started = threading.Event()
+    release = threading.Event()
+    ui = TelegramBotApi("test")
+
+    def send(*args):
+        started.set()
+        assert release.wait(3)
+        return {"message_id": 55}
+
+    ui._send_message = send
+    monkeypatch.setattr(PowerFlowManager, "load_state", lambda self: None)
+    monkeypatch.setattr(PowerFlowManager, "save_state", lambda self: None)
+    flow = PowerFlowManager(ui, MagicMock(system_status="online", system_session="locked"))
+    flow.flow_id = "active-flow"
+    flow.stage = PowerFlowStage.UNLOCKING
+    flow.chat_id = 123
+    if mode == "workspace":
+        flow.auto_launch_workspace = True
+        callback = flow.on_workspace_start_cb = MagicMock()
+    else:
+        flow.auto_launch_game = True
+        flow.target_game = "gta5"
+        callback = flow.on_game_start_cb = MagicMock()
+    try:
+        with ui.delivery.event_context():
+            flow._update_launch_card(force=True)
+            assert started.wait(2)
+            flow.on_unlock_success(123)
+            callback.assert_not_called()
+        release.set()
+        ui.delivery.close()
+        expected = {"card_message_id": 55, "vpn": "incy", "workspace_id": flow.active_workspace_id}
+        if mode == "game":
+            expected["game"] = "gta5"
+        callback.assert_called_once_with(123, **expected)
+    finally:
+        release.set()
+        ui.close_sessions()
+
+
+def test_slow_unlock_failure_message_does_not_block_next_ack(monkeypatch):
+    started = threading.Event()
+    release = threading.Event()
+    next_ack = threading.Event()
+    ui = TelegramBotApi("test")
+    ui._send_message = MagicMock(side_effect=lambda *args: (started.set(), release.wait(3)))
+    mqtt = MqttGateway("offline", "offline")
+    monkeypatch.setattr(PowerFlowManager, "load_state", lambda self: None)
+    monkeypatch.setattr(PowerFlowManager, "save_state", lambda self: None)
+    flow = PowerFlowManager(ui, mqtt)
+    flow.stage = PowerFlowStage.UNLOCKING
+    flow.chat_id = 123
+    flow.message_id = 55
+    flow.pending_unlock_command_id = "first"
+    flow.unlock_attempts = 1
+    app = PcControlBotApp.__new__(PcControlBotApp)
+    app.ui = ui
+    app.allowed_user_id = 123
+    app.mqtt = mqtt
+    app.power_flow = flow
+    app.physical_btn = MagicMock()
+    app.physical_btn.handle_ack.side_effect = lambda data, *args: next_ack.set() if data["id"] == "second" else None
+    app.state_lock = threading.RLock()
+    app.pending_console_cmds = {}
+    app.pending_telemetry_cmd_ids = {}
+    app.pending_antigravity_cmd_ids = {}
+    app.save_state = MagicMock()
+    mqtt.on_event_callback = app._on_mqtt_event_with_delivery
+    mqtt._dispatch_thread.start()
+    try:
+        mqtt._emit("ack", {"id": "first", "result": "failed", "data": {}})
+        assert started.wait(2)
+        mqtt._emit("ack", {"id": "second", "result": "executed", "data": {}})
+        assert next_ack.wait(2)
+    finally:
+        release.set()
+        mqtt._stop_event.set()
+        mqtt._dispatch_thread.join(timeout=3)
+        ui.close_sessions()

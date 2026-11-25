@@ -57,7 +57,11 @@ class PlayerManagerMixin:
             self._pending_player_data = None
             self._last_rendered_media_data = dict(data)
 
-        self._render_and_send_player(chat_id, msg_id, data)
+        delivery = self.ui.__dict__.get("delivery")
+        if delivery is not None:
+            delivery.submit(chat_id, lambda: self._render_and_send_player(chat_id, msg_id, data))
+        else:
+            self._render_and_send_player(chat_id, msg_id, data)
 
     def _flush_pending_player_update(self):
         with self.player_edit_lock:
@@ -72,7 +76,11 @@ class PlayerManagerMixin:
         msg_id = getattr(self, "active_player_message_id", None)
         chat_id = getattr(self, "active_player_chat_id", None)
         if msg_id and chat_id:
-            self._render_and_send_player(chat_id, msg_id, data)
+            delivery = self.ui.__dict__.get("delivery")
+            if delivery is not None:
+                delivery.submit(chat_id, lambda: self._render_and_send_player(chat_id, msg_id, data))
+            else:
+                self._render_and_send_player(chat_id, msg_id, data)
 
     def _update_dashboard_on_media(self, data):
         menu_msg_id = getattr(self, "active_main_menu_message_id", None)

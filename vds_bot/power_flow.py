@@ -12,6 +12,7 @@ from pathlib import Path
 LOG = logging.getLogger("pc-control-bot.power_flow")
 
 try:
+    from .telegram_delivery import send_message_with_callback
     from .power_state import (
         FLOW_STATE_PATH,
         FLOW_TTL_SECONDS,
@@ -30,6 +31,7 @@ try:
     )
     from .telegram_ui import ICONS
 except ImportError:
+    from telegram_delivery import send_message_with_callback
     from power_state import (
         FLOW_STATE_PATH,
         FLOW_TTL_SECONDS,
@@ -308,6 +310,7 @@ class PowerFlowManager:
                 return
             self.chat_id = cid
             mid = self.message_id
+            flow_id = self.flow_id
 
             if not force and not is_initial and (now - getattr(self, "last_card_update_at", 0.0) < 2.5):
                 return
@@ -352,15 +355,21 @@ class PowerFlowManager:
             text = "<b>ПК запускается...</b>"
             markup = self._get_unlocking_markup()
 
-        res = self.ui.send_message(cid, text, reply_markup=markup, message_id=mid)
-        if res and res.get("message_id") and not mid:
+        def remember_card(res):
+            if not res or not res.get("message_id") or mid:
+                return
             updated_msg_id = False
             with self._lock:
-                if self.stage != PowerFlowStage.IDLE and not self.message_id:
+                if self.flow_id == flow_id and self.stage != PowerFlowStage.IDLE and not self.message_id:
                     self.message_id = res["message_id"]
                     updated_msg_id = True
             if updated_msg_id:
                 self.save_state()
+
+        target_message = mid
+        if not mid and getattr(self.ui, "__dict__", {}).get("delivery") is not None:
+            target_message = lambda: self.message_id if self.flow_id == flow_id else None
+        send_message_with_callback(self.ui, cid, text, remember_card, reply_markup=markup, message_id=target_message)
 
     def tick(self, now=None):
         now = time.time() if now is None else float(now)
@@ -559,15 +568,20 @@ class PowerFlowManager:
             self.auto_launch_workspace = bool(self.target_workspace_vpn)
             self.auto_launch_game = False
             _, workspace_vpn_label, _ = self._get_target_mode_info()
+            flow_id = self.flow_id
 
         self.save_state()
 
         text, markup = get_rebooting_card(unlock, workspace_vpn_label)
-        res = self.ui.send_message(chat_id, text, reply_markup=markup, message_id=self.message_id)
-        if res and res.get("message_id"):
-            with self._lock:
-                self.message_id = res["message_id"]
-            self.save_state()
+        def remember_card(res):
+            if res and res.get("message_id"):
+                with self._lock:
+                    if self.flow_id != flow_id:
+                        return
+                    self.message_id = res["message_id"]
+                self.save_state()
+
+        send_message_with_callback(self.ui, chat_id, text, remember_card, reply_markup=markup, message_id=self.message_id)
 
     def start_manual_unlock(self, chat_id, message_id=None, auto_launch_workspace=False, *, workspace_vpn=None):
         already_in_flight = False
@@ -591,6 +605,7 @@ class PowerFlowManager:
                 self.auto_launch_workspace = bool(auto_launch_workspace)
                 self.auto_launch_game = self.selecting_mode = False
                 self.target_workspace_vpn = workspace_vpn if auto_launch_workspace else None
+            flow_id = self.flow_id
 
         if already_in_flight:
             LOG.info("Manual unlock requested while an unlock command is already in-flight. Ignoring duplicate trigger.")
@@ -610,11 +625,15 @@ class PowerFlowManager:
             "Как только система сообщит о готовности к вводу, будет передан пароль."
         )
         markup = self._get_unlocking_markup()
-        res = self.ui.send_message(chat_id, text, reply_markup=markup, message_id=self.message_id)
-        if res and res.get("message_id"):
-            with self._lock:
-                self.message_id = res["message_id"]
-            self.save_state()
+        def remember_card(res):
+            if res and res.get("message_id"):
+                with self._lock:
+                    if self.flow_id != flow_id:
+                        return
+                    self.message_id = res["message_id"]
+                self.save_state()
+
+        send_message_with_callback(self.ui, chat_id, text, remember_card, reply_markup=markup, message_id=self.message_id)
 
         self.check_and_trigger_unlock(chat_id)
 
@@ -885,6 +904,7 @@ class PowerFlowManager:
                 return
             self.pending_unlock_command_id = None
             mid = self.message_id
+            flow_id = self.flow_id
             if getattr(self, "auto_launch_game", False) and getattr(self, "target_game", None):
                 mode = "game"
                 game_key = self.target_game
@@ -909,6 +929,29 @@ class PowerFlowManager:
 
         self.save_state()
 
+        delivery = getattr(self.ui, "__dict__", {}).get("delivery")
+        if mode in ("game", "workspace") and not mid and delivery is not None and delivery.in_event_context():
+            def start_after_card():
+                with self._lock:
+                    if self.flow_id != flow_id or self.active_workspace_id != ws_id or self.stage != PowerFlowStage.WORKSPACE_RUNNING:
+                        return
+                    card_id = self.message_id
+                if mode == "game":
+                    self._invoke_cb_filtered(
+                        self.on_game_start_cb, "on_game_start_cb", chat_id, card_id,
+                        {"workspace_id": ws_id}, game=game_key, vpn=vpn_key,
+                    )
+                else:
+                    self._invoke_cb_filtered(
+                        self.on_workspace_start_cb, "on_workspace_start_cb", chat_id, card_id,
+                        {"vpn": vpn_key}, workspace_id=ws_id,
+                    )
+
+            pending = delivery.submit(chat_id, start_after_card)
+            if not pending.done() or pending.exception() is None:
+                return
+            LOG.error("Could not queue workspace start after Telegram card; starting without waiting")
+
         if mode == "game":
             self._invoke_cb_filtered(
                 self.on_game_start_cb, "on_game_start_cb", chat_id, mid,
@@ -924,7 +967,10 @@ class PowerFlowManager:
             return
 
         text, markup = get_unlock_success_markup(manual=manual)
-        self.ui.send_message(chat_id, text, reply_markup=markup, message_id=mid)
+        target_message = mid
+        if not mid and getattr(self.ui, "__dict__", {}).get("delivery") is not None:
+            target_message = lambda: self.message_id if self.flow_id == flow_id else None
+        self.ui.send_message(chat_id, text, reply_markup=markup, message_id=target_message)
 
     def on_unlock_failed(self, chat_id, reason):
         with self._lock:
@@ -933,7 +979,11 @@ class PowerFlowManager:
         self.save_state()
 
         text, markup = get_unlock_failed_markup(reason)
-        self.ui.send_message(chat_id, text, reply_markup=markup, message_id=mid)
+        target_message = mid
+        if not mid and getattr(self.ui, "__dict__", {}).get("delivery") is not None:
+            flow_id = self.flow_id
+            target_message = lambda: self.message_id if self.flow_id == flow_id else None
+        self.ui.send_message(chat_id, text, reply_markup=markup, message_id=target_message)
 
     def handle_unlock_retry(self, chat_id):
         self.handle_unlock_decision("flow_unlock_retry", chat_id)

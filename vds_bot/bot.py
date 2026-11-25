@@ -27,6 +27,7 @@ except Exception:
     MOSCOW = timezone(timedelta(hours=3))
 
 try:
+    from .telegram_delivery import send_message_with_callback
     from .telegram_ui import TelegramBotApi, ICONS
     from .ui_templates import UiTemplatesMixin
     from .workspace_runner import (
@@ -59,6 +60,7 @@ try:
         route_antigravity_callback,
     )
 except ImportError:
+    from telegram_delivery import send_message_with_callback
     from telegram_ui import TelegramBotApi, ICONS
     from ui_templates import UiTemplatesMixin
     from workspace_runner import (
@@ -205,7 +207,7 @@ class PcControlBotApp(
             password=MQTT_PASSWORD,
             host=MQTT_HOST,
             port=MQTT_PORT,
-            on_event_callback=self._on_mqtt_event,
+            on_event_callback=self._on_mqtt_event_with_delivery,
         )
         self.power_flow = PowerFlowManager(self.ui, self.mqtt)
         self.power_flow.app = self
@@ -296,30 +298,40 @@ class PcControlBotApp(
         system_online = (self.mqtt.system_status == "online")
 
         if session == "unlocked":
-            res = self.ui.send_message(chat_id, "ℹ️ <b>Windows уже разблокирована.</b>")
-            if res and isinstance(res, dict) and "message_id" in res:
-                self.last_unlock_gesture_msg_id = res["message_id"]
-                self.last_unlock_gesture_time = time.time()
+            send_message_with_callback(self.ui, chat_id, "ℹ️ <b>Windows уже разблокирована.</b>", self._remember_unlock_gesture_message)
             return
 
         if system_online and session in {"login_screen", "locked"}:
-            res = self.ui.send_message(
+            send_message_with_callback(self.ui,
                 chat_id,
                 "🔓 <b>Жест разблокировки принят!</b>\nВвожу пароль Windows...",
+                self._remember_unlock_gesture_message,
             )
-            if res and isinstance(res, dict) and "message_id" in res:
-                self.last_unlock_gesture_msg_id = res["message_id"]
-                self.last_unlock_gesture_time = time.time()
             self.power_flow.start_manual_unlock(chat_id)
         else:
             self.power_flow.prepare_unlock_waiting(chat_id, auto_launch_workspace=False)
-            res = self.ui.send_message(
+            send_message_with_callback(self.ui,
                 chat_id,
                 "🔓 <b>Жест разблокировки принят!</b>\n⏳ ПК загружается — пароль будет введён автоматически при появлении экрана входа.",
+                self._remember_unlock_gesture_message,
             )
-            if res and isinstance(res, dict) and "message_id" in res:
-                self.last_unlock_gesture_msg_id = res["message_id"]
-                self.last_unlock_gesture_time = time.time()
+
+    def _remember_unlock_gesture_message(self, res):
+        if res and isinstance(res, dict) and "message_id" in res:
+            self.last_unlock_gesture_msg_id = res["message_id"]
+            self.last_unlock_gesture_time = time.time()
+
+    def _send_unlock_gesture_update(self, chat_id, text):
+        def send():
+            previous = getattr(self, "last_unlock_gesture_msg_id", None)
+            recent = previous and time.time() - getattr(self, "last_unlock_gesture_time", 0.0) < 5.0
+            send_message_with_callback(self.ui, chat_id, text, self._remember_unlock_gesture_message, message_id=previous if recent else None)
+
+        delivery = getattr(self.ui, "__dict__", {}).get("delivery")
+        if delivery is not None:
+            delivery.run(chat_id, send)
+        else:
+            send()
 
     def handle_physical_unlock_and_workspace_trigger(self, chat_id):
         session = self.mqtt.system_session
@@ -334,27 +346,13 @@ class PcControlBotApp(
                 "🚀 <b>Жест 'Разблок + Сетап' принят!</b>\n"
                 "Windows уже разблокирована — запускаю рабочий сетап..."
             )
-            prev_msg_id = getattr(self, "last_unlock_gesture_msg_id", None)
-            can_edit = prev_msg_id and (time.time() - getattr(self, "last_unlock_gesture_time", 0.0) < 5.0)
-            if can_edit:
-                self.ui.send_message(chat_id, msg_text, message_id=prev_msg_id)
-            else:
-                self.ui.send_message(chat_id, msg_text)
+            self._send_unlock_gesture_update(chat_id, msg_text)
             self.start_async_workspace_setup(chat_id, workspace_id=ws_id)
             return
 
-        prev_msg_id = getattr(self, "last_unlock_gesture_msg_id", None)
-        can_edit = prev_msg_id and (time.time() - getattr(self, "last_unlock_gesture_time", 0.0) < 5.0)
-
         if system_online and session in {"login_screen", "locked"}:
             msg_text = "🚀 <b>Жест 'Разблок + Сетап' принят!</b>\nРазблокирую Windows и сразу запускаю рабочий сетап..."
-            if can_edit:
-                res = self.ui.send_message(chat_id, msg_text, message_id=prev_msg_id)
-            else:
-                res = self.ui.send_message(chat_id, msg_text)
-            if res and isinstance(res, dict) and "message_id" in res:
-                self.last_unlock_gesture_msg_id = res["message_id"]
-                self.last_unlock_gesture_time = time.time()
+            self._send_unlock_gesture_update(chat_id, msg_text)
             if self.power_flow.stage != PowerFlowStage.UNLOCKING:
                 self.power_flow.start_manual_unlock(chat_id, auto_launch_workspace=True)
             else:
@@ -362,13 +360,7 @@ class PcControlBotApp(
         else:
             self.power_flow.prepare_unlock_waiting(chat_id, auto_launch_workspace=True)
             msg_text = "🚀 <b>Жест 'Разблок + Сетап' принят!</b>\n⏳ ПК загружается — после разблокировки автоматически запустится рабочий сетап."
-            if can_edit:
-                res = self.ui.send_message(chat_id, msg_text, message_id=prev_msg_id)
-            else:
-                res = self.ui.send_message(chat_id, msg_text)
-            if res and isinstance(res, dict) and "message_id" in res:
-                self.last_unlock_gesture_msg_id = res["message_id"]
-                self.last_unlock_gesture_time = time.time()
+            self._send_unlock_gesture_update(chat_id, msg_text)
 
     def load_state(self):
         with getattr(self, "state_lock", threading.RLock()):
