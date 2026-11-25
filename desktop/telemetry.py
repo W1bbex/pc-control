@@ -399,12 +399,37 @@ class TelemetryMixin:
         except Exception:
             LOG.exception("Failed to publish instant active app telemetry")
 
+    def _close_active_session(self):
+        from core.activity_db import get_activity_db
+
+        with self._get_state_lock():
+            if not self.current_session_app or not self.current_session_start:
+                return
+            session = {
+                "app_name": self.current_session_app,
+                "window_title": self.current_session_title,
+                "exe_path": self.current_session_exe,
+                "started_at": self.current_session_start,
+                "ended_at": time.time(),
+                "emoji_id": self.current_session_emoji_id,
+            }
+            self.current_session_app = None
+            self.current_session_title = None
+            self.current_session_exe = None
+            self.current_session_start = None
+            self.current_session_emoji_id = None
+        try:
+            get_activity_db().record_session(**session)
+        except Exception:
+            LOG.exception("Failed to record session to SQLite")
+
     def _handle_active_app_change(self, exe_path, exe_name, title):
         from core.app_emoji_manager import IGNORED_PROCESSES, read_cached_emoji_id
         from core.activity_db import get_activity_db
 
         key = exe_name.lower()
         if key in IGNORED_PROCESSES:
+            self._close_active_session()
             return
 
         state_lock = self._get_state_lock()

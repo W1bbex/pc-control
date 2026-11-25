@@ -181,9 +181,9 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin, ActionDispatcherMix
             LOG.exception("Could not load system-agent state")
 
     def save_state(self):
+        temporary = STATE_PATH.with_suffix(f".tmp.{os.getpid()}")
         try:
             STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
-            temporary = STATE_PATH.with_suffix(f".tmp.{os.getpid()}")
             temporary.write_text(
                 json.dumps({"processed_ids": self.processed_ids[-50:]}),
                 encoding="utf-8",
@@ -191,14 +191,25 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin, ActionDispatcherMix
             os.replace(temporary, STATE_PATH)
         except Exception:
             LOG.exception("Could not save system-agent state")
+            raise
+        finally:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                LOG.exception("Could not remove temporary system-agent state file")
 
     def remember_command(self, command_id):
         with self.state_lock:
             if command_id in self.processed_ids:
                 return False
-            self.processed_ids.append(command_id)
+            previous_ids = self.processed_ids
+            self.processed_ids = [*previous_ids, command_id]
             self.processed_ids = self.processed_ids[-50:]
-            self.save_state()
+            try:
+                self.save_state()
+            except OSError:
+                self.processed_ids = previous_ids
+                raise
             return True
 
     def status_payload(self):
@@ -332,7 +343,7 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin, ActionDispatcherMix
             if command_id and len(command_id) <= 80:
                 self.acknowledge(command_id, "invalid_command")
             return
-        args = command.get("args") or {}
+        args = command.get("args", {})
         if not isinstance(args, dict):
             LOG.warning("Ignoring system command with invalid args: %s", command_id)
             if command_id and len(command_id) <= 80:
@@ -344,7 +355,12 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin, ActionDispatcherMix
         if expires < now - 30 or expires > now + 300:
             self.acknowledge(command_id, "expired")
             return
-        if not self.remember_command(command_id):
+        try:
+            accepted = self.remember_command(command_id)
+        except OSError:
+            self.acknowledge(command_id, "failed", {"error": "state_persistence_failed"})
+            return
+        if not accepted:
             self.acknowledge(command_id, "duplicate_ignored")
             return
         LOG.info("Executing system action=%s id=%s", action, command_id)

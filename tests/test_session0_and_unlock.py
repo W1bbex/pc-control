@@ -124,6 +124,7 @@ def test_session0_lock_uses_psexec_with_create_no_window(tmp_path):
     disp = DummySystem()
     with patch("system.action_dispatcher.find_active_interactive_session_id", return_value=2), \
          patch("system.action_dispatcher.subprocess.Popen") as mock_popen:
+        mock_popen.return_value.wait.return_value = 0
         disp.execute_action("cmd-lock-ok", "lock", {})
 
     mock_popen.assert_called_once()
@@ -354,6 +355,7 @@ def test_system_action_dispatcher_lock_targets_interactive_session():
     with patch("system.action_dispatcher.find_active_interactive_session_id", return_value=2), \
          patch("subprocess.Popen") as mock_popen, \
          patch("shutil.which", return_value="C:\\Windows\\System32\\tsdiscon.exe"):
+        mock_popen.return_value.wait.return_value = 0
         dispatcher.execute_action("cmd-1", "lock", {})
         dispatcher.acknowledge.assert_called_once()
         cmd_id, status, detail = dispatcher.acknowledge.call_args[0]

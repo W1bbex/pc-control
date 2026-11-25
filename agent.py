@@ -178,7 +178,11 @@ class PCControlAgent(
         tg_conf = self.config.get("telegram", {})
         telegram_token = os.getenv("TELEGRAM_BOT_TOKEN") or tg_conf.get("token") or tg_conf.get("bot_token") or ""
         raw_tg_uid = os.getenv("TELEGRAM_USER_ID") or tg_conf.get("user_id") or 0
-        telegram_user_id = int(raw_tg_uid) if raw_tg_uid else 0
+        try:
+            telegram_user_id = int(raw_tg_uid) if raw_tg_uid else 0
+        except (TypeError, ValueError):
+            LOG.error("Invalid TELEGRAM_USER_ID / telegram.user_id")
+            sys.exit(1)
 
         self.emoji_manager = AppEmojiManager(
             token=telegram_token,
@@ -233,11 +237,15 @@ class PCControlAgent(
 
         from core.media_manager import MediaManager
 
-        self.media_manager = MediaManager(
-            token=telegram_token,
-            user_id=telegram_user_id,
-            on_status_change=self.publish_media_status,
-        )
+        try:
+            self.media_manager = MediaManager(
+                token=telegram_token,
+                user_id=telegram_user_id,
+                on_status_change=self.publish_media_status,
+            )
+        except ValueError as error:
+            LOG.error("Invalid media configuration: %s", error)
+            sys.exit(1)
 
         self.setup_mqtt_client()
 
@@ -330,9 +338,9 @@ class PCControlAgent(
             self.processed_ids = []
 
     def save_state(self):
+        temporary = STATE_PATH.with_suffix(f".tmp.{os.getpid()}")
         try:
             STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
-            temporary = STATE_PATH.with_suffix(f".tmp.{os.getpid()}")
             temporary.write_text(
                 json.dumps({"processed_ids": self.processed_ids[-50:]}),
                 encoding="utf-8",
@@ -340,14 +348,25 @@ class PCControlAgent(
             os.replace(temporary, STATE_PATH)
         except Exception:
             LOG.exception("Could not save state")
+            raise
+        finally:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                LOG.exception("Could not remove temporary state file")
 
     def remember_command(self, command_id):
         with self.state_lock:
             if command_id in self.processed_ids:
                 return False
-            self.processed_ids.append(command_id)
+            previous_ids = self.processed_ids
+            self.processed_ids = [*previous_ids, command_id]
             self.processed_ids = self.processed_ids[-50:]
-            self.save_state()
+            try:
+                self.save_state()
+            except OSError:
+                self.processed_ids = previous_ids
+                raise
             return True
 
     def on_connect(self, client, userdata, flags, reason_code, properties):
@@ -526,6 +545,7 @@ class PCControlAgent(
                     if not hwnd:
                         last_exe_key = None
                         last_title = None
+                        self._close_active_session()
                         with self.state_lock:
                             self.in_pc_control_chat = False
                         self.stop_event.wait(0.5)
@@ -555,11 +575,12 @@ class PCControlAgent(
                     else:
                         last_exe_key = None
                         last_title = None
+                        self._close_active_session()
                         with self.state_lock:
                             self.in_pc_control_chat = False
                 else:
                     title = get_window_title(hwnd)
-                    if title and title != last_title:
+                    if title != last_title:
                         last_title = title
                         in_chat = is_telegram_control_chat(last_exe_key, title)
                         with self.state_lock:

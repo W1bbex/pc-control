@@ -52,12 +52,20 @@ class ActionDispatcherMixin:
                 psexec = next((p for p in psexec_candidates if p and Path(p).is_file()), None)
                 if psexec:
                     try:
-                        subprocess.Popen(
+                        process = subprocess.Popen(
                             [psexec, "-accepteula", "-nobanner", "-i", str(sid), "-d", "-s", "rundll32.exe", "user32.dll,LockWorkStation"],
                             creationflags=no_window,
                         )
-                        locked = True
-                        method = "psexec"
+                        code = process.wait(timeout=5)
+                        if code == 0:
+                            locked = True
+                            method = "psexec"
+                        else:
+                            last_error = f"PsExec exited with code {code}"
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        last_error = "PsExec timed out"
+                        LOG.warning("%s", last_error)
                     except Exception as err:
                         last_error = str(err)
                         LOG.warning("PsExec lock failed: %s", err)
@@ -65,9 +73,17 @@ class ActionDispatcherMixin:
                     tsdiscon = shutil.which("tsdiscon.exe")
                     if tsdiscon:
                         try:
-                            subprocess.Popen([tsdiscon, str(sid)], creationflags=no_window)
-                            locked = True
-                            method = "tsdiscon"
+                            process = subprocess.Popen([tsdiscon, str(sid)], creationflags=no_window)
+                            code = process.wait(timeout=5)
+                            if code == 0:
+                                locked = True
+                                method = "tsdiscon"
+                            else:
+                                last_error = f"tsdiscon exited with code {code}"
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            last_error = "tsdiscon timed out"
+                            LOG.warning("%s", last_error)
                         except Exception as err:
                             last_error = str(err)
                             LOG.warning("tsdiscon lock failed: %s", err)

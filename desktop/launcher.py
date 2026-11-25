@@ -343,16 +343,16 @@ class LauncherMixin:
                         step_id = "happ_vpn"
                         label = "Happ (VPN)"
                         configured_path = self.config.get("apps", {}).get("Happ", r"C:\Program Files\FlyFrogLLC\Happ\Happ.exe")
-                        executable = str(configured_path)
-                        cmd = [os.path.expandvars(executable)]
+                        executable = os.path.expandvars(str(configured_path))
+                        cmd = [executable]
                         is_happ = True
                         is_incy = False
                     else:
                         step_id = "incy_vpn"
                         label = "INCY (VPN)"
                         configured_path = self.config.get("apps", {}).get("INCY", r"C:\Program Files\INCY\incy.exe")
-                        executable = str(configured_path)
-                        cmd = [os.path.expandvars(executable)]
+                        executable = os.path.expandvars(str(configured_path))
+                        cmd = [executable]
                         is_happ = False
                         is_incy = True
                 else:
@@ -447,12 +447,15 @@ class LauncherMixin:
                     })
 
                 try:
-                    process = subprocess.Popen(
-                        cmd,
-                        cwd=str(Path(executable).parent),
-                        creationflags=subprocess.DETACHED_PROCESS
-                        | subprocess.CREATE_NEW_PROCESS_GROUP,
-                    )
+                    if is_incy:
+                        process = None
+                    else:
+                        process = subprocess.Popen(
+                            cmd,
+                            cwd=str(Path(executable).parent),
+                            creationflags=subprocess.DETACHED_PROCESS
+                            | subprocess.CREATE_NEW_PROCESS_GROUP,
+                        )
                 except OSError as e:
                     if getattr(e, "winerror", None) == 740:
                         LOG.warning("WinError 740 for %s, elevating via ShellExecuteW 'runas'", executable)
@@ -464,7 +467,8 @@ class LauncherMixin:
                     else:
                         raise
 
-                time.sleep(0.3)
+                if not is_incy:
+                    time.sleep(0.3)
                 exit_code = process.poll() if process is not None else None
                 if exit_code not in (None, 0):
                     raise RuntimeError(f"Application exited immediately with code {exit_code}: {executable}")
@@ -585,11 +589,14 @@ class LauncherMixin:
 
             desktop_minimized = False
             if minimize_after and not (cancel_event and cancel_event.is_set()):
-                if codex_verified:
-                    desktop_minimized = self.minimize_workspace_windows(cancel_event)
-                else:
-                    self.minimize_all_windows()
-                    desktop_minimized = True
+                try:
+                    if codex_verified:
+                        desktop_minimized = self.minimize_workspace_windows(cancel_event)
+                    else:
+                        self.minimize_all_windows()
+                        desktop_minimized = True
+                except Exception:
+                    LOG.exception("Workspace launched but windows could not be minimized")
 
             if cancel_event and cancel_event.is_set():
                 return {"app": app_key, "launched": launched, "verified_steps": verified_steps,

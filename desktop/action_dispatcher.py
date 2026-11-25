@@ -214,7 +214,7 @@ class ActionDispatcherMixin:
                 delay = float(args.get("delay", 0.3))
                 if key in {"esc", "escape"}:
                     res = self.send_key_esc(count=count, delay=delay)
-                    self.acknowledge(command_id, "executed", res)
+                    self.acknowledge(command_id, "executed" if res.get("success") else "failed", res)
                 else:
                     self.acknowledge(command_id, "failed", {"error": f"unsupported key: {key}"})
                 return
@@ -371,7 +371,12 @@ class ActionDispatcherMixin:
         if expires < now - 30 or expires > now + 300:
             self.acknowledge(command_id, "expired")
             return
-        if not self.remember_command(command_id):
+        try:
+            accepted = self.remember_command(command_id)
+        except OSError:
+            self.acknowledge(command_id, "failed", {"error": "state_persistence_failed"})
+            return
+        if not accepted:
             self.acknowledge(command_id, "duplicate_ignored")
             return
 

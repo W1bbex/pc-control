@@ -466,6 +466,12 @@ class StealthOverlay:
 
     def run(self):
         """Initialize hooks, create Tkinter overlay and enter main event loop."""
+        try:
+            self._run_overlay()
+        finally:
+            self._cleanup()
+
+    def _run_overlay(self):
         import tkinter as tk
 
         # Setup low-level hooks
@@ -477,7 +483,6 @@ class StealthOverlay:
 
         if not self._mouse_hook or not self._keyboard_hook:
             LOG.error("Failed to install Windows low-level input hooks!")
-            self._cleanup()
             raise RuntimeError("Failed to install low-level input hooks")
 
         # Create Tkinter TopMost black window
@@ -530,10 +535,7 @@ class StealthOverlay:
             w, h, x, y, self.hotkey_str, int(self.timeout_seconds), int(self.offline_timeout_seconds)
         )
 
-        try:
-            self._root.mainloop()
-        finally:
-            self._cleanup()
+        self._root.mainloop()
 
     def _on_watchdog_timeout(self):
         LOG.warning("Watchdog timer expired (%ds). Auto-deactivating stealth mode.", int(self.timeout_seconds))

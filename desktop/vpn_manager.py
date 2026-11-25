@@ -255,6 +255,11 @@ class VpnManagerMixin:
             return self._finalize_incy_connection(verify_google, already_connected=True)
 
         with self._get_incy_lock():
+            incy_cmd = self.config.get("apps", {}).get("INCY", r"C:\Program Files\INCY\incy.exe")
+            resolved_exe = os.path.expandvars(str(incy_cmd))
+            if not Path(resolved_exe).exists():
+                LOG.warning("INCY executable not found: %s", resolved_exe)
+                return {"verified": False, "reason": "executable_not_found"}
             # If incy is running but tunnel is not active, stop it before mutating preferences
             # so clean process shutdown cannot overwrite autoConnect=True, and relaunch fresh
             is_running = any(
@@ -276,25 +281,22 @@ class VpnManagerMixin:
             except Exception as e:
                 LOG.warning("Could not update INCY preferences: %s", e)
 
-            incy_cmd = self.config.get("apps", {}).get("INCY", r"C:\Program Files\INCY\incy.exe")
-            resolved_exe = os.path.expandvars(str(incy_cmd))
-            if Path(resolved_exe).exists():
-                    LOG.info("Launching INCY: %s", resolved_exe)
-                    try:
-                        subprocess.Popen(
-                            [resolved_exe],
-                            cwd=str(Path(resolved_exe).parent),
-                            creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
-                        )
-                    except OSError as e:
-                        if getattr(e, "winerror", None) == 740:
-                            LOG.warning("WinError 740 for %s, elevating via ShellExecuteW 'runas'", resolved_exe)
-                            ret = shell_execute_runas(str(resolved_exe), "", Path(resolved_exe).parent)
-                            if ret <= 32:
-                                LOG.warning("ShellExecuteW 'runas' for %s failed or cancelled (code=%s)", resolved_exe, ret)
-                                return {"verified": False, "reason": "uac_denied_or_failed", "code": ret}
-                        else:
-                            raise
+            LOG.info("Launching INCY: %s", resolved_exe)
+            try:
+                subprocess.Popen(
+                    [resolved_exe],
+                    cwd=str(Path(resolved_exe).parent),
+                    creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+                )
+            except OSError as e:
+                if getattr(e, "winerror", None) == 740:
+                    LOG.warning("WinError 740 for %s, elevating via ShellExecuteW 'runas'", resolved_exe)
+                    ret = shell_execute_runas(str(resolved_exe), "", Path(resolved_exe).parent)
+                    if ret <= 32:
+                        LOG.warning("ShellExecuteW 'runas' for %s failed or cancelled (code=%s)", resolved_exe, ret)
+                        return {"verified": False, "reason": "uac_denied_or_failed", "code": ret}
+                else:
+                    raise
 
         if timeout is None:
             timeout = max(45, int(self.config.get("vpn_ready_delay_seconds", self.config.get("happ_ready_delay_seconds", 45))))
