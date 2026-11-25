@@ -45,7 +45,8 @@ def _trigger_reboot(app, chat_id: int, message_id: int, callback_id: str, *, unl
     elif getattr(app.mqtt, "desktop_status", None) == "online":
         cmd_id = app.mqtt.publish_desktop_action("restart")
     if not cmd_id:
-        app.ui.send_message(chat_id, "❌ Не удалось отправить команду перезагрузки: сбой MQTT.", message_id=message_id)
+        app.ui.answer_callback(callback_id, "Не удалось отправить команду перезагрузки.", alert=True)
+        app.ui.send_message(chat_id, "Не удалось отправить команду перезагрузки. MQTT недоступен.", reply_markup={"inline_keyboard": [app.ui.back_button("power_menu")]}, message_id=message_id)
         return
     toast = "Перезагружаю с авторазблоком..." if unlock else "Перезагружаю..."
     app.ui.answer_callback(callback_id, toast)
@@ -176,21 +177,27 @@ def route_power_callback(app, data: str, chat_id: int, message_id: int, callback
         return True
 
     if data == "stealth_on":
-        app.ui.answer_callback(callback_id, "Включаю режим скрытности...")
         try:
             from vds_bot.action_helpers import apply_stealth_state
         except ImportError:
             from action_helpers import apply_stealth_state
-        apply_stealth_state(app, chat_id, "on", message_id=message_id, is_command=False)
+        result = apply_stealth_state(app, chat_id, "on", message_id=message_id, is_command=False)
+        if result:
+            app.ui.answer_callback(callback_id, "Команда скрытности отправлена.")
+        else:
+            app.ui.answer_callback(callback_id, "Не удалось обновить карточку скрытности.", alert=True)
         return True
 
     if data == "stealth_off":
-        app.ui.answer_callback(callback_id, "Отключаю режим скрытности...")
         try:
             from vds_bot.action_helpers import apply_stealth_state
         except ImportError:
             from action_helpers import apply_stealth_state
-        apply_stealth_state(app, chat_id, "off", message_id=message_id, is_command=False)
+        result = apply_stealth_state(app, chat_id, "off", message_id=message_id, is_command=False)
+        if result:
+            app.ui.answer_callback(callback_id, "Команда скрытности отправлена.")
+        else:
+            app.ui.answer_callback(callback_id, "Не удалось обновить карточку скрытности.", alert=True)
         return True
 
     # 5. Sleep & Hibernate
@@ -210,11 +217,15 @@ def route_power_callback(app, data: str, chat_id: int, message_id: int, callback
         if not _is_pc_agent_online(app):
             app.ui.answer_callback(callback_id, "ПК не в сети. Перевод в сон невозможен.", alert=True)
             return True
-        app.ui.answer_callback(callback_id, "Отправляю в сон...")
+        cmd_id = None
         if app.mqtt.system_status == "online":
-            app.mqtt.publish_system_action("sleep")
+            cmd_id = app.mqtt.publish_system_action("sleep")
         elif getattr(app.mqtt, "desktop_status", None) == "online":
-            app.mqtt.publish_desktop_action("sleep")
+            cmd_id = app.mqtt.publish_desktop_action("sleep")
+        if not cmd_id:
+            app.ui.answer_callback(callback_id, "Не удалось отправить команду сна. MQTT недоступен.", alert=True)
+            return True
+        app.ui.answer_callback(callback_id, "Команда сна отправлена.")
         if hasattr(app.mqtt, "publish_esp_action"):
             app.mqtt.publish_esp_action("LED_OFF")
         app.ui.send_message(

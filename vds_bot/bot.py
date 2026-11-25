@@ -155,6 +155,8 @@ def resolve_menu_view(data: str) -> Optional[str]:
         return "main"
     if data in ("console_open", "console") or data.startswith("console_"):
         return "console"
+    if data in ("ag_heal", "ag_fix"):
+        return None
     if data in ("antigravity_menu", "ag_refresh") or data.startswith("ag_"):
         return "antigravity_menu"
     if data in ("game_start_direct", "flow_unlock_and_game") or data.startswith(("flow_game", "direct_game")):

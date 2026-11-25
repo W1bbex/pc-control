@@ -27,11 +27,17 @@ def route_physical_callback(app, data: str, chat_id: int, message_id: int, callb
 
     # 2. Button Diagnostics / Test
     if data == "physical_test":
-        app.ui.answer_callback(callback_id)
         with pbtn._lock:
             pbtn.mode = "test"
             pbtn.input_entries = ["Ожидаю нажатия на кнопку..."]
-        app.mqtt.publish_esp_action("START_PHYSICAL_TEST")
+        if not app.mqtt.publish_esp_action("START_PHYSICAL_TEST"):
+            with pbtn._lock:
+                if pbtn.mode == "test":
+                    pbtn.mode = None
+                    pbtn.input_entries = []
+            app.ui.answer_callback(callback_id, "Не удалось запустить диагностику. MQTT недоступен.", alert=True)
+            return True
+        app.ui.answer_callback(callback_id)
         text = "<b>🕹 Физическая кнопка — диагностика</b>\n\nОжидаю нажатия..."
         res = app.ui.send_message(
             chat_id,

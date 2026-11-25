@@ -75,7 +75,9 @@ def apply_led_preset(app, preset_id: str):
 def apply_stealth_state(app, chat_id: int, state: str, message_id=None, is_command: bool = False):
     """Dispatch stealth_mode change and update/send the stealth control card."""
     if state == "on":
-        app.mqtt.publish_desktop_action("stealth_mode", {"state": "on"})
+        if not app.mqtt.publish_desktop_action("stealth_mode", {"state": "on"}):
+            app.ui.send_message(chat_id, "Не удалось отправить команду скрытности. MQTT недоступен.")
+            return None
         hint = (
             "<i>Снятие режима: /stealth off или кнопка ниже.\n"
             "Локальный выход: <code>Win+W+1</code></i>"
@@ -101,7 +103,9 @@ def apply_stealth_state(app, chat_id: int, state: str, message_id=None, is_comma
         return msg
 
     if state == "off":
-        app.mqtt.publish_desktop_action("stealth_mode", {"state": "off"})
+        if not app.mqtt.publish_desktop_action("stealth_mode", {"state": "off"}):
+            app.ui.send_message(chat_id, "Не удалось отправить команду скрытности. MQTT недоступен.")
+            return None
         app.active_stealth_card = None
         text = (
             "<b>🔓 Режим скрытности отключен</b>\n\n"

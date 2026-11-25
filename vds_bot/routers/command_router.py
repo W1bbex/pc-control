@@ -240,7 +240,9 @@ def route_message(app, message: dict) -> None:
         if applied:
             rgb, name, _ = applied
             app.ui.send_message(chat_id, f"💡 Выбран оттенок #{arg}: {name} (<code>{rgb}</code>)")
-            return
+        else:
+            app.ui.send_message(chat_id, "Не удалось применить оттенок подсветки. Проверь название или соединение MQTT.")
+        return
 
     if lower_text in {"/led_on", "включить подсветку"}:
         if getattr(app.mqtt, "esp_status", None) != "online":

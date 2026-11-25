@@ -33,8 +33,11 @@ def route_workspace_callback(app, data: str, chat_id: int, message_id: int, call
 
     # 2. ESC Simulation
     if data == "press_esc":
-        app.ui.answer_callback(callback_id, "⚡ Нажимаю ESC...")
-        app.mqtt.publish_desktop_action("press_esc", {"count": 1})
+        cmd_id = app.mqtt.publish_desktop_action("press_esc", {"count": 1})
+        if cmd_id:
+            app.ui.answer_callback(callback_id, "Команда ESC отправлена.")
+        else:
+            app.ui.answer_callback(callback_id, "Не удалось отправить ESC. MQTT недоступен.", alert=True)
         return True
 
     if data == "noop":

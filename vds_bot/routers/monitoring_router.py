@@ -197,6 +197,12 @@ def route_monitoring_callback(app, data: str, chat_id: int, message_id: int, cal
             res = app.ui.send_photo(chat_id, chart_bytes, filename="chart.png", caption=f"<b>📈 Телеметрия за {title}</b>\nТочек: {count}")
             if not res or not isinstance(res, dict) or not res.get("message_id"):
                 LOG.warning("Failed to deliver telemetry chart photo to chat_id=%s", chat_id)
+                app.ui.send_message(
+                    chat_id,
+                    "<b>Графики</b>\n\nНе удалось отправить график. Попробуй ещё раз.",
+                    reply_markup=app.ui.history_menu_markup(),
+                    message_id=message_id,
+                )
 
         threading.Thread(target=_build_and_send_chart, daemon=True, name="chart-renderer").start()
         return True
