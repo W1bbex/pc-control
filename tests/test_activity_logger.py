@@ -6,31 +6,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from core.activity_logger import ActivityRecorder
-
-
-def parse_local(value: str) -> datetime:
-    parsed = datetime.fromisoformat(value)
-    if parsed.tzinfo is None:
-        parsed = parsed.astimezone()
-    return parsed
-
-
-def load_events(log_dir: Path, start: datetime, end: datetime) -> list[dict]:
-    events = []
-    for path in sorted(log_dir.glob("activity.jsonl*")):
-        try:
-            with path.open("r", encoding="utf-8") as stream:
-                for line in stream:
-                    try:
-                        event = json.loads(line)
-                        timestamp = datetime.fromisoformat(event["ts"])
-                    except (json.JSONDecodeError, KeyError, ValueError):
-                        continue
-                    if start <= timestamp <= end:
-                        events.append(event)
-        except OSError:
-            continue
-    return sorted(events, key=lambda item: item.get("epoch", 0))
+from core.activity_db import ActivityDB
 
 
 class TestActivityLogging(unittest.TestCase):
@@ -50,27 +26,22 @@ class TestActivityLogging(unittest.TestCase):
 
     def test_report_filters_interval(self):
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "activity.jsonl"
-            now = datetime.now().astimezone().replace(microsecond=0)
-            rows = [
-                {"ts": (now - timedelta(minutes=2)).isoformat(), "epoch": 1, "event": "old"},
-                {"ts": now.isoformat(), "epoch": 2, "event": "wanted"},
-                {"ts": (now + timedelta(minutes=2)).isoformat(), "epoch": 3, "event": "new"},
-            ]
-            path.write_text(
-                "".join(json.dumps(row) + "\n" for row in rows),
-                encoding="utf-8",
-            )
+            db = ActivityDB(Path(directory) / "activity.db")
+            try:
+                now = datetime.now().astimezone().replace(hour=12, minute=0, second=0, microsecond=0)
+                yesterday = now - timedelta(days=1)
+                tomorrow = now + timedelta(days=1)
+                for name, moment in (("old", yesterday), ("wanted", now), ("new", tomorrow)):
+                    db.record_session(name, name, None, moment.timestamp(), moment.timestamp() + 60)
+                events = db.get_day_timeline(now.strftime("%Y-%m-%d"))
+                self.assertEqual([event["app_name"] for event in events], ["wanted"])
+            finally:
+                db.close()
 
-            events = load_events(
-                Path(directory),
-                now - timedelta(seconds=1),
-                now + timedelta(seconds=1),
-            )
-            self.assertEqual([event["event"] for event in events], ["wanted"])
-
-    def test_parse_local_adds_timezone(self):
-        self.assertIsNotNone(parse_local("2026-08-14T20:42").tzinfo)
+    def test_day_bounds_follow_local_calendar(self):
+        start, end = ActivityDB._day_bounds_ts("2026-08-14")
+        self.assertEqual(datetime.fromtimestamp(start).astimezone().date().isoformat(), "2026-08-14")
+        self.assertEqual(datetime.fromtimestamp(end).astimezone().date().isoformat(), "2026-08-15")
 
 
 if __name__ == "__main__":

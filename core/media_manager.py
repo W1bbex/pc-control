@@ -49,7 +49,7 @@ _ym_cfg = _cfg.get("yandex_music", {})
 
 DEFAULT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN") or _tg_cfg.get("token") or _tg_cfg.get("bot_token") or ""
 _def_user_id = os.getenv("TELEGRAM_USER_ID") or _tg_cfg.get("user_id") or 0
-DEFAULT_USER_ID = int(_def_user_id) if _def_user_id else 0
+DEFAULT_USER_ID = _def_user_id
 MAX_RESOLVE_CACHE_SIZE = 500
 
 def _load_canonical_icons():
@@ -89,7 +89,7 @@ UI_ICONS = {
 
 YANDEX_TOKEN = os.getenv("YANDEX_MUSIC_TOKEN") or _ym_cfg.get("token") or ""
 _def_yuid = os.getenv("YANDEX_MUSIC_UID") or _ym_cfg.get("uid") or 0
-YANDEX_UID = int(_def_yuid) if _def_yuid else 0
+YANDEX_UID = _def_yuid
 
 
 class MediaManager:
@@ -102,7 +102,10 @@ class MediaManager:
         yandex_uid: Optional[int] = None,
     ):
         self.token = token or DEFAULT_TOKEN
-        self.user_id = user_id if user_id is not None else DEFAULT_USER_ID
+        try:
+            self.user_id = int(user_id if user_id is not None else DEFAULT_USER_ID)
+        except (TypeError, ValueError) as error:
+            raise ValueError("Invalid TELEGRAM_USER_ID / telegram.user_id") from error
         self.on_status_change = on_status_change
         self.last_state: Dict[str, Any] = {}
         self._lock = threading.Lock()
@@ -114,7 +117,10 @@ class MediaManager:
 
         # Yandex Music Account & Likes
         self.yandex_token = yandex_token or YANDEX_TOKEN
-        self.yandex_uid = yandex_uid if yandex_uid is not None else YANDEX_UID
+        try:
+            self.yandex_uid = int(yandex_uid if yandex_uid is not None else YANDEX_UID)
+        except (TypeError, ValueError) as error:
+            raise ValueError("Invalid YANDEX_MUSIC_UID / yandex_music.uid") from error
         self.liked_track_ids = set()
         self._last_liked_fetch = 0.0
         self.current_track_id = None
@@ -248,8 +254,7 @@ class MediaManager:
         lock = self._get_lock()
         with lock:
             last_fetch = getattr(self, "_last_liked_fetch", 0.0)
-            has_cached = bool(getattr(self, "liked_track_ids", ()))
-        if not force and now - last_fetch < 60.0 and has_cached:
+        if not force and now - last_fetch < 60.0:
             return
         try:
             resp = self._request_with_retry(
@@ -264,8 +269,9 @@ class MediaManager:
                 return
             r = resp.json()
             data = r.get("result", r) if isinstance(r, dict) else {}
-            tracks = data.get("library", {}).get("tracks", []) if isinstance(data, dict) else []
-            if tracks:
+            library = data.get("library") if isinstance(data, dict) else None
+            tracks = library.get("tracks") if isinstance(library, dict) else None
+            if isinstance(tracks, list):
                 new_liked = {str(x.get("id")) for x in tracks if x.get("id")}
                 with lock:
                     self.liked_track_ids = new_liked
@@ -276,7 +282,7 @@ class MediaManager:
                 with lock:
                     liked_count = len(getattr(self, "liked_track_ids", ()))
                 if liked_count:
-                    LOG.warning("Yandex Music likes sync returned empty or error (%s), keeping %d cached tracks", r.get("name") if isinstance(r, dict) else "", liked_count)
+                    LOG.warning("Yandex Music likes sync returned invalid data (%s), keeping %d cached tracks", r.get("name") if isinstance(r, dict) else "", liked_count)
         except Exception as e:
             LOG.warning("Failed syncing Yandex Music likes: %s", e)
 
@@ -460,6 +466,8 @@ class MediaManager:
         if not track_id and last_title:
             res_info = self._resolve_track(last_title, last_artist, last_duration)
             with lock:
+                if (getattr(self, "_last_title", ""), getattr(self, "_last_artist", ""), getattr(self, "_last_duration", 0.0)) != (last_title, last_artist, last_duration):
+                    return False
                 self.current_track_id = res_info[2]
                 self.current_is_liked = res_info[3]
                 if len(res_info) > 4:
@@ -499,7 +507,13 @@ class MediaManager:
                     self.liked_track_ids.add(str(track_id))
                 else:
                     self.liked_track_ids.discard(str(track_id))
-                self.current_is_liked = new_liked_state
+                current_track_matches = (
+                    self.current_track_id == track_id
+                    and getattr(self, "_last_title", "") == last_title
+                    and getattr(self, "_last_artist", "") == last_artist
+                )
+                if current_track_matches:
+                    self.current_is_liked = new_liked_state
 
                 if hasattr(self, "_resolve_cache") and last_title:
                     cache_key = (last_title, last_artist, round(last_duration, 0))
@@ -513,7 +527,7 @@ class MediaManager:
                             c[4] if len(c) > 4 else None,
                         )
                 last_st = getattr(self, "last_state", None)
-                if last_st is not None:
+                if last_st is not None and current_track_matches:
                     last_st["is_liked"] = new_liked_state
                     state_copy = dict(last_st)
                 else:

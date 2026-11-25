@@ -1,19 +1,20 @@
 import os
+import tempfile
 import unittest
-from unittest.mock import patch, MagicMock
-from pathlib import Path
+from unittest.mock import patch
 import agent
 
 class TestLaunchAppEnvExpansion(unittest.TestCase):
     def setUp(self):
-        self.agent = agent.PCControlAgent()
+        self.agent = agent.PCControlAgent.__new__(agent.PCControlAgent)
+        self.agent.config = {}
 
     def test_launch_app_expands_env_vars(self):
-        userprofile = os.environ.get('USERPROFILE', 'C:\\Users\\Default')
-        test_app_path = '%USERPROFILE%\\test_app_dummy_12345.exe'
-        expected_expanded = os.path.expandvars(test_app_path)
-        self.assertNotIn('%USERPROFILE%', expected_expanded)
-        self.assertTrue(expected_expanded.startswith(userprofile))
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"PC_CONTROL_TEST_DIR": directory}):
+            self._assert_expansion(directory)
+
+    def _assert_expansion(self, directory):
+        test_app_path = '%PC_CONTROL_TEST_DIR%\\test_app_dummy_12345.exe'
 
         self.agent.config['apps'] = {
             'test_app': {
@@ -31,8 +32,8 @@ class TestLaunchAppEnvExpansion(unittest.TestCase):
 
         with self.assertRaises(FileNotFoundError) as ctx:
             self.agent.launch_app('test_app')
-        self.assertIn(userprofile, str(ctx.exception))
-        self.assertNotIn('%USERPROFILE%', str(ctx.exception))
+        self.assertIn(directory, str(ctx.exception))
+        self.assertNotIn('%PC_CONTROL_TEST_DIR%', str(ctx.exception))
 
 if __name__ == '__main__':
     unittest.main()

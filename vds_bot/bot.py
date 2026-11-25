@@ -18,8 +18,6 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import psutil
-
 try:
     from zoneinfo import ZoneInfo
     MOSCOW = ZoneInfo("Europe/Moscow")

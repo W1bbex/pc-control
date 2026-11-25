@@ -44,7 +44,7 @@ def memory_telemetry(memory) -> dict[str, int | float]:
 
 
 def _optional_gpu_number(value: str) -> float | None:
-    if value.upper() in {"N/A", "[N/A]", "NOT SUPPORTED"}:
+    if value.upper() in {"N/A", "[N/A]", "NOT SUPPORTED", "[NOT SUPPORTED]"}:
         return None
     return float(value)
 

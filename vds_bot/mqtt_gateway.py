@@ -188,8 +188,11 @@ class MqttGateway:
 
         if topic == TOPIC_MEDIA_STATUS:
             try:
-                self.last_media_state = json.loads(payload)
-                self._emit("media_status", self.last_media_state)
+                media_state = json.loads(payload)
+                if not isinstance(media_state, dict):
+                    raise ValueError("Media status must be a JSON object")
+                self.last_media_state = media_state
+                self._emit("media_status", media_state)
             except Exception as e:
                 LOG.warning("Failed parsing media status: %s", e)
             return

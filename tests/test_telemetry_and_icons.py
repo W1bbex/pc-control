@@ -592,8 +592,8 @@ def test_premium_checker_saves_cache_atomically(tmp_path):
     assert data["12345"]["is_premium"] is True
 
 
-def test_premium_checker_allow_stale_returns_expired_entry():
-    checker = PremiumChecker()
+def test_premium_checker_allow_stale_returns_expired_entry(tmp_path):
+    checker = PremiumChecker(cache_path=tmp_path / "premium.json")
     with checker._lock:
         checker._memory_cache[999] = {
             "is_premium": True,

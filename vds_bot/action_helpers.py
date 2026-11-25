@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Shared LED presets and action helpers for VDS bot routers."""
 
-import html
 import logging
 
 LOG = logging.getLogger("pc-control-bot.action_helpers")
@@ -130,7 +129,3 @@ def apply_stealth_state(app, chat_id: int, state: str, message_id=None, is_comma
     if is_active and isinstance(msg, dict) and msg.get("message_id"):
         app.active_stealth_card = (chat_id, msg["message_id"])
     return msg
-
-
-def safe_html(val) -> str:
-    return html.escape(str(val or ""))

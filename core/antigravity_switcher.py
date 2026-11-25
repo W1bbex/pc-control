@@ -753,7 +753,8 @@ class AntigravityAccountManager:
             return 0
 
         master_key_hex = bundle.get("master_key_hex")
-        target_crypto = AntigravityCrypto(master_key_hex) if master_key_hex else self.crypto
+        source_crypto = AntigravityCrypto(master_key_hex) if master_key_hex else self.crypto
+        target_crypto = self.crypto if sys.platform == "win32" else source_crypto
 
         db_path = self.get_cloud_db_path()
         db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -790,11 +791,19 @@ class AntigravityAccountManager:
             for a in accounts:
                 # Re-encrypt tokens with target key before updating instance state
                 token_json = a.get("token_json")
-                if a.get("token_decrypted"):
-                    token_json = target_crypto.encrypt_payload(a["token_decrypted"])
                 quota_json = a.get("quota_json")
-                if a.get("quota_decrypted"):
-                    quota_json = target_crypto.encrypt_payload(a["quota_decrypted"])
+                for field, raw in (("token", token_json), ("quota", quota_json)):
+                    decrypted = a.get(f"{field}_decrypted")
+                    if decrypted is None and raw and sys.platform == "win32":
+                        decrypted = source_crypto.decrypt_payload(raw)
+                        if decrypted is None:
+                            raise ValueError(f"Cannot decrypt imported {field} for account {a.get('id')}")
+                    if decrypted is not None:
+                        encrypted = target_crypto.encrypt_payload(decrypted)
+                        if field == "token":
+                            token_json = encrypted
+                        else:
+                            quota_json = encrypted
 
                 conn.execute("""
                     INSERT INTO accounts (
@@ -821,21 +830,20 @@ class AntigravityAccountManager:
         finally:
             conn.close()
 
-        if master_key_hex:
-            if sys.platform != "win32":
-                p_key = Path.home() / ".antigravity-agent" / "master_key.hex"
-                p_key.parent.mkdir(parents=True, exist_ok=True)
-                tmp_key = p_key.with_name(f".{p_key.name}.tmp")
-                tmp_key.write_text(master_key_hex, encoding="utf-8")
-                try:
-                    os.chmod(tmp_key, 0o600)
-                except OSError:
-                    pass
-                tmp_key.replace(p_key)
-                try:
-                    os.chmod(p_key, 0o600)
-                except OSError:
-                    pass
+        if master_key_hex and sys.platform != "win32":
+            p_key = Path.home() / ".antigravity-agent" / "master_key.hex"
+            p_key.parent.mkdir(parents=True, exist_ok=True)
+            tmp_key = p_key.with_name(f".{p_key.name}.tmp")
+            tmp_key.write_text(master_key_hex, encoding="utf-8")
+            try:
+                os.chmod(tmp_key, 0o600)
+            except OSError:
+                pass
+            tmp_key.replace(p_key)
+            try:
+                os.chmod(p_key, 0o600)
+            except OSError:
+                pass
             self.crypto = target_crypto
 
         LOG.info("Imported %d accounts into %s", imported_count, db_path)
