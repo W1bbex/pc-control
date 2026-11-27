@@ -428,6 +428,53 @@ def test_stealth_overlay_cleanup_restores_window_and_cursor():
         mock_show_cursor.assert_called_with(True)
 
 
+def test_stealth_overlay_cleanup_logs_failures_and_continues(caplog):
+    overlay = StealthOverlay("Win+W+1")
+    overlay._mouse_hook = 101
+    overlay._keyboard_hook = 102
+    window = overlay._root = MagicMock()
+    api = MagicMock()
+    api.UnhookWindowsHookEx.side_effect = [False, OSError("keyboard hook unavailable")]
+    api.ClipCursor.return_value = False
+
+    with patch("core.stealth_guard.user32", api):
+        overlay._cleanup()
+
+    assert "Failed to remove mouse hook" in caplog.text
+    assert "Failed to remove keyboard hook" in caplog.text
+    assert "keyboard hook unavailable" in caplog.text
+    assert "Failed to release cursor clipping" in caplog.text
+    window.destroy.assert_called_once_with()
+    api.ClipCursor.assert_called_once_with(None)
+    api.ShowCursor.assert_called_once_with(True)
+
+
+def test_stealth_guard_main_writes_log_when_detached(tmp_path):
+    script = """
+import sys
+from pathlib import Path
+from unittest.mock import patch
+from core import stealth_guard
+
+log_dir = Path(sys.argv.pop())
+with (
+    patch.object(stealth_guard, 'LOG_DIR', log_dir),
+    patch.object(stealth_guard, 'StealthOverlay') as overlay,
+):
+    overlay.return_value.run.side_effect = lambda: stealth_guard.LOG.error('detached cleanup error')
+    stealth_guard.main()
+"""
+    subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=True,
+        timeout=10,
+    )
+
+    assert "detached cleanup error" in (tmp_path / "stealth-guard.log").read_text(encoding="utf-8")
+
+
 def test_agent_check_stealth_process_exit_publishes_event_and_telemetry():
     import json
     from agent import PCControlAgent, TOPIC_STATUS

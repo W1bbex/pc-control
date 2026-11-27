@@ -12,6 +12,7 @@ import ctypes
 from ctypes import wintypes
 import json
 import logging
+from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
 import signal
@@ -182,7 +183,9 @@ def check_network_connectivity(timeout: float = 2.0) -> bool:
     return False
 
 
-EXIT_REASON_FILE = Path(__file__).resolve().parent.parent / "data" / "stealth_exit_reason.json"
+BASE_DIR = Path(__file__).resolve().parent.parent
+EXIT_REASON_FILE = BASE_DIR / "data" / "stealth_exit_reason.json"
+LOG_DIR = BASE_DIR / "logs"
 
 
 def parse_hotkey(hotkey_str: str) -> Tuple[Set[str], Set[int]]:
@@ -569,31 +572,30 @@ class StealthOverlay:
 
     def _cleanup(self):
         """Unhook low-level hooks, destroy window, restore foreground window and unfreeze cursor."""
-        if self._mouse_hook:
+        for device, hook in (("mouse", self._mouse_hook), ("keyboard", self._keyboard_hook)):
+            if not hook:
+                continue
             try:
-                user32.UnhookWindowsHookEx(self._mouse_hook)
+                if not user32.UnhookWindowsHookEx(hook):
+                    raise ctypes.WinError()
             except Exception:
-                pass
-            self._mouse_hook = None
-        if self._keyboard_hook:
-            try:
-                user32.UnhookWindowsHookEx(self._keyboard_hook)
-            except Exception:
-                pass
-            self._keyboard_hook = None
+                LOG.exception("Failed to remove %s hook", device)
+        self._mouse_hook = None
+        self._keyboard_hook = None
 
         if self._root:
             try:
                 self._root.destroy()
             except Exception:
-                pass
+                LOG.exception("Failed to destroy overlay window")
             self._root = None
 
         # Restore cursor clipping and visibility cleanly
         try:
-            user32.ClipCursor(None)
+            if not user32.ClipCursor(None):
+                raise ctypes.WinError()
         except Exception:
-            pass
+            LOG.exception("Failed to release cursor clipping")
 
         # Reactivate foreground window to avoid window orphanage & mouse freeze
         try:
@@ -627,9 +629,9 @@ class StealthOverlay:
                 user32.SetCursor(arrow)
             user32.ShowCursor(True)
         except Exception:
-            pass
+            LOG.exception("Failed to restore cursor visibility")
 
-        LOG.info("Stealth blackout overlay terminated cleanly.")
+        LOG.info("Stealth blackout overlay cleanup finished.")
 
 
 class StealthManager:
@@ -699,7 +701,7 @@ class StealthManager:
                     stdin=subprocess.PIPE,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
-                    cwd=str(Path(__file__).resolve().parent.parent),
+                    cwd=str(BASE_DIR),
                 )
                 LOG.info(
                     "Stealth mode process launched (PID %s, hotkey: %s, offline_timeout: %dm)",
@@ -803,8 +805,18 @@ def main():
     parser.add_argument("--offline-timeout", type=float, default=600.0, help="Offline network emergency timeout in seconds")
     args = parser.parse_args()
 
-    # Logging to stdout
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+    log_format = "%(asctime)s [%(levelname)s] %(message)s"
+    logging.basicConfig(level=logging.INFO, format=log_format)
+    try:
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        file_handler = RotatingFileHandler(
+            LOG_DIR / "stealth-guard.log", maxBytes=10 * 1024 * 1024, backupCount=5, encoding="utf-8"
+        )
+    except OSError:
+        LOG.exception("Failed to open stealth guard log file")
+    else:
+        file_handler.setFormatter(logging.Formatter(log_format))
+        LOG.addHandler(file_handler)
 
     overlay = StealthOverlay(
         hotkey=args.hotkey,
