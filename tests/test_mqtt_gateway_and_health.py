@@ -4,7 +4,9 @@ import json
 import logging
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import paho.mqtt.client as mqtt
@@ -15,12 +17,173 @@ from vds_bot.mqtt_dispatcher import MqttDispatcherMixin
 from vds_bot.mqtt_gateway import (
     TOPIC_DESKTOP_ACK,
     TOPIC_PHYSICAL_INPUT,
+    TOPIC_SCREENSHOT,
     TOPIC_SYSTEM_STATUS,
     TOPIC_TELEMETRY,
     MqttGateway,
 )
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
+
+
+def _mqtt_message(topic, data):
+    return SimpleNamespace(topic=topic, retain=False, payload=json.dumps(data).encode("utf-8"))
+
+
+def test_gateway_prioritizes_command_results_when_telemetry_queue_is_full():
+    received = []
+    gateway = MqttGateway("test", "test", on_event_callback=lambda name, data: received.append((name, data)))
+    gateway.client = MagicMock()
+    gateway.publish = MagicMock(return_value=True)
+    command_id = gateway.publish_desktop_action("launch_app")
+    expired_id = gateway.publish_desktop_action("screenshot", timeout=-1)
+    image = SimpleNamespace(topic=TOPIC_SCREENSHOT, payload=b"screenshot payload")
+    gateway._on_message(None, None, image)
+    for sample in range(1001):
+        gateway._emit("telemetry", {"sample": sample})
+
+    progress = {"id": command_id, "result": "progress", "data": {"step_id": "chrome", "state": "verified"}}
+    executed = {"id": command_id, "result": "executed"}
+    gateway._on_message(None, None, _mqtt_message(TOPIC_DESKTOP_ACK, progress))
+    assert command_id in gateway.pending_commands
+    gateway._on_message(None, None, _mqtt_message(TOPIC_DESKTOP_ACK, executed))
+    with patch.object(gateway._stop_event, "wait", side_effect=[False, True]):
+        gateway._health_loop()
+    assert gateway.pending_commands == {}
+    gateway._dispatch_thread.start()
+    gateway.stop()
+
+    assert received[:3] == [
+        ("ack", progress),
+        ("ack", executed),
+        ("screenshot_image", image.payload),
+    ]
+    assert received[3:-1] == [("telemetry", {"sample": sample}) for sample in range(999)]
+    assert received[-1] == ("command_timeout", {"id": expired_id, "action": "screenshot"})
+
+
+def test_gateway_ack_without_result_does_not_finish_pending_command():
+    callback = MagicMock()
+    gateway = MqttGateway("test", "test", on_event_callback=callback)
+    gateway.client = MagicMock()
+    gateway.publish = MagicMock(return_value=True)
+    command_id = gateway.publish_desktop_action("launch_app")
+
+    gateway._on_message(None, None, _mqtt_message(TOPIC_DESKTOP_ACK, {"id": command_id}))
+    gateway._dispatch_thread.start()
+    gateway.stop()
+
+    assert command_id in gateway.pending_commands
+    callback.assert_not_called()
+
+
+def test_health_stale_check_does_not_overwrite_concurrent_heartbeat():
+    engine = HealthEngine()
+    component = engine.components["windows_system"]
+    assert engine.update("windows_system", "online", ts=time.time())
+    component.local_updated_at -= 60
+    stale_read = threading.Event()
+    allow_stale_write = threading.Event()
+    updating = threading.Event()
+
+    class PausedThreshold(float):
+        def __lt__(self, age):
+            if age > 45:
+                stale_read.set()
+                assert allow_stale_write.wait(2)
+            return super().__lt__(age)
+
+    component.stale_threshold = PausedThreshold(45.0)
+
+    def heartbeat():
+        updating.set()
+        return engine.update("windows_system", "online", ts=time.time())
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        checking = executor.submit(engine.check_all_stale)
+        try:
+            assert stale_read.wait(2)
+            update = executor.submit(heartbeat)
+            assert updating.wait(2)
+            wait([update], timeout=0.1)
+        finally:
+            allow_stale_write.set()
+        assert "windows_system" in checking.result(timeout=2)
+        assert update.result(timeout=2)
+
+    assert engine.get_status("windows_system") == "online"
+
+
+def test_gateway_updates_system_and_session_as_one_health_transition(monkeypatch):
+    gateway = MqttGateway("test", "test")
+    gateway.health.update("mqtt_broker", "online")
+    recording_session = gateway._record_windows_session
+    system_updated = threading.Event()
+    allow_session_update = threading.Event()
+    reading = threading.Event()
+
+    def pause_session_update(*args):
+        system_updated.set()
+        assert allow_session_update.wait(2)
+        recording_session(*args)
+
+    def evaluate():
+        reading.set()
+        return gateway.health.evaluate_pc_state()
+
+    monkeypatch.setattr(gateway, "_record_windows_session", pause_session_update)
+    message = _mqtt_message(TOPIC_SYSTEM_STATUS, {"state": "online", "session": "locked", "ts": time.time()})
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        callback = executor.submit(gateway._on_message, None, None, message)
+        try:
+            assert system_updated.wait(2)
+            state = executor.submit(evaluate)
+            assert reading.wait(2)
+            wait([state], timeout=0.1)
+        finally:
+            allow_session_update.set()
+        callback.result(timeout=2)
+        assert state.result(timeout=2).state == PCState.LOCKED
+
+
+def test_health_evaluation_cannot_clear_concurrent_graceful_shutdown(monkeypatch):
+    engine = HealthEngine()
+    now = time.time()
+    engine.update("mqtt_broker", "online")
+    engine.update("windows_system", "online", ts=now)
+    engine.update("windows_desktop", "online", ts=now)
+    engine.update("windows_session", "unlocked", ts=now)
+    engine.update("telemetry", "fresh", ts=now)
+    get_status = engine.get_status
+    system_read = threading.Event()
+    resume_evaluation = threading.Event()
+    shutting_down = threading.Event()
+
+    def pause_after_system_read(component):
+        status = get_status(component)
+        if component == "windows_system" and not system_read.is_set():
+            system_read.set()
+            assert resume_evaluation.wait(2)
+        return status
+
+    def record_shutdown():
+        shutting_down.set()
+        engine.set_graceful_shutdown()
+
+    monkeypatch.setattr(engine, "get_status", pause_after_system_read)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        evaluation = executor.submit(engine.evaluate_pc_state, telemetry_age=0)
+        try:
+            assert system_read.wait(2)
+            shutdown = executor.submit(record_shutdown)
+            assert shutting_down.wait(2)
+            wait([shutdown], timeout=0.1)
+        finally:
+            resume_evaluation.set()
+        assert evaluation.result(timeout=2).state == PCState.READY
+        shutdown.result(timeout=2)
+
+    assert engine.evaluate_pc_state().state == PCState.SHUTDOWN_OBSERVED
 
 
 def test_gateway_requires_stable_live_console_unlock(monkeypatch):

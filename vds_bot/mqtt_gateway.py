@@ -2,10 +2,11 @@
 
 import json
 import logging
-import queue
-import time
 import secrets
 import threading
+import time
+from collections import deque
+
 import paho.mqtt.client as mqtt
 
 try:
@@ -15,6 +16,7 @@ except ImportError:
 
 LOG = logging.getLogger("pc-control-bot.mqtt_gateway")
 UNLOCK_CONFIRM_SECONDS = 3.0
+EVENT_QUEUE_LIMIT = 1000
 
 # ESP Topics
 TOPIC_ESP_COMMAND = "pc/main/command"
@@ -62,7 +64,10 @@ class MqttGateway:
         self._stop_event = threading.Event()
         self.health_thread = threading.Thread(target=self._health_loop, daemon=True)
 
-        self._event_queue = queue.Queue(maxsize=1000)
+        self._event_queue = deque()
+        self._command_acks = deque()
+        self._events_available = threading.Condition()
+        self._dispatch_stopping = False
         self._dispatch_thread = threading.Thread(target=self._dispatch_loop, daemon=True, name="mqtt-event-dispatcher")
 
         self.client = mqtt.Client(
@@ -78,6 +83,8 @@ class MqttGateway:
 
     def start(self):
         self._stop_event.clear()
+        with self._events_available:
+            self._dispatch_stopping = False
         if not self.health_thread.is_alive() and self.health_thread.ident is not None:
             self.health_thread = threading.Thread(target=self._health_loop, daemon=True)
         if not self._dispatch_thread.is_alive() and self._dispatch_thread.ident is not None:
@@ -101,9 +108,14 @@ class MqttGateway:
                 self.client.disconnect()
         except Exception as e:
             LOG.warning("Error stopping MQTT client: %s", e)
-        for th in (getattr(self, "_dispatch_thread", None), getattr(self, "health_thread", None)):
-            if th is not None and th.is_alive() and th is not threading.current_thread():
-                th.join(timeout=timeout)
+        current = threading.current_thread()
+        if self.health_thread.is_alive() and self.health_thread is not current:
+            self.health_thread.join(timeout=timeout)
+        with self._events_available:
+            self._dispatch_stopping = True
+            self._events_available.notify_all()
+        if self._dispatch_thread.is_alive() and self._dispatch_thread is not current:
+            self._dispatch_thread.join(timeout=timeout)
 
     @property
     def system_status(self):
@@ -150,10 +162,9 @@ class MqttGateway:
         LOG.warning("MQTT disconnected: %s", reason_code)
         self.mqtt_online = False
         self._unlock_candidate = None
-        self.health.update("mqtt_broker", "unknown")
-        
-        # When broker drops, MQTT statuses become unknown
-        self.health.set_all_unknown(exclude=["telegram"])
+        with self.health.transaction():
+            self.health.update("mqtt_broker", "unknown")
+            self.health.set_all_unknown(exclude=["telegram"])
         self._emit_health_state()
 
     def _record_windows_session(self, session, current, boot_id, ts, retained, source):
@@ -237,14 +248,15 @@ class MqttGateway:
                 current, session, boot_id, ts = payload, "unknown", None, None
                 
             try:
-                if isinstance(data, dict):
-                    if data.get("event") == "graceful_shutdown" or data.get("state") in ("shutdown", "graceful_shutdown"):
+                event = data.get("event")
+                with self.health.transaction():
+                    if event == "graceful_shutdown" or data.get("state") in ("shutdown", "graceful_shutdown"):
                         self.health.set_graceful_shutdown(ts=ts, reason=data.get("reason", "windows_shutdown"))
-                        self._emit("graceful_shutdown", data)
-                    elif data.get("event") == "stealth_exit":
-                        self._emit("stealth_exit", data)
-                self.health.update("windows_system", current, boot_id=boot_id, ts=ts, is_retained=message.retain)
-                self._record_windows_session(session, current, boot_id, ts, message.retain, data.get("session_source"))
+                        event = "graceful_shutdown"
+                    self.health.update("windows_system", current, boot_id=boot_id, ts=ts, is_retained=message.retain)
+                    self._record_windows_session(session, current, boot_id, ts, message.retain, data.get("session_source"))
+                if event in ("graceful_shutdown", "stealth_exit"):
+                    self._emit(event, data)
                 self._emit_health_state()
             except Exception as e:
                 LOG.warning("Failed to update windows_system/session health: %s", e)
@@ -261,13 +273,14 @@ class MqttGateway:
                 current, boot_id, ts = payload, None, None
                 
             try:
-                if isinstance(data, dict):
-                    if data.get("event") == "graceful_shutdown" or data.get("state") in ("shutdown", "graceful_shutdown"):
+                event = data.get("event")
+                with self.health.transaction():
+                    if event == "graceful_shutdown" or data.get("state") in ("shutdown", "graceful_shutdown"):
                         self.health.set_graceful_shutdown(ts=ts, reason=data.get("reason", "windows_shutdown"))
-                        self._emit("graceful_shutdown", data)
-                    elif data.get("event") == "stealth_exit":
-                        self._emit("stealth_exit", data)
-                self.health.update("windows_desktop", current, boot_id=boot_id, ts=ts, is_retained=message.retain)
+                        event = "graceful_shutdown"
+                    self.health.update("windows_desktop", current, boot_id=boot_id, ts=ts, is_retained=message.retain)
+                if event in ("graceful_shutdown", "stealth_exit"):
+                    self._emit(event, data)
                 self._emit_health_state()
             except Exception as e:
                 LOG.warning("Failed to update windows_desktop health: %s", e)
@@ -283,10 +296,8 @@ class MqttGateway:
 
         if topic in {TOPIC_SYSTEM_ACK, TOPIC_DESKTOP_ACK, TOPIC_GENERAL_ACK}:
             try:
-                ack_data = json.loads(payload)
-                self._handle_ack(ack_data)
-                self._emit("ack", ack_data)
-            except Exception as e:
+                self._handle_ack(json.loads(payload))
+            except ValueError as e:
                 LOG.warning("Failed handling ACK on %s: %s", topic, e)
             return
 
@@ -306,21 +317,33 @@ class MqttGateway:
             return
 
     def _handle_ack(self, ack_data):
+        if not isinstance(ack_data, dict):
+            raise ValueError("ACK must be a JSON object")
         cmd_id = ack_data.get("id")
-        if not cmd_id:
-            return
         result = ack_data.get("result")
+        if not isinstance(cmd_id, str) or not cmd_id or not isinstance(result, str) or not result:
+            raise ValueError("ACK must have a command ID and result")
+
+        callback = getattr(self, "on_event_callback", None)
         with self.pending_lock:
-            if cmd_id in self.pending_commands:
+            entry = self.pending_commands.get(cmd_id)
+            if entry is not None and result != "duplicate_ignored":
+                if callback:
+                    with self._events_available:
+                        self._command_acks.append(("ack", ack_data))
+                        self._events_available.notify()
                 if result == "progress":
-                    entry = self.pending_commands[cmd_id]
                     t_val = entry.get("timeout")
                     timeout_sec = int(t_val) if t_val is not None else 30
                     entry["expires"] = int(time.time()) + timeout_sec
-                elif result == "duplicate_ignored":
-                    LOG.debug("Duplicate delivery ACK for cmd %s; keeping pending command entry", cmd_id)
                 else:
                     del self.pending_commands[cmd_id]
+                return
+
+        if result == "duplicate_ignored":
+            LOG.debug("Ignoring duplicate delivery ACK for cmd %s", cmd_id)
+        if callback:
+            self._emit("ack", ack_data)
 
     def _health_loop(self):
         while not self._stop_event.is_set():
@@ -338,54 +361,52 @@ class MqttGateway:
             with self.pending_lock:
                 for cmd_id, data in list(self.pending_commands.items()):
                     if now > data["expires"]:
-                        expired.append((cmd_id, data))
+                        self._emit("command_timeout", {"id": cmd_id, "action": data.get("action")}, required=True)
+                        expired.append(cmd_id)
                         del self.pending_commands[cmd_id]
             
-            for cmd_id, data in expired:
+            for cmd_id in expired:
                 LOG.warning("Command %s timed out", cmd_id)
-                self._emit("command_timeout", {"id": cmd_id, "action": data.get("action")})
 
     def _emit_health_state(self):
+        statuses = self.health.get_statuses()
         self._emit("health_update", {
-            "esp_status": self.health.get_status("esp"),
-            "system_status": self.health.get_status("windows_system"),
-            "system_session": self.health.get_status("windows_session"),
-            "desktop_status": self.health.get_status("windows_desktop"),
-            "telemetry": self.health.get_status("telemetry"),
-            "mqtt_broker": self.health.get_status("mqtt_broker"),
+            "esp_status": statuses["esp"],
+            "system_status": statuses["windows_system"],
+            "system_session": statuses["windows_session"],
+            "desktop_status": statuses["windows_desktop"],
+            "telemetry": statuses["telemetry"],
+            "mqtt_broker": statuses["mqtt_broker"],
         })
 
-    def _emit(self, event_name, data):
+    def _emit(self, event_name, data, *, required=False):
         if not self.on_event_callback:
             return
-        q = getattr(self, "_event_queue", None)
-        if q is not None:
-            try:
-                q.put_nowait((event_name, data))
-            except queue.Full:
-                LOG.warning("Event queue full, dropping event: %s", event_name)
-        else:
-            try:
-                self.on_event_callback(event_name, data)
-            except Exception:
-                LOG.exception("Error in event callback for %s", event_name)
+        with self._events_available:
+            # Keep timeouts in arrival order so a queued screenshot can be delivered first.
+            if required or len(self._event_queue) < EVENT_QUEUE_LIMIT:
+                self._event_queue.append((event_name, data))
+                self._events_available.notify()
+                return
+        LOG.warning("Event queue full, dropping event: %s", event_name)
 
     def _dispatch_loop(self):
-        while not self._stop_event.is_set() or not self._event_queue.empty():
+        while True:
+            with self._events_available:
+                self._events_available.wait_for(
+                    lambda: self._command_acks or self._event_queue or self._dispatch_stopping
+                )
+                if self._command_acks:
+                    event_name, data = self._command_acks.popleft()
+                elif self._event_queue:
+                    event_name, data = self._event_queue.popleft()
+                else:
+                    return
             try:
-                try:
-                    event_name, data = self._event_queue.get(timeout=0.2)
-                except queue.Empty:
-                    continue
-                try:
-                    if self.on_event_callback:
-                        self.on_event_callback(event_name, data)
-                except Exception:
-                    LOG.exception("Error in event callback for %s", event_name)
-                finally:
-                    self._event_queue.task_done()
+                if self.on_event_callback:
+                    self.on_event_callback(event_name, data)
             except Exception:
-                LOG.exception("Unhandled error in mqtt dispatch loop")
+                LOG.exception("Error in event callback for %s", event_name)
 
     def publish(self, topic, payload, qos=1):
         if not self.mqtt_online:

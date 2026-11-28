@@ -41,8 +41,7 @@ def test_slow_telegram_does_not_delay_next_mqtt_ack():
         assert ack_received.wait(2)
     finally:
         release.set()
-        gateway._stop_event.set()
-        gateway._dispatch_thread.join(timeout=3)
+        gateway.stop(timeout=3)
         ui.close_sessions()
 
 
@@ -303,6 +302,5 @@ def test_slow_unlock_failure_message_does_not_block_next_ack(monkeypatch):
         assert next_ack.wait(2)
     finally:
         release.set()
-        mqtt._stop_event.set()
-        mqtt._dispatch_thread.join(timeout=3)
+        mqtt.stop(timeout=3)
         ui.close_sessions()
