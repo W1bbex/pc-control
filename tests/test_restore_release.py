@@ -73,10 +73,11 @@ def test_restore_recovers_from_partial_activation(tmp_path, monkeypatch):
     assert (tmp_path / "current_release").read_text() == "current\n"
 
 
-def test_manifest_includes_premium_checker():
+def test_manifest_includes_extracted_runtime_dependencies():
     manifest = deploy_vds.compute_manifest()
     assert "core/__init__.py" in manifest["files"]
     assert "core/premium_checker.py" in manifest["files"]
+    assert "power_transitions.py" in manifest["files"]
 
 
 def test_staged_package_imports_premium_checker(tmp_path, monkeypatch):

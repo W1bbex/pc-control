@@ -45,6 +45,7 @@ MANIFEST_FILES = [
     "power_flow.py",
     "power_scheduler.py",
     "power_state.py",
+    "power_transitions.py",
     "power_ui.py",
     "telegram_ui.py",
     "telegram_delivery.py",
@@ -242,7 +243,7 @@ def run_preflight(remote_release_dir):
         f"PYTHONPATH={remote_release_dir} {REMOTE_BASE}/venv/bin/python -c \""
         f"import sys; sys.path.insert(0, {remote_release_dir!r}); from core.premium_checker import PremiumChecker; "
         f"import action_helpers; import bot; import health_engine; import history; import monitoring; "
-        f"import mqtt_gateway; import physical_button; import power_flow; import power_state; import power_ui; import telegram_ui; import telegram_delivery; "
+        f"import mqtt_gateway; import physical_button; import power_flow; import power_state; import power_transitions; import power_ui; import telegram_ui; import telegram_delivery; "
         f"from routers import antigravity_router, command_router, console_router, monitoring_router, "
         f"physical_router, player_router, power_router, workspace_router; "
         f"print('ALL_MODULES_IMPORTED_OK')\""

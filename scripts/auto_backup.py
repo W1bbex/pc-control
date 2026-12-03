@@ -84,6 +84,7 @@ VDS_MANIFEST_FILES = [
     "power_flow.py",
     "power_scheduler.py",
     "power_state.py",
+    "power_transitions.py",
     "power_ui.py",
     "telegram_ui.py",
     "ui_icons.py",

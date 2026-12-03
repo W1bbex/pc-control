@@ -29,6 +29,7 @@ try:
         get_unlocking_markup,
         resolve_target_mode_info,
     )
+    from .power_transitions import can_confirm_reboot, has_reboot_offline_signal, unlock_ack_expired
     from .telegram_ui import ICONS
 except ImportError:
     from telegram_delivery import send_message_with_callback
@@ -48,6 +49,7 @@ except ImportError:
         get_unlocking_markup,
         resolve_target_mode_info,
     )
+    from power_transitions import can_confirm_reboot, has_reboot_offline_signal, unlock_ack_expired
     from telegram_ui import ICONS
 
 
@@ -205,53 +207,7 @@ class PowerFlowManager:
             mid = self.message_id
 
         try:
-            # Hardware protection: NEVER pulse power button if PC is already on/booting
-            pc_state = self.mqtt.health.evaluate_pc_state()
-            state_str = getattr(getattr(pc_state, "state", None), "value", str(getattr(pc_state, "state", "")))
-            if (
-                state_str in ("READY", "DEGRADED", "LOCKED", "BOOTING")
-                or self.mqtt.system_status == "online"
-                or self.mqtt.desktop_status == "online"
-            ):
-                LOG.warning("start_power_on ignored: PC is already running (state=%s, system=%s)", state_str, self.mqtt.system_status)
-                self.ui.send_message(
-                    chat_id,
-                    f"ℹ️ <b>Компьютер уже включен!</b>\n\nТекущее состояние: {pc_state.label}",
-                    reply_markup=self.ui.power_menu_markup(pc_state=pc_state, session=self.mqtt.system_session, system_status=self.mqtt.system_status)
-                )
-                return
-
-            # 2. Check ESP connectivity: ESP MUST be online to pulse power button
-            if getattr(self.mqtt, "esp_status", None) != "online":
-                LOG.warning("start_power_on rejected: ESP8266 is not online (status=%s)", getattr(self.mqtt, "esp_status", None))
-                text = (
-                    "<b>❌ Модуль питания (ESP8266) не в сети!</b>\n\n"
-                    f"Статус платы: <code>{getattr(self.mqtt, 'esp_status', 'offline')}</code>.\n\n"
-                    "Плата ESP8266 отключена от питания или потеряла связь с сервером.\n"
-                    "Сигнал включения (импульс реле) не может быть доставлен.\n\n"
-                    "👉 <i>Подключите плату к питанию или включите ПК вручную кнопкой на корпусе.</i>"
-                )
-                self.ui.send_message(
-                    chat_id,
-                    text,
-                    reply_markup=self.ui.power_menu_markup(pc_state=pc_state, session=self.mqtt.system_session, system_status=self.mqtt.system_status),
-                    message_id=mid
-                )
-                return
-
-            press_cmd_id = self.mqtt.publish_esp_action("PRESS")
-            if not press_cmd_id:
-                LOG.error("Failed to publish PRESS command to ESP")
-                text = (
-                    "<b>❌ Ошибка отправки команды на ESP8266</b>\n\n"
-                    "Не удалось отправить команду включения в MQTT."
-                )
-                self.ui.send_message(
-                    chat_id,
-                    text,
-                    reply_markup=self.ui.power_menu_markup(pc_state=pc_state, session=self.mqtt.system_session, system_status=self.mqtt.system_status),
-                    message_id=mid
-                )
+            if not self._request_power_on(chat_id, mid):
                 return
 
             with self._lock:
@@ -287,6 +243,57 @@ class PowerFlowManager:
 
         self._update_launch_card(force=True, is_initial=True)
         self.save_state()
+
+    def _request_power_on(self, chat_id, mid):
+        # Hardware protection: NEVER pulse power button if PC is already on/booting
+        pc_state = self.mqtt.health.evaluate_pc_state()
+        state_str = getattr(getattr(pc_state, "state", None), "value", str(getattr(pc_state, "state", "")))
+        if (
+            state_str in ("READY", "DEGRADED", "LOCKED", "BOOTING")
+            or self.mqtt.system_status == "online"
+            or self.mqtt.desktop_status == "online"
+        ):
+            LOG.warning("start_power_on ignored: PC is already running (state=%s, system=%s)", state_str, self.mqtt.system_status)
+            self.ui.send_message(
+                chat_id,
+                f"ℹ️ <b>Компьютер уже включен!</b>\n\nТекущее состояние: {pc_state.label}",
+                reply_markup=self.ui.power_menu_markup(pc_state=pc_state, session=self.mqtt.system_session, system_status=self.mqtt.system_status)
+            )
+            return False
+
+        # 2. Check ESP connectivity: ESP MUST be online to pulse power button
+        if getattr(self.mqtt, "esp_status", None) != "online":
+            LOG.warning("start_power_on rejected: ESP8266 is not online (status=%s)", getattr(self.mqtt, "esp_status", None))
+            text = (
+                "<b>❌ Модуль питания (ESP8266) не в сети!</b>\n\n"
+                f"Статус платы: <code>{getattr(self.mqtt, 'esp_status', 'offline')}</code>.\n\n"
+                "Плата ESP8266 отключена от питания или потеряла связь с сервером.\n"
+                "Сигнал включения (импульс реле) не может быть доставлен.\n\n"
+                "👉 <i>Подключите плату к питанию или включите ПК вручную кнопкой на корпусе.</i>"
+            )
+            self.ui.send_message(
+                chat_id,
+                text,
+                reply_markup=self.ui.power_menu_markup(pc_state=pc_state, session=self.mqtt.system_session, system_status=self.mqtt.system_status),
+                message_id=mid
+            )
+            return False
+
+        press_cmd_id = self.mqtt.publish_esp_action("PRESS")
+        if not press_cmd_id:
+            LOG.error("Failed to publish PRESS command to ESP")
+            text = (
+                "<b>❌ Ошибка отправки команды на ESP8266</b>\n\n"
+                "Не удалось отправить команду включения в MQTT."
+            )
+            self.ui.send_message(
+                chat_id,
+                text,
+                reply_markup=self.ui.power_menu_markup(pc_state=pc_state, session=self.mqtt.system_session, system_status=self.mqtt.system_status),
+                message_id=mid
+            )
+            return False
+        return True
 
     def _get_target_mode_info(self):
         return resolve_target_mode_info(
@@ -573,6 +580,9 @@ class PowerFlowManager:
         self.save_state()
 
         text, markup = get_rebooting_card(unlock, workspace_vpn_label)
+        self._send_flow_card(flow_id, chat_id, text, markup)
+
+    def _send_flow_card(self, flow_id, chat_id, text, markup):
         def remember_card(res):
             if res and res.get("message_id"):
                 with self._lock:
@@ -625,15 +635,7 @@ class PowerFlowManager:
             "Как только система сообщит о готовности к вводу, будет передан пароль."
         )
         markup = self._get_unlocking_markup()
-        def remember_card(res):
-            if res and res.get("message_id"):
-                with self._lock:
-                    if self.flow_id != flow_id:
-                        return
-                    self.message_id = res["message_id"]
-                self.save_state()
-
-        send_message_with_callback(self.ui, chat_id, text, remember_card, reply_markup=markup, message_id=self.message_id)
+        self._send_flow_card(flow_id, chat_id, text, markup)
 
         self.check_and_trigger_unlock(chat_id)
 
@@ -664,14 +666,21 @@ class PowerFlowManager:
             return
 
         now = time.time()
+        dispatch, fail_reason = self._claim_unlock_attempt(now)
+        if fail_reason:
+            self.on_unlock_failed(chat_id, fail_reason)
+        elif dispatch:
+            self._dispatch_unlock(now)
+
+    def _claim_unlock_attempt(self, now):
         action = None
         fail_reason = None
         with self._lock:
             if self.stage != PowerFlowStage.UNLOCKING:
-                return
+                return False, None
             if self.pending_unlock_command_id:
                 sent_at = getattr(self, "pending_unlock_sent_at", 0.0)
-                if sent_at > 0.0 and (now - sent_at > 45.0):
+                if unlock_ack_expired(sent_at, now):
                     LOG.warning("Unlock command %s timed out waiting for ACK after 45s", self.pending_unlock_command_id)
                     self.pending_unlock_command_id = None
                     if self.unlock_attempts >= 2:
@@ -679,12 +688,12 @@ class PowerFlowManager:
                         fail_reason = "Таймаут ответа от агента при разблокировке."
                 else:
                     LOG.info("Already waiting for an in-flight unlock command ACK (%s)", self.pending_unlock_command_id)
-                    return
+                    return False, None
 
             if action is None:
                 if getattr(self, "_unlock_dispatch_in_flight", False):
                     LOG.info("Unlock dispatch already in progress; skipping duplicate trigger")
-                    return
+                    return False, None
                 if self.unlock_attempts >= 2:
                     action = "fail"
                     fail_reason = "Не удалось разблокировать Windows за 2 попытки."
@@ -693,10 +702,9 @@ class PowerFlowManager:
                     self._unlock_dispatch_in_flight = True
                     action = "dispatch"
 
-        if action == "fail":
-            self.on_unlock_failed(chat_id, fail_reason)
-            return
+        return action == "dispatch", fail_reason
 
+    def _dispatch_unlock(self, now):
         try:
             self.save_state()
             self._update_launch_card(force=True)
@@ -815,9 +823,7 @@ class PowerFlowManager:
                     update_power_card = True
 
             if self.stage == PowerFlowStage.REBOOTING:
-                is_reboot_elapsed = (now - getattr(self, "reboot_started_at", 0.0) >= 25.0)
-
-                if sys_status == "offline" or (sys_status != "online" and session in ("unknown", "no_console")):
+                if has_reboot_offline_signal(sys_status, session):
                     if not getattr(self, "reboot_offline_detected", False):
                         self.reboot_offline_detected = True
                         LOG.info("Reboot flow: offline state confirmed.")
@@ -826,13 +832,9 @@ class PowerFlowManager:
                         action = "return"
 
                 if action is None:
-                    is_back_online = (
-                        sys_status == "online"
-                        and (
-                            getattr(self, "reboot_offline_detected", False)
-                            or (is_reboot_elapsed and session in {"login_screen", "locked"})
-                        )
-                        and session in {"login_screen", "locked", "unlocked"}
+                    is_back_online = can_confirm_reboot(
+                        sys_status, session, getattr(self, "reboot_offline_detected", False),
+                        now - getattr(self, "reboot_started_at", 0.0),
                     )
                     if is_back_online:
                         LOG.info("PC returned online after reboot (session=%s, unlock=%s)", session, getattr(self, "reboot_with_unlock", False))

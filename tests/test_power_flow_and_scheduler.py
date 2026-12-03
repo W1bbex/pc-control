@@ -89,6 +89,26 @@ def test_power_flow_check_timeout_ignores_waiting_workspace_decision():
     assert flow.check_timeout(now=time.time()) is False
 
 
+def test_reboot_waits_for_login_or_observed_disconnect(tmp_path, monkeypatch):
+    monkeypatch.setattr(power_flow_mod, "FLOW_STATE_PATH", tmp_path / "flow.json")
+    clock = [100.0]
+    monkeypatch.setattr(power_flow_mod.time, "time", lambda: clock[0])
+    mqtt = MagicMock(system_status="online")
+    flow = PowerFlowManager(MagicMock(), mqtt)
+    flow.start_reboot_flow(123, unlock=False)
+
+    clock[0] = 124.9
+    flow.on_system_session_update("locked", 123)
+    assert flow.stage == PowerFlowStage.REBOOTING
+
+    clock[0] = 125.0
+    flow.on_system_session_update("unlocked", 123)
+    assert flow.stage == PowerFlowStage.REBOOTING
+
+    flow.on_system_session_update("locked", 123)
+    assert flow.stage == PowerFlowStage.IDLE
+
+
 def test_power_flow_auto_launch_workspace_returns_without_waiting_decision():
     mgr = PowerFlowManager(telegram_ui=MagicMock(), mqtt_gateway=MagicMock(system_status="online"))
     mgr.stage = PowerFlowStage.UNLOCKING
