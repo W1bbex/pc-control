@@ -1,5 +1,8 @@
+import json
+import os
 import threading
 import time
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -12,6 +15,7 @@ from desktop.launcher import LauncherMixin
 from desktop.telemetry import TelemetryMixin
 from desktop.vpn_manager import VpnManagerMixin
 from system.action_dispatcher import ActionDispatcherMixin as SystemDispatcher
+from system.command_history import resolve_command_history_path
 
 
 def test_esc_failure_ack_reflects_result():
@@ -106,7 +110,7 @@ def test_state_replace_failure_is_not_marked_as_processed(tmp_path, monkeypatch,
         with pytest.raises(OSError):
             instance.remember_command("new")
     assert instance.processed_ids == ["previous"]
-    assert not list(tmp_path.glob("*.tmp.*"))
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize("agent_type", [agent.PCControlAgent, boot_agent.SystemAgent])
@@ -118,6 +122,126 @@ def test_failed_state_save_rejects_action_before_execution(agent_type):
     instance.process_command({"id": "id", "action": "lock", "args": {}, "expires": int(time.time()) + 30})
     instance.acknowledge.assert_called_once_with("id", "failed", {"error": "state_persistence_failed"})
     instance._get_action_executor.assert_not_called()
+
+
+@pytest.mark.parametrize("damage", ["{", '{"processed_ids": "previous"}', None])
+def test_system_agent_deduplicates_after_primary_history_is_damaged(tmp_path, monkeypatch, damage):
+    state_path = tmp_path / "boot-state.json"
+    monkeypatch.setattr(boot_agent, "STATE_PATH", state_path)
+    original = boot_agent.SystemAgent.__new__(boot_agent.SystemAgent)
+    original.processed_ids = []
+    original.state_lock = threading.Lock()
+    assert original.remember_command("already-executed")
+
+    if damage is None:
+        state_path.unlink()
+    else:
+        state_path.write_text(damage, encoding="utf-8")
+
+    restarted = boot_agent.SystemAgent.__new__(boot_agent.SystemAgent)
+    restarted.processed_ids = []
+    restarted.state_lock = threading.Lock()
+    restarted.acknowledge = MagicMock()
+    restarted._get_action_executor = MagicMock()
+    restarted.load_state()
+
+    restarted.process_command({
+        "id": "already-executed", "action": "telemetry", "args": {}, "expires": int(time.time()) + 30,
+    })
+    restarted.acknowledge.assert_called_once_with("already-executed", "duplicate_ignored")
+    restarted._get_action_executor.assert_not_called()
+
+
+def test_system_agent_preserves_corrupted_history_without_a_valid_backup(tmp_path, monkeypatch):
+    state_path = tmp_path / "boot-state.json"
+    backup_path = state_path.with_name("boot-state.json.bak")
+    state_path.write_text("{", encoding="utf-8")
+    backup_path.write_text('{"processed_ids": null}', encoding="utf-8")
+    monkeypatch.setattr(boot_agent, "STATE_PATH", state_path)
+    restarted = boot_agent.SystemAgent.__new__(boot_agent.SystemAgent)
+    restarted.processed_ids = []
+
+    with pytest.raises(ValueError, match="valid backup"):
+        restarted.load_state()
+
+    assert state_path.read_text(encoding="utf-8") == "{"
+    assert backup_path.read_text(encoding="utf-8") == '{"processed_ids": null}'
+
+
+def test_system_agent_does_not_replace_history_on_transient_read_failure(tmp_path, monkeypatch):
+    state_path = tmp_path / "boot-state.json"
+    monkeypatch.setattr(boot_agent, "STATE_PATH", state_path)
+    instance = boot_agent.SystemAgent.__new__(boot_agent.SystemAgent)
+    instance.processed_ids = ["previous"]
+    instance.save_state()
+
+    with patch.object(type(state_path), "read_text", side_effect=PermissionError("file is locked")):
+        with pytest.raises(PermissionError, match="file is locked"):
+            instance.load_state()
+
+    assert instance.processed_ids == ["previous"]
+    assert "previous" in state_path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("backup_damage", [None, "{"])
+def test_system_agent_creates_backup_from_valid_legacy_history(tmp_path, monkeypatch, backup_damage):
+    state_path = tmp_path / "boot-state.json"
+    backup_path = state_path.with_name("boot-state.json.bak")
+    state_path.write_text('{"processed_ids": ["legacy"]}', encoding="utf-8")
+    if backup_damage is not None:
+        backup_path.write_text(backup_damage, encoding="utf-8")
+    monkeypatch.setattr(boot_agent, "STATE_PATH", state_path)
+    instance = boot_agent.SystemAgent.__new__(boot_agent.SystemAgent)
+
+    instance.load_state()
+
+    assert instance.processed_ids == ["legacy"]
+    assert json.loads(backup_path.read_text(encoding="utf-8")) == {"processed_ids": ["legacy"]}
+
+
+@pytest.mark.parametrize("data_dir_exists", [False, True])
+def test_system_agent_recovers_legacy_backup_after_primary_disappears(tmp_path, monkeypatch, data_dir_exists):
+    data_dir = tmp_path / "data"
+    if data_dir_exists:
+        data_dir.mkdir()
+    backup_path = tmp_path / "boot-state.json.bak"
+    backup_path.write_text('{"processed_ids": ["legacy"]}', encoding="utf-8")
+    state_path = resolve_command_history_path(tmp_path, data_dir)
+    monkeypatch.setattr(boot_agent, "STATE_PATH", state_path)
+    instance = boot_agent.SystemAgent.__new__(boot_agent.SystemAgent)
+
+    instance.load_state()
+
+    assert instance.processed_ids == ["legacy"]
+    assert not (data_dir / "boot-state.json.bak").exists()
+
+
+def test_system_agent_restart_discards_history_update_when_backup_write_failed(tmp_path, monkeypatch):
+    state_path = tmp_path / "boot-state.json"
+    backup_path = state_path.with_name("boot-state.json.bak")
+    monkeypatch.setattr(boot_agent, "STATE_PATH", state_path)
+    instance = boot_agent.SystemAgent.__new__(boot_agent.SystemAgent)
+    instance.state_lock = threading.Lock()
+    instance.load_state()
+    assert instance.remember_command("previous")
+    replace = os.replace
+
+    def fail_backup_replace(source, destination):
+        if Path(destination) == backup_path:
+            raise OSError("backup replace failed")
+        replace(source, destination)
+
+    with patch.object(os, "replace", side_effect=fail_backup_replace):
+        with pytest.raises(OSError, match="backup replace failed"):
+            instance.remember_command("rejected")
+
+    assert instance.processed_ids == ["previous"]
+    assert set(tmp_path.iterdir()) == {state_path, backup_path}
+    restarted = boot_agent.SystemAgent.__new__(boot_agent.SystemAgent)
+    restarted.state_lock = threading.Lock()
+    restarted.load_state()
+    assert restarted.processed_ids == ["previous"]
+    assert restarted.remember_command("rejected")
 
 
 def test_system_agent_rejects_empty_non_object_args():

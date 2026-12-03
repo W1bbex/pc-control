@@ -11,12 +11,12 @@ from core.runtime_config import (
     PROTECTED_PROCESSES,
     REAL_BOOT_TIME,
     get_real_boot_time,
-    resolve_state_path,
 )
+from system.command_history import resolve_command_history_path
 
 AGENT_BOOT_ID = f"sys-{uuid.uuid4().hex[:12]}"
 
-STATE_PATH = resolve_state_path("boot-state.json", require_data_dir=True)
+STATE_PATH = resolve_command_history_path(BASE_DIR, DATA_DIR)
 
 TOPIC_COMMAND = "pc/main/windows/system/command"
 TOPIC_ACK = "pc/main/windows/system/ack"
