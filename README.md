@@ -121,7 +121,12 @@ pc-control/
    YANDEX_MUSIC_TOKEN=
    YANDEX_MUSIC_UID=
    ```
-3. Установите зависимости в виртуальное окружение и при необходимости зарегистрируйте агенты через скрипты в [`scripts/install/`](./scripts/install/).
+3. Создайте окружение на 64-битном Python 3.13 и установите зависимости Windows-агентов из [`requirements-windows.txt`](./requirements-windows.txt):
+   ```powershell
+   py -3.13 -m venv .venv
+   .\.venv\Scripts\python.exe -m pip install -r requirements-windows.txt
+   ```
+   После настройки при необходимости зарегистрируйте агенты через скрипты в [`scripts/install/`](./scripts/install/).
 
 Для синхронизации иконок агент использует `TELEGRAM_BOT_TOKEN` и `TELEGRAM_USER_ID`. Имя набора по умолчанию — `pc_apps_pack_by_<username бота>`, локальный кэш — `data/app_icon_cache.json`.
 
@@ -148,11 +153,14 @@ pc-control/
 
 ## 🧪 Тестирование
 
-Установите зависимости разработки из [`requirements-dev.txt`](./requirements-dev.txt) и запустите весь набор проверок из корня:
+Установите зависимости разработки из [`requirements-dev.txt`](./requirements-dev.txt) и запустите весь набор тестов из корня:
 
 ```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 .\.venv\Scripts\python.exe -m pytest tests -q
 ```
+
+[Windows CI](./.github/workflows/tests.yml) проверяет установку и импорт зависимостей без запуска агентов, синтаксис и неопределённые имена в рабочих модулях, а также весь набор тестов.
 
 - Набор из 731 теста покрывает сценарии питания, состояния ПК, протоколы агентов, WTS/Win32, интерфейс бота и Python-модель логики ESP8266.
 - Тесты запускаются с моками системных/сетевых вызовов; прошивка C++ и живой интерактивный вход на реальный `Winlogon` проверяются отдельно на целевом стенде.
