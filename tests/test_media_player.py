@@ -161,6 +161,7 @@ class TestMediaPlayerUI(unittest.TestCase):
             "title": "idk",
             "artists": [{"name": "седьмоенебо"}, {"name": "sekairotten"}],
             "durationMs": 125340,
+            "coverUri": "covers.example.test/track/%%",
         }
         mm._http_session.get.return_value.json.return_value = {
             "tracks": {"results": [fake_track]}
@@ -170,6 +171,7 @@ class TestMediaPlayerUI(unittest.TestCase):
         title, artist, tid, is_liked, cover = mm._resolve_track("idk", "седьмоенебо, sekairotten", 130.0)
         self.assertEqual(tid, "155806688")
         self.assertTrue(is_liked)
+        self.assertEqual(cover, "https://covers.example.test/track/400x400")
 
     def test_obsolete_heart_emoji_id_remapped(self):
         from vds_bot.monitoring import MonitoringManager
@@ -266,14 +268,14 @@ class TestMediaPlayerUI(unittest.TestCase):
         self.assertFalse(is_liked)
 
 
-def test_media_manager_imports_ctypes_for_fallback_controls():
+def test_media_manager_uses_keyboard_when_no_playback_session():
     import asyncio
     from core.media_manager import MediaManager
 
     mm = MediaManager.__new__(MediaManager)
     mm._get_manager = MagicMock(return_value=asyncio.sleep(0, result=MagicMock()))
     mm._get_target_session = MagicMock(return_value=None)
-    with patch("core.media_manager.ctypes.windll.user32.keybd_event") as mock_keybd:
+    with patch("core.media_commands.ctypes.windll.user32.keybd_event") as mock_keybd:
         ok = asyncio.run(mm._execute_control_async("toggle_play"))
 
     assert ok is True

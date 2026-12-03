@@ -7,7 +7,6 @@ and hardware playback control (play, pause, next, prev, seek).
 from __future__ import annotations
 
 import asyncio
-import ctypes
 import json
 import logging
 import os
@@ -18,6 +17,9 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 import winrt.windows.media.control as wmc
+
+from core.media_catalog import resolve_catalog_track
+from core.media_commands import execute_session_command
 
 LOG = logging.getLogger("media_manager")
 _MEDIA_LOCK_INIT_GUARD = threading.Lock()
@@ -304,143 +306,19 @@ class MediaManager:
 
         self._sync_likes_if_needed()
 
-        clean_title = "".join(c for c in title if c != "\ufffd" and ord(c) != 0xFFFD).strip(" ()[]-–_")
-        clean_artist = "".join(c for c in artist if c != "\ufffd" and ord(c) != 0xFFFD).strip()
-
-        queries_to_try = []
-        if clean_title and clean_artist:
-            queries_to_try.append(f"{clean_title} {clean_artist}")
-        if clean_title:
-            queries_to_try.append(clean_title)
-        if clean_artist:
-            queries_to_try.append(clean_artist)
-
-        tracks = []
-        for q in queries_to_try:
-            try:
-                resp = self._request_with_retry(
-                    "GET",
-                    f"https://api.music.yandex.net/search?text={requests.utils.quote(q)}&type=all&page=0",
-                    headers=self._get_yandex_headers(),
-                    timeout=3,
-                )
-                status = getattr(resp, "status_code", None)
-                if isinstance(status, int) and status >= 400:
-                    LOG.warning("Yandex search query '%s' returned HTTP %s", q, status)
-                    continue
-                r = resp.json()
-                res = r.get("result", r) if isinstance(r, dict) else {}
-                tracks_data = res.get("tracks", {})
-                found = tracks_data.get("results", tracks_data.get("items", []))
-                if found:
-                    tracks.extend(found)
-                    break
-            except Exception as e:
-                LOG.warning("Yandex search query '%s' failed: %s", q, e)
-
-        with lock:
-            liked_ids = set(getattr(self, "liked_track_ids", ()))
-
-        best_track = None
-        best_score = 9999.0
-        best_diff = 9999.0
-        for t in tracks:
-            t_dur = (t.get("durationMs") or 0) / 1000.0
-            diff = abs(t_dur - duration) if duration > 0 else 0.0
-            t_title = (t.get("title") or "").lower()
-            t_artists = [(a.get("name") or "").lower() for a in (t.get("artists") or []) if isinstance(a, dict)]
-            t_matched = bool(clean_title and (clean_title.lower() in t_title or t_title in clean_title.lower()))
-            a_matched = bool(clean_artist and any(clean_artist.lower() in a or a in clean_artist.lower() for a in t_artists))
-
-            # Strictly require title match if clean_title is present!
-            # Never match another song just because the artist or likes match!
-            if clean_title and not t_matched:
-                continue
-
-            t_id = str(t.get("id"))
-            t_real_id = str(t.get("realId"))
-            t_liked = (t_id in liked_ids or t_real_id in liked_ids)
-
-            bonus = 0.0
-            if t_matched:
-                bonus += 15.0
-            if a_matched:
-                bonus += 15.0
-            if t_liked:
-                bonus += 5.0
-
-            score = diff - bonus
-            if score < best_score:
-                best_score = score
-                best_diff = diff
-                best_track = t
-
-        is_good_match = False
-        if best_track:
-            artist_matched = any(
-                clean_artist.lower() in (a.get("name") or "").lower() or (a.get("name") or "").lower() in clean_artist.lower()
-                for a in (best_track.get("artists") or []) if isinstance(a, dict)
-            ) if (best_track and clean_artist) else False
-            best_t_title = (best_track.get("title") or "").lower()
-            title_matched = bool(clean_title and (clean_title.lower() in best_t_title or best_t_title in clean_title.lower())) if (best_track and clean_title) else False
-
-            # Title match is strictly required if clean_title is present
-            if clean_title and not title_matched:
-                is_good_match = False
-            elif best_diff < 5.0 and (title_matched or artist_matched):
-                is_good_match = True
-            elif title_matched and artist_matched and best_diff < 60.0:
-                is_good_match = True
-            elif title_matched and best_diff < 15.0:
-                is_good_match = True
-            elif (title_matched or not clean_title) and not duration:
-                is_good_match = True
-
-        if best_track and is_good_match:
-            real_title = best_track.get("title") or title
-            version = best_track.get("version")
-            if version and version not in real_title:
-                real_title = f"{real_title} ({version})"
-            artists_list = [a for a in (best_track.get("artists") or []) if isinstance(a, dict)]
-            real_artist = ", ".join((a.get("name") or "") for a in artists_list if a.get("name")) if artists_list else artist
-            tid = str(best_track.get("id"))
-            real_id = str(best_track.get("realId"))
-
-            # Check if this ID, realId, or ANY matching version in search is in likes
-            is_liked = (tid in liked_ids) or (real_id in liked_ids)
-            if not is_liked:
-                for cand in tracks:
-                    c_title = (cand.get("title") or "").lower()
-                    c_artists = [
-                        (a.get("name") or "").lower()
-                        for a in (cand.get("artists") or [])
-                        if isinstance(a, dict)
-                    ]
-                    c_t_matched = bool(clean_title and clean_title.lower() in c_title)
-                    c_a_matched = bool(clean_artist and any(clean_artist.lower() in a for a in c_artists))
-                    if c_t_matched and (not clean_artist or c_a_matched):
-                        c_id = str(cand.get("id"))
-                        c_real = str(cand.get("realId"))
-                        if c_id in liked_ids or c_real in liked_ids:
-                            is_liked = True
-                            tid = c_id if c_id in liked_ids else c_real
-                            break
-
-            cover_uri = best_track.get("coverUri")
-            cover_url = ("https://" + cover_uri.replace("%%", "400x400")) if cover_uri else None
-            LOG.info(
-                "Track '%s' by '%s' resolved to ID %s ('%s' by '%s', liked=%s, diff=%.2fs, cover=%s)",
-                title, artist, tid, real_title, real_artist, is_liked, best_diff, cover_url
-            )
-            res = (real_title, real_artist, tid, is_liked, cover_url)
+        def snapshot_likes():
             with lock:
-                self._store_resolve_cache(cache_key, res)
-            return res
+                return set(getattr(self, "liked_track_ids", ()))
 
-        res = (title, artist, None, False, None)
+        result = resolve_catalog_track(
+            title, artist, duration,
+            request=self._request_with_retry,
+            get_headers=self._get_yandex_headers,
+            snapshot_likes=snapshot_likes,
+        )
         with lock:
-            self._store_resolve_cache(cache_key, res)
-        return res
+            self._store_resolve_cache(cache_key, result)
+        return result
 
     def _store_resolve_cache(self, cache_key: Tuple[str, str, float], res: Tuple[str, str, Optional[str], bool, Optional[str]]) -> None:
         """Store track resolution in cache with bounded FIFO eviction to prevent memory leaks."""
@@ -683,50 +561,7 @@ class MediaManager:
 
             manager = await self._get_manager()
             session = self._get_target_session(manager)
-            if not session:
-                LOG.info("No active SMTC session for %s, simulating Windows media key", action)
-                if action in ("toggle_play", "play", "pause"):
-                    ctypes.windll.user32.keybd_event(0xB3, 0, 0, 0)
-                    ctypes.windll.user32.keybd_event(0xB3, 0, 2, 0)
-                    return True
-                elif action in ("next", "wave"):
-                    ctypes.windll.user32.keybd_event(0xB0, 0, 0, 0)
-                    ctypes.windll.user32.keybd_event(0xB0, 0, 2, 0)
-                    return True
-                elif action == "prev":
-                    ctypes.windll.user32.keybd_event(0xB1, 0, 0, 0)
-                    ctypes.windll.user32.keybd_event(0xB1, 0, 2, 0)
-                    return True
-                return False
-
-            if action == "toggle_play":
-                return await session.try_toggle_play_pause_async()
-            elif action == "play":
-                return await session.try_play_async()
-            elif action == "pause":
-                return await session.try_pause_async()
-            elif action == "next":
-                return await session.try_skip_next_async()
-            elif action == "prev":
-                return await session.try_skip_previous_async()
-            elif action == "seek":
-                delta = float(kwargs.get("delta", 10.0))
-                timeline = session.get_timeline_properties()
-                current_pos = timeline.position.total_seconds() if timeline and timeline.position else 0.0
-                end_pos = timeline.end_time.total_seconds() if timeline and timeline.end_time else 300.0
-                target_pos = max(0.0, min(end_pos, current_pos + delta))
-                from datetime import timedelta
-                try:
-                    return await session.try_change_playback_position_async(timedelta(seconds=target_pos))
-                except TypeError:
-                    ticks = int(target_pos * 10_000_000)
-                    return await session.try_change_playback_position_async(ticks)
-            elif action == "wave":
-                # For Yandex Music: skip to next track in My Wave or play
-                return await session.try_skip_next_async()
-            else:
-                LOG.warning("Unknown media control action: %s", action)
-                return False
+            return await execute_session_command(action, session, **kwargs)
         except Exception as e:
             LOG.exception("Error executing media control %s: %s", action, e)
             return False
