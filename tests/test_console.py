@@ -11,21 +11,17 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE_DIR))
 sys.path.insert(0, str(BASE_DIR / "vds_bot"))
 
-_ORIG_ENV = {
-    k: os.environ.get(k)
-    for k in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_USER_ID")
-}
-os.environ.setdefault("TELEGRAM_BOT_TOKEN", "test_token_123")
+_ORIG_ALLOWED_USER_ID = os.environ.get("TELEGRAM_ALLOWED_USER_ID")
 os.environ.setdefault("TELEGRAM_ALLOWED_USER_ID", "123456789")
 try:
+    import vds_bot.bot as bot_module
     from vds_bot.telegram_ui import TelegramBotApi
     from vds_bot.bot import PcControlBotApp, ALLOWED_USER_ID
 finally:
-    for _k, _v in _ORIG_ENV.items():
-        if _v is None:
-            os.environ.pop(_k, None)
-        else:
-            os.environ[_k] = _v
+    if _ORIG_ALLOWED_USER_ID is None:
+        os.environ.pop("TELEGRAM_ALLOWED_USER_ID", None)
+    else:
+        os.environ["TELEGRAM_ALLOWED_USER_ID"] = _ORIG_ALLOWED_USER_ID
 
 
 class TestConsoleUI(unittest.TestCase):
@@ -98,7 +94,10 @@ class TestConsoleUI(unittest.TestCase):
 
 class TestConsoleApp(unittest.TestCase):
     def setUp(self):
-        with patch.object(PcControlBotApp, "load_state"):
+        with (
+            patch.object(bot_module, "TELEGRAM_TOKEN", "test_token_123"),
+            patch.object(PcControlBotApp, "load_state"),
+        ):
             self.app = PcControlBotApp()
         self.app.ui = MagicMock()
         self.app.mqtt = MagicMock()

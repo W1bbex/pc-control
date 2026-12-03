@@ -325,6 +325,9 @@ def test_boot_agent_defines_state_path_and_saves_state(tmp_path, monkeypatch):
     assert hasattr(boot_agent, "STATE_PATH")
     assert boot_agent.STATE_PATH is not None
 
+    config_path = tmp_path / "config.json"
+    config_path.write_text('{"mqtt": {"host": "localhost"}}', encoding="utf-8")
+    monkeypatch.setattr(boot_agent, "CONFIG_PATH", config_path)
     monkeypatch.setattr("system.STATE_PATH", tmp_path / "boot_state.json")
     monkeypatch.setattr(boot_agent, "STATE_PATH", tmp_path / "boot_state.json")
     with patch.object(boot_agent.SystemAgent, "setup_mqtt_client", return_value=None), \
