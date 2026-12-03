@@ -23,6 +23,8 @@ import threading
 import time
 from typing import Optional, Set, Tuple
 
+from core.atomic_files import write_json_atomic
+
 LOG = logging.getLogger("stealth_guard")
 
 user32 = ctypes.windll.user32
@@ -552,17 +554,13 @@ class StealthOverlay:
         self._stopped.set()
 
         try:
-            EXIT_REASON_FILE.parent.mkdir(parents=True, exist_ok=True)
-            payload = {
+            write_json_atomic(EXIT_REASON_FILE, {
                 "reason": reason,
                 "timestamp": time.time(),
                 "hotkey": self.hotkey_str,
-            }
-            tmp = EXIT_REASON_FILE.with_suffix(".tmp")
-            tmp.write_text(json.dumps(payload), encoding="utf-8")
-            tmp.replace(EXIT_REASON_FILE)
-        except Exception as err:
-            LOG.debug("Failed saving stealth exit reason: %s", err)
+            })
+        except OSError:
+            LOG.warning("Failed saving stealth exit reason", exc_info=True)
 
         if self._root and threading.current_thread() is threading.main_thread():
             try:

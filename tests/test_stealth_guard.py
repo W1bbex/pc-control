@@ -1,8 +1,11 @@
 import ctypes
 import json
+import os
 import socket
 import subprocess
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -722,6 +725,34 @@ def test_stealth_overlay_persists_exit_reason_to_file(tmp_path):
         overlay.stop(reason="network_offline")
         assert overlay.exit_reason == "network_offline"
         assert StealthManager().get_last_exit_reason() == "network_offline"
+
+
+def test_parallel_stealth_exit_writers_use_independent_temporary_files(tmp_path, monkeypatch):
+    reason_path = tmp_path / "stealth_exit_reason.json"
+    monkeypatch.setattr("core.stealth_guard.EXIT_REASON_FILE", reason_path)
+    both_written = threading.Barrier(2)
+    replace_lock = threading.Lock()
+    replace = os.replace
+    written = []
+
+    def replace_after_both_writes(source, destination):
+        assert Path(destination) == reason_path
+        both_written.wait(timeout=5)
+        with replace_lock:
+            replace(source, destination)
+            written.append((Path(source), json.loads(reason_path.read_text(encoding="utf-8"))["reason"]))
+
+    monkeypatch.setattr(os, "replace", replace_after_both_writes)
+    reasons = ["network_offline", "emergency_escape"]
+    overlays = [StealthOverlay(hotkey="Win+W+1") for _ in reasons]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        tasks = [pool.submit(overlay.stop, reason) for overlay, reason in zip(overlays, reasons)]
+        for task in tasks:
+            task.result(timeout=10)
+
+    assert len({path for path, _ in written}) == 2
+    assert {reason for _, reason in written} == set(reasons)
+    assert list(tmp_path.iterdir()) == [reason_path]
 
 
 def test_stealth_overlay_only_repositions_cursor_on_startup():
