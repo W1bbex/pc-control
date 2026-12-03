@@ -1,0 +1,57 @@
+name: Windows checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          architecture: x64
+          cache: pip
+          cache-dependency-path: |
+            requirements-windows.txt
+            requirements-dev.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install -r requirements-dev.txt
+          python -m pip check
+      - name: Verify Windows runtime imports
+        shell: python
+        run: |
+          import certifi
+          import dotenv
+          import ntsecuritycon
+          import paho.mqtt.client
+          import psutil
+          import pyautogui
+          import pythoncom
+          import requests
+          import win32api
+          import win32evtlog
+          import win32gui
+          import win32security
+          import winrt.windows.foundation
+          import winrt.windows.foundation.collections
+          import winrt.windows.media.control
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from PIL import Image, ImageGrab
+          from pycaw.pycaw import AudioUtilities
+      - name: Check runtime code
+        run: python -m ruff check --select E9,F63,F7,F82 agent.py boot_agent.py core system desktop vds_bot
+      - name: Run test suite
+        run: python -m pytest tests -q
