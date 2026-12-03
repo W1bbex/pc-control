@@ -1,16 +1,10 @@
-"""
-Tests for the system package mixin architecture and backward-compatible exports.
-Verifies line ceiling, mixin hierarchy, and backward compatibility of all exports.
-"""
+"""Tests for system agent wiring and supported imports."""
 
 from pathlib import Path
 import pytest
 
 import boot_agent
 from system import (
-    HardwareMonitorMixin,
-    ProcessManagerMixin,
-    ActionDispatcherMixin,
     STATE_PATH,
     TOPIC_COMMAND,
     TOPIC_STATUS,
@@ -20,11 +14,23 @@ from system import (
 )
 
 
-def test_system_agent_inherits_all_mixins():
-    """Verify SystemAgent properly inherits from all three decomposed mixins."""
-    assert issubclass(boot_agent.SystemAgent, HardwareMonitorMixin)
-    assert issubclass(boot_agent.SystemAgent, ProcessManagerMixin)
-    assert issubclass(boot_agent.SystemAgent, ActionDispatcherMixin)
+def test_system_agent_wires_telemetry_to_dispatcher(tmp_path, monkeypatch):
+    from unittest.mock import MagicMock
+
+    config = tmp_path / "config.json"
+    config.write_text('{"mqtt": {"host": "localhost"}}', encoding="utf-8")
+    telemetry = {"uptime": 12}
+    acknowledge = MagicMock()
+    monkeypatch.setattr(boot_agent, "CONFIG_PATH", config)
+    monkeypatch.setattr(boot_agent.SystemAgent, "load_state", lambda self: None)
+    monkeypatch.setattr(boot_agent.SystemAgent, "setup_mqtt_client", lambda self: None)
+    monkeypatch.setattr(boot_agent.SystemAgent, "collect_telemetry", lambda self: telemetry)
+    monkeypatch.setattr(boot_agent.SystemAgent, "acknowledge", acknowledge)
+    agent = boot_agent.SystemAgent()
+
+    agent.execute_action("state", "telemetry", {})
+
+    acknowledge.assert_called_once_with("state", "executed", telemetry)
 
 
 def test_backward_compatibility_reexports_on_boot_agent():
@@ -71,7 +77,6 @@ def test_system_package_exports():
         "find_active_interactive_session_id",
         "HardwareMonitorMixin",
         "ProcessManagerMixin",
-        "ActionDispatcherMixin",
     ]
     for export_name in expected_exports:
         assert hasattr(system, export_name), f"system package is missing export {export_name}"

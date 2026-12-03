@@ -18,7 +18,7 @@ from core.antigravity_switcher import AntigravityAccountManager
 from desktop.action_dispatcher import ActionDispatcherMixin as DesktopActionDispatcher
 from desktop.launcher import LauncherMixin
 from desktop.vpn_manager import VpnManagerMixin
-from system.action_dispatcher import ActionDispatcherMixin as SystemActionDispatcher
+
 from vds_bot.bot import WORKSPACE_STEPS, PcControlBotApp
 from vds_bot.power_flow import PowerFlowManager
 from vds_bot.routers.antigravity_router import (
@@ -285,8 +285,8 @@ def test_antigravity_switcher_declares_64bit_dpapi_signatures():
     assert ctypes.windll.kernel32.LocalFree.restype == ctypes.c_void_p
 
 
-def test_system_action_dispatcher_clamps_negative_timeout():
-    agent_sys = SystemActionDispatcher()
+def test_system_action_dispatcher_clamps_negative_timeout(make_system_dispatcher):
+    agent_sys = make_system_dispatcher()
     agent_sys.acknowledge = MagicMock()
 
     with patch("subprocess.run") as mock_run:

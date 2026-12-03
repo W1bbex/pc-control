@@ -1976,10 +1976,10 @@ def test_import_vds_bot_package_clean_resolution():
     assert hasattr(vds_bot.bot, "PcControlBotApp")
 
 
-def test_desktop_and_system_power_ack_only_after_launch_succeeds():
+def test_desktop_and_system_power_ack_only_after_launch_succeeds(make_system_dispatcher):
     """Verify shutdown, restart, and lock acknowledge failed rather than executed when launch fails."""
     from desktop.action_dispatcher import ActionDispatcherMixin as DesktopDispatcher
-    from system.action_dispatcher import ActionDispatcherMixin as SystemDispatcher
+
 
     d = DesktopDispatcher()
     d.mqtt = MagicMock()
@@ -2009,7 +2009,7 @@ def test_desktop_and_system_power_ack_only_after_launch_succeeds():
         d.execute_action("cmd-rst-ok", "restart", {})
     assert call_order == ["popen", ("ack", "executed")]
 
-    s = SystemDispatcher()
+    s = make_system_dispatcher()
     s.config = {}
     s.acknowledge = MagicMock()
     s._turn_off_led_esp = MagicMock()

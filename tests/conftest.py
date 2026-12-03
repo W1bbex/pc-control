@@ -70,3 +70,23 @@ def _isolate_vds_runtime_state(tmp_path, monkeypatch):
         if mod is not None:
             monkeypatch.setattr(mod, "HISTORY_DB_PATH", history_db, raising=False)
 
+
+
+@pytest.fixture
+def make_system_dispatcher():
+    from threading import Lock
+    from unittest.mock import MagicMock
+
+    from system.action_dispatcher import ActionDispatcher
+
+    def make(config=None):
+        return ActionDispatcher(
+            {} if config is None else config, Lock(),
+            acknowledge=MagicMock(), collect_telemetry=MagicMock(),
+            publish_status=MagicMock(), top_processes=MagicMock(),
+            turn_off_led=MagicMock(), kill_process=MagicMock(),
+            kill_process_by_pid=MagicMock(), restart_service=MagicMock(),
+            restart_desktop_agent=MagicMock(),
+        )
+
+    return make

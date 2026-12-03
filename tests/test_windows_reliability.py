@@ -14,7 +14,7 @@ from desktop.action_dispatcher import ActionDispatcherMixin
 from desktop.launcher import LauncherMixin
 from desktop.telemetry import TelemetryMixin
 from desktop.vpn_manager import VpnManagerMixin
-from system.action_dispatcher import ActionDispatcherMixin as SystemDispatcher
+
 from system.command_history import resolve_command_history_path
 
 
@@ -83,10 +83,10 @@ def test_missing_incy_returns_without_polling_or_stopping_process(tmp_path):
     vpn._stop_incy_processes.assert_not_called()
 
 
-def test_session0_lock_uses_fallback_when_psexec_fails(tmp_path):
+def test_session0_lock_uses_fallback_when_psexec_fails(tmp_path, make_system_dispatcher):
     executable = tmp_path / "PsExec64.exe"
     executable.write_bytes(b"")
-    dispatcher = SystemDispatcher()
+    dispatcher = make_system_dispatcher()
     dispatcher.config = {"unlock": {"psexec_path": str(executable)}}
     dispatcher.acknowledge = MagicMock()
     failed = MagicMock()

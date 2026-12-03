@@ -14,8 +14,25 @@ from system.session_manager import (
 )
 
 
-class ActionDispatcherMixin:
-    """Mixin for executing remote commands (power, process, service, exec, unlock)."""
+class ActionDispatcher:
+    """Execute commands using the system agent’s supplied callbacks."""
+
+    def __init__(
+        self, config, unlock_lock, *, acknowledge, collect_telemetry, publish_status,
+        top_processes, turn_off_led, kill_process, kill_process_by_pid,
+        restart_service, restart_desktop_agent,
+    ):
+        self.config = config
+        self.unlock_lock = unlock_lock
+        self.acknowledge = acknowledge
+        self.collect_telemetry = collect_telemetry
+        self.publish_status = publish_status
+        self.top_processes = top_processes
+        self._turn_off_led_esp = turn_off_led
+        self.kill_process = kill_process
+        self.kill_process_by_pid = kill_process_by_pid
+        self.restart_service = restart_service
+        self.restart_desktop_agent = restart_desktop_agent
 
     def execute_action(self, command_id, action, args):
         try:

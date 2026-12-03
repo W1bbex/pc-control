@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import boot_agent
-from system.action_dispatcher import ActionDispatcherMixin as SystemActionDispatcher
+
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 
@@ -91,13 +91,8 @@ def test_boot_agent_wtsinfoex_level1_size_and_offset():
     assert struct_cls.SessionFlags.offset == 8
 
 
-def test_session0_lock_fails_honestly_when_utilities_missing():
-    class DummySystem(SystemActionDispatcher):
-        def __init__(self):
-            self.config = {}
-            self.acknowledge = MagicMock()
-
-    disp = DummySystem()
+def test_session0_lock_fails_honestly_when_utilities_missing(make_system_dispatcher):
+    disp = make_system_dispatcher(config={})
     with patch("system.action_dispatcher.find_active_interactive_session_id", return_value=1), \
          patch("system.action_dispatcher.Path.is_file", return_value=False), \
          patch("system.action_dispatcher.shutil.which", return_value=None):
@@ -110,18 +105,13 @@ def test_session0_lock_fails_honestly_when_utilities_missing():
     assert "PsExec" in payload["error"]
 
 
-def test_session0_lock_uses_psexec_with_create_no_window(tmp_path):
+def test_session0_lock_uses_psexec_with_create_no_window(tmp_path, make_system_dispatcher):
     import subprocess
 
     fake_psexec = tmp_path / "PsExec64.exe"
     fake_psexec.write_bytes(b"")
 
-    class DummySystem(SystemActionDispatcher):
-        def __init__(self):
-            self.config = {"unlock": {"psexec_path": str(fake_psexec)}}
-            self.acknowledge = MagicMock()
-
-    disp = DummySystem()
+    disp = make_system_dispatcher(config={"unlock": {"psexec_path": str(fake_psexec)}})
     with patch("system.action_dispatcher.find_active_interactive_session_id", return_value=2), \
          patch("system.action_dispatcher.subprocess.Popen") as mock_popen:
         mock_popen.return_value.wait.return_value = 0
@@ -190,6 +180,7 @@ def test_system_agent_rejects_concurrent_unlock_as_busy():
     agent.state_lock = threading.Lock()
     agent.acknowledge = MagicMock()
 
+    agent.action_dispatcher = agent._build_action_dispatcher()
     assert agent.unlock_lock.acquire(blocking=False)
     try:
         agent.execute_action("cmd-concurrent-2", "unlock", {})
@@ -350,8 +341,8 @@ def test_desktop_agent_acquire_single_instance_win64_ctypes():
             assert mock_kernel32.CloseHandle.restype == wintypes.BOOL
 
 
-def test_system_action_dispatcher_lock_targets_interactive_session():
-    dispatcher = SystemActionDispatcher()
+def test_system_action_dispatcher_lock_targets_interactive_session(make_system_dispatcher):
+    dispatcher = make_system_dispatcher()
     dispatcher.acknowledge = MagicMock()
     dispatcher.config = {}
 

@@ -409,7 +409,7 @@ def test_auto_backup_rejects_tar_exit_2_and_cleans_temp_zip(tmp_path):
     assert not temp_path.exists()
 
 
-def test_windows_helpers_newest_snapshot_codex_v3_boot_retry_and_activity_db(tmp_path):
+def test_windows_helpers_newest_snapshot_codex_v3_boot_retry_and_activity_db(tmp_path, make_system_dispatcher):
     from desktop.sensors import SensorHelper
     from desktop import codex_launch
     from system import session_manager, action_dispatcher
@@ -459,8 +459,8 @@ def test_windows_helpers_newest_snapshot_codex_v3_boot_retry_and_activity_db(tmp
         session_manager._cached_boot_info = orig_info
         session_manager._cached_boot_info_time = orig_time
 
-    # System ActionDispatcherMixin raises explicitly when no interactive session exists
-    disp = action_dispatcher.ActionDispatcherMixin()
+    # System action dispatcher raises explicitly when no interactive session exists
+    disp = make_system_dispatcher()
     disp.acknowledge = MagicMock()
     disp.config = {}
     with patch("system.action_dispatcher.find_active_interactive_session_id", return_value=None):

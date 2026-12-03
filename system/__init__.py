@@ -26,7 +26,6 @@ from system.session_manager import (
 )
 from system.hardware_monitor import HardwareMonitorMixin
 from system.process_manager import ProcessManagerMixin
-from system.action_dispatcher import ActionDispatcherMixin
 
 __all__ = [
     "AGENT_VERSION",
@@ -53,5 +52,4 @@ __all__ = [
     "find_active_interactive_session_id",
     "HardwareMonitorMixin",
     "ProcessManagerMixin",
-    "ActionDispatcherMixin",
 ]

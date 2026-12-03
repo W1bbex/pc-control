@@ -47,7 +47,7 @@ from system.session_manager import (
 )
 from system.hardware_monitor import HardwareMonitorMixin
 from system.process_manager import ProcessManagerMixin
-from system.action_dispatcher import ActionDispatcherMixin
+from system.action_dispatcher import ActionDispatcher
 from system.command_history import (
     MAX_COMMAND_ID_LENGTH,
     MAX_PROCESSED_IDS,
@@ -59,7 +59,7 @@ from system.command_history import (
 patch_paho_sockpair(LOG)
 
 
-class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin, ActionDispatcherMixin):
+class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
     def __init__(self):
         if not CONFIG_PATH.exists():
             LOG.error("Required configuration file not found: %s", CONFIG_PATH)
@@ -108,7 +108,25 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin, ActionDispatcherMix
         self._shutdown_detected = False
         self.boot_id = AGENT_BOOT_ID
         self.load_state()
+        self.action_dispatcher = self._build_action_dispatcher()
         self.setup_mqtt_client()
+
+    def _build_action_dispatcher(self):
+        return ActionDispatcher(
+            self.config, self.unlock_lock,
+            acknowledge=self.acknowledge,
+            collect_telemetry=self.collect_telemetry,
+            publish_status=self.publish_status,
+            top_processes=self.top_processes,
+            turn_off_led=self._turn_off_led_esp,
+            kill_process=self.kill_process,
+            kill_process_by_pid=self.kill_process_by_pid,
+            restart_service=self.restart_service,
+            restart_desktop_agent=self.restart_desktop_agent,
+        )
+
+    def execute_action(self, command_id, action, args):
+        self.action_dispatcher.execute_action(command_id, action, args)
 
     def setup_mqtt_client(self):
         if hasattr(self, "mqtt") and self.mqtt:
