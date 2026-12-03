@@ -31,6 +31,7 @@ state.json
 flow_state.json
 bot.lock
 boot-state.json
+boot-state.json.bak
 stealth_exit_reason.json
 app_icon_cache.json
 media_cover_cache.json
