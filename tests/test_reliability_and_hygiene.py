@@ -1922,20 +1922,6 @@ def test_console_command_cleans_up_when_mqtt_publish_fails():
     app.execute_console_command(chat_id=123, cmd_text="dir", target="desktop")
 
     assert len(app.pending_console_cmds) == 0
-    from vds_bot.console_service import ConsoleServiceMixin
-
-    app = ConsoleServiceMixin()
-    app.ui = MagicMock()
-    app.ui.send_message.return_value = {"message_id": 555}
-    app.mqtt = MagicMock()
-    app.mqtt.desktop_status = "online"
-    app.mqtt.publish_desktop_action.return_value = None
-    app.pending_console_cmds = {}
-    app.state_lock = threading.RLock()
-
-    app.execute_console_command(chat_id=123, cmd_text="dir", target="desktop")
-
-    assert len(app.pending_console_cmds) == 0
 
 
 def test_acquire_lock_fails_fast_on_permission_error(tmp_path, monkeypatch):
