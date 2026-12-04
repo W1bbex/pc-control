@@ -3,9 +3,14 @@
 import multiprocessing
 import os
 import queue
+import sys
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
+
+from vds_bot.instance_lock import AlreadyRunningError, ProcessInstanceLock
 
 
 def _acquire_in_process(path, start, release, results, reads=None, first=None, slot=0):
@@ -109,4 +114,41 @@ def test_owner_crash_releases_lock_for_next_process(tmp_path):
                     process.join(timeout=5)
         owner_results.close()
         succ_results.close()
+
+
+def test_process_instance_lock_direct_acquire_and_release(tmp_path):
+    lock_file = tmp_path / "direct.lock"
+    lock = ProcessInstanceLock(lock_file)
+    lock.acquire()
+    try:
+        assert lock_file.read_text(encoding="ascii").strip() == str(os.getpid())
+    finally:
+        lock.release()
+
+
+def test_process_instance_lock_posix_flock_contention_raises_already_running(tmp_path, monkeypatch):
+    lock_file = tmp_path / "posix.lock"
+    lock_file.write_text("43210", encoding="ascii")
+
+    flock_calls = []
+
+    class FakeFcntl:
+        LOCK_EX = 2
+        LOCK_NB = 4
+        LOCK_UN = 8
+
+        @staticmethod
+        def flock(fd, op):
+            flock_calls.append((fd, op))
+            raise BlockingIOError(11, "Resource temporarily unavailable")
+
+    monkeypatch.setattr("vds_bot.instance_lock.sys.platform", "linux")
+    monkeypatch.setitem(sys.modules, "fcntl", FakeFcntl)
+
+    lock = ProcessInstanceLock(lock_file)
+    with pytest.raises(AlreadyRunningError) as exc_info:
+        lock.acquire()
+
+    assert exc_info.value.pid == 43210
+    assert flock_calls and flock_calls[0][1] == (FakeFcntl.LOCK_EX | FakeFcntl.LOCK_NB)
 

@@ -2,6 +2,7 @@
 
 import errno
 import os
+import sys
 from pathlib import Path
 
 
@@ -18,7 +19,7 @@ class ProcessInstanceLock:
 
     @staticmethod
     def _lock(handle):
-        if os.name == "nt":
+        if sys.platform == "win32":
             import msvcrt
 
             # Keep the lock outside the short PID record, so contenders can read it.
@@ -31,7 +32,7 @@ class ProcessInstanceLock:
 
     @staticmethod
     def _unlock(handle):
-        if os.name == "nt":
+        if sys.platform == "win32":
             import msvcrt
 
             handle.seek(64)
@@ -51,7 +52,7 @@ class ProcessInstanceLock:
             try:
                 self._lock(handle)
             except OSError as error:
-                if error.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                if error.errno not in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK):
                     raise
                 handle.seek(0)
                 contents = handle.read(64).decode("ascii", errors="replace").strip()

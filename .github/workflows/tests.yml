@@ -1,4 +1,4 @@
-name: Windows checks
+name: CI checks
 
 on:
   push:
@@ -55,3 +55,46 @@ jobs:
         run: python -m ruff check --select E9,F63,F7,F82 agent.py boot_agent.py core system desktop vds_bot
       - name: Run test suite
         run: python -m pytest tests -q
+
+  linux-vds:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: |
+            vds_bot/requirements.txt
+      - name: Install VDS bot dependencies
+        run: |
+          python -m pip install -r vds_bot/requirements.txt pytest ruff
+          python -m pip check
+      - name: Check VDS bot code
+        run: python -m ruff check --select E9,F63,F7,F82 vds_bot
+      - name: Run VDS bot and cross-platform tests
+        run: |
+          python -m pytest \
+            tests/test_bot_instance_lock.py \
+            tests/test_bot_runtime_and_routers.py \
+            tests/test_codex_button.py \
+            tests/test_command_failures.py \
+            tests/test_console.py \
+            tests/test_emergency_and_launch_redesign.py \
+            tests/test_esp_diagnostics.py \
+            tests/test_esp_state_machine.py \
+            tests/test_monitoring_dashboard_ui.py \
+            tests/test_mqtt_ip_fallback.py \
+            tests/test_pc_state_machine.py \
+            tests/test_physical_button.py \
+            tests/test_physical_interactive.py \
+            tests/test_power_flow_and_scheduler.py \
+            tests/test_power_router_ux.py \
+            tests/test_request_correlation.py \
+            tests/test_restore_release.py \
+            tests/test_shutdown_and_screenshot.py \
+            tests/test_telegram_delivery.py \
+            tests/test_vds_history.py -q
