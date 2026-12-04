@@ -4,6 +4,7 @@
 
 import html
 import logging
+import math
 import os
 import time
 from pathlib import Path
@@ -49,11 +50,14 @@ EMOJI_SECTION_DISKS = ICONS.get("folder", "5330394360997517972")    # 📁 На�
 
 
 def format_duration(seconds):
-    if seconds is None:
+    if seconds is None or isinstance(seconds, bool):
         return "н/д"
     try:
-        seconds = max(0, int(seconds))
-    except (TypeError, ValueError):
+        num = float(seconds)
+        if not math.isfinite(num):
+            return "н/д"
+        seconds = max(0, int(num))
+    except (TypeError, ValueError, OverflowError):
         return "н/д"
     days, seconds = divmod(seconds, 86400)
     hours, seconds = divmod(seconds, 3600)
@@ -71,11 +75,13 @@ def format_duration(seconds):
 
 
 def format_number(value, suffix="", digits=0):
-    if value is None:
+    if value is None or isinstance(value, bool):
         return "н/д"
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        return "н/д"
+    if not math.isfinite(number):
         return "н/д"
     return f"{number:.{digits}f}{suffix}" if digits else f"{int(round(number))}{suffix}"
 
@@ -84,7 +90,12 @@ def _format_memory_gib(memory, field):
     size_bytes = memory.get(f"{field}_bytes")
     try:
         if size_bytes is None:
-            size_bytes = float(memory.get(f"{field}_gb")) * 1_000_000_000
+            raw_gb = memory.get(f"{field}_gb")
+            if raw_gb is None or isinstance(raw_gb, bool):
+                return "н/д"
+            size_bytes = float(raw_gb) * 1_000_000_000
+        elif isinstance(size_bytes, bool):
+            return "н/д"
         return format_number(float(size_bytes) / 2**30, " ГиБ", 1)
     except (TypeError, ValueError, OverflowError):
         return "н/д"
@@ -139,12 +150,18 @@ class MonitoringManager:
         alerts_to_send = []
         now = time.time()
         for name, label, temp in (("cpu_temp", "ЦП", cpu_temp), ("gpu_temp", "GPU", gpu_temp)):
-            try:
-                too_hot = float(temp) > 85
-            except (TypeError, ValueError):
+            if temp is None or isinstance(temp, bool):
                 too_hot = False
+                temp_val = 0.0
+            else:
+                try:
+                    temp_val = float(temp)
+                    too_hot = math.isfinite(temp_val) and temp_val > 85
+                except (TypeError, ValueError, OverflowError):
+                    too_hot = False
+                    temp_val = 0.0
             if too_hot and now - self.alerts.get(name, 0) > 600:
-                alerts_to_send.append(f"⚠️ <b>Внимание:</b> высокая температура {label} ({float(temp):.0f}°C)!")
+                alerts_to_send.append(f"⚠️ <b>Внимание:</b> высокая температура {label} ({temp_val:.0f}°C)!")
                 self.alerts[name] = now
         return alerts_to_send
 
@@ -260,11 +277,13 @@ class MonitoringManager:
             last_telem_info = ""
             if self.latest_telemetry:
                 ts = self.latest_telemetry.get("ts") or self.latest_telemetry.get("timestamp")
-                if ts is not None:
+                if ts is not None and not isinstance(ts, bool):
                     try:
-                        diff = max(0, int(time.time() - float(ts)))
-                        last_telem_info = f"\n\n<i>Последняя телеметрия получена {format_duration(diff)} назад.</i>"
-                    except (TypeError, ValueError):
+                        ts_val = float(ts)
+                        if math.isfinite(ts_val) and 0 <= ts_val <= 4_102_444_800:
+                            diff = max(0, int(time.time() - ts_val))
+                            last_telem_info = f"\n\n<i>Последняя телеметрия получена {format_duration(diff)} назад.</i>"
+                    except (TypeError, ValueError, OverflowError):
                         pass
 
             os_tag = self.header_os_tag()

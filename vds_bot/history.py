@@ -1,9 +1,13 @@
 import io
+import math
 import sqlite3
 import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+_MIN_VALID_TS = 0
+_MAX_VALID_TS = 4_102_444_800
 
 try:
     from zoneinfo import ZoneInfo
@@ -66,12 +70,46 @@ class TelemetryHistory:
 
     @staticmethod
     def _number(value):
-        if value is None:
+        if value is None or isinstance(value, bool):
             return None
         try:
-            return float(value)
-        except (TypeError, ValueError):
+            number = float(value)
+        except (TypeError, ValueError, OverflowError):
             return None
+        if not math.isfinite(number):
+            return None
+        return number
+
+    @staticmethod
+    def _idle_seconds(value):
+        if value is None or isinstance(value, bool):
+            return None
+        if not isinstance(value, (int, float)):
+            return None
+        if not math.isfinite(value):
+            return None
+        try:
+            idle = int(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if idle < -(2**63) or idle > (2**63 - 1):
+            return None
+        return idle
+
+    @staticmethod
+    def _sanitize_ts(raw_ts):
+        fallback = int(time.time())
+        if raw_ts is None or isinstance(raw_ts, bool):
+            return fallback
+        try:
+            ts_val = float(raw_ts)
+        except (TypeError, ValueError, OverflowError):
+            return fallback
+        if not math.isfinite(ts_val):
+            return fallback
+        if ts_val < _MIN_VALID_TS or ts_val > _MAX_VALID_TS:
+            return fallback
+        return int(ts_val)
 
     def insert(self, payload):
         def _get_dict(obj, key):
@@ -97,10 +135,7 @@ class TelemetryHistory:
         raw_ts = payload.get("ts") if isinstance(payload, dict) else None
         if raw_ts is None and isinstance(payload, dict):
             raw_ts = payload.get("timestamp")
-        try:
-            ts_val = int(float(raw_ts)) if raw_ts is not None else int(time.time())
-        except (ValueError, TypeError):
-            ts_val = int(time.time())
+        ts_val = self._sanitize_ts(raw_ts)
 
         row = (
             ts_val,
@@ -114,7 +149,7 @@ class TelemetryHistory:
             self._number(disk_c.get("used_percent")),
             self._number(network.get("download_mbps")),
             self._number(network.get("upload_mbps")),
-            payload.get("idle_seconds") if isinstance(payload, dict) else None,
+            self._idle_seconds(payload.get("idle_seconds") if isinstance(payload, dict) else None),
             1 if (isinstance(payload, dict) and payload.get("user_active")) else 0,
         )
 
@@ -162,8 +197,9 @@ class TelemetryHistory:
         return 7200
 
     def rows(self, period_seconds):
-        start = int(time.time()) - period_seconds
-        bucket = self._bucket_size(period_seconds)
+        period = max(1, int(period_seconds))
+        start = max(_MIN_VALID_TS, int(time.time()) - period)
+        bucket = self._bucket_size(period)
         with self.lock:
             conn = self._connect()
             try:
@@ -182,11 +218,11 @@ class TelemetryHistory:
                         AVG(upload_mbps),
                         AVG(user_active)
                     FROM telemetry
-                    WHERE ts >= ?
+                    WHERE ts >= ? AND ts <= ?
                     GROUP BY bucket_ts
                     ORDER BY bucket_ts
                     """,
-                    (bucket, bucket, start),
+                    (bucket, bucket, start, _MAX_VALID_TS),
                 ).fetchall()
             finally:
                 conn.close()
@@ -219,10 +255,10 @@ class TelemetryHistory:
                             user_active,
                             LEAD(ts) OVER (ORDER BY ts) - ts AS delta
                         FROM telemetry
-                        WHERE ts >= ?
+                        WHERE ts BETWEEN ? AND ?
                     )
                     """,
-                    (int(time.time()) - 86400,),
+                    (max(_MIN_VALID_TS, int(time.time()) - 86400), _MAX_VALID_TS),
                 ).fetchone()
                 return {
                     "count": count or 0,
@@ -234,25 +270,39 @@ class TelemetryHistory:
             finally:
                 conn.close()
 
+    @staticmethod
+    def _finite_or_none(value):
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            num = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return num if math.isfinite(num) else None
+
     def render_chart(self, period_seconds, title):
         if not HAS_MATPLOTLIB:
             raise RuntimeError("Компонент matplotlib не установлен")
-        rows = self.rows(period_seconds)
+        rows = [
+            row
+            for row in self.rows(period_seconds)
+            if isinstance(row[0], int) and _MIN_VALID_TS <= row[0] <= _MAX_VALID_TS
+        ]
         if len(rows) < 2:
             raise ValueError("Недостаточно данных: подожди хотя бы пару минут")
 
         bucket = self._bucket_size(period_seconds)
         row_by_time = {row[0]: row for row in rows}
         first_bucket = rows[0][0]
-        now_bucket = (int(time.time()) // bucket) * bucket
-        last_bucket = max(rows[-1][0], now_bucket)
+        now_bucket = min(_MAX_VALID_TS, (int(time.time()) // bucket) * bucket)
+        last_bucket = min(_MAX_VALID_TS, max(rows[-1][0], now_bucket))
 
         # Protect against unbounded range expansion and MemoryError on skewed/negative timestamps
-        expected_min = now_bucket - max(int(period_seconds), bucket * 2)
-        first_bucket = max(first_bucket, expected_min)
+        expected_min = max(_MIN_VALID_TS, now_bucket - max(int(period_seconds), bucket * 2))
+        first_bucket = max(first_bucket, expected_min, _MIN_VALID_TS)
         total_buckets = (last_bucket - first_bucket) // bucket if bucket > 0 else 0
         if total_buckets > 2500:
-            first_bucket = last_bucket - (2500 * bucket)
+            first_bucket = max(_MIN_VALID_TS, last_bucket - (2500 * bucket))
 
         rows = [
             row_by_time.get(
@@ -301,12 +351,12 @@ class TelemetryHistory:
                     axis.grid(True, color="#334155", alpha=0.45)
                     axis.spines[:].set_color("#475569")
 
-                axes[0].plot(times, [row[1] for row in rows], label="CPU", color="#22d3ee")
-                axes[0].plot(times, [row[3] for row in rows], label="GPU", color="#a78bfa")
+                axes[0].plot(times, [self._finite_or_none(row[1]) for row in rows], label="CPU", color="#22d3ee")
+                axes[0].plot(times, [self._finite_or_none(row[3]) for row in rows], label="GPU", color="#a78bfa")
                 axes[0].fill_between(
                     times,
                     0,
-                    [100 if (row[10] or 0) >= 0.5 else 0 for row in rows],
+                    [100 if (self._finite_or_none(row[10]) or 0) >= 0.5 else 0 for row in rows],
                     color="#22c55e",
                     alpha=0.08,
                     label="Пользователь активен",
@@ -314,10 +364,10 @@ class TelemetryHistory:
                 axes[0].fill_between(
                     times,
                     0,
-                    [100 if row[1] is not None else 0 for row in rows],
+                    [100 if row[0] in row_by_time else 0 for row in rows],
                     color="#38bdf8",
                     alpha=0.04,
-                    label="ПК включён",
+                    label="Есть телеметрия",
                 )
                 axes[0].set_ylabel("Нагрузка, %")
                 axes[0].set_ylim(0, 105)
@@ -325,13 +375,13 @@ class TelemetryHistory:
 
                 axes[1].plot(
                     times,
-                    [row[2] for row in rows],
+                    [self._finite_or_none(row[2]) for row in rows],
                     label="CPU",
                     color="#fb923c",
                 )
                 axes[1].plot(
                     times,
-                    [row[4] for row in rows],
+                    [self._finite_or_none(row[4]) for row in rows],
                     label="GPU",
                     color="#f43f5e",
                 )
@@ -340,13 +390,13 @@ class TelemetryHistory:
 
                 axes[2].plot(
                     times,
-                    [row[6] for row in rows],
+                    [self._finite_or_none(row[6]) for row in rows],
                     label="RAM",
                     color="#34d399",
                 )
                 axes[2].plot(
                     times,
-                    [row[7] for row in rows],
+                    [self._finite_or_none(row[7]) for row in rows],
                     label="Диск C:",
                     color="#facc15",
                 )
@@ -356,13 +406,13 @@ class TelemetryHistory:
 
                 axes[3].plot(
                     times,
-                    [row[8] for row in rows],
+                    [self._finite_or_none(row[8]) for row in rows],
                     label="Скачивание",
                     color="#38bdf8",
                 )
                 axes[3].plot(
                     times,
-                    [row[9] for row in rows],
+                    [self._finite_or_none(row[9]) for row in rows],
                     label="Отдача",
                     color="#f472b6",
                 )

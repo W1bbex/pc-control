@@ -1,0 +1,163 @@
+"""Tests for VDS telemetry history persistence, chart rendering, and numeric/alert guards."""
+
+import math
+import sqlite3
+import time
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from vds_bot.history import TelemetryHistory
+from vds_bot.monitoring import MonitoringManager, _format_memory_gib, format_duration, format_number
+
+
+def test_history_insert_sanitizes_non_finite_metrics_and_invalid_idle_seconds(tmp_path):
+    history = TelemetryHistory(tmp_path / "telemetry.db")
+    now_ts = int(time.time())
+
+    history.insert(
+        {
+            "ts": now_ts,
+            "host": "workstation",
+            "cpu": {"load_percent": float("inf"), "temp_c": float("nan")},
+            "gpu": {"load_percent": float("-inf"), "temp_c": True, "power_w": 55.5},
+            "memory": {"used_percent": float("nan")},
+            "disks": [{"drive": "C:", "used_percent": float("inf")}],
+            "network": {"download_mbps": float("nan"), "upload_mbps": 12.25},
+            "idle_seconds": "bad",
+            "user_active": True,
+        }
+    )
+    history.insert({"ts": now_ts + 1, "idle_seconds": True})
+    history.insert({"ts": now_ts + 2, "idle_seconds": float("inf")})
+    history.insert({"ts": now_ts + 3, "idle_seconds": 42.9})
+
+    with sqlite3.connect(history.path) as conn:
+        rows = conn.execute(
+            "SELECT ts, cpu_load, cpu_temp, gpu_load, gpu_temp, gpu_power, ram_percent, "
+            "disk_c_percent, download_mbps, upload_mbps, idle_seconds "
+            "FROM telemetry ORDER BY ts"
+        ).fetchall()
+
+    assert len(rows) == 4
+    first = rows[0]
+    assert first[0] == now_ts
+    assert first[1] is None
+    assert first[2] is None
+    assert first[3] is None
+    assert first[4] is None
+    assert first[5] == 55.5
+    assert first[6] is None
+    assert first[7] is None
+    assert first[8] is None
+    assert first[9] == 12.25
+    assert first[10] is None
+
+    assert rows[1][10] is None
+    assert rows[2][10] is None
+    assert rows[3][10] == 42
+
+
+@pytest.mark.parametrize(
+    "bad_ts",
+    [float("inf"), float("-inf"), float("nan"), 1e15, -500, True, "not-a-ts"],
+)
+def test_history_insert_replaces_out_of_range_or_non_finite_timestamps(tmp_path, bad_ts):
+    history = TelemetryHistory(tmp_path / "telemetry.db")
+    before = int(time.time()) - 5
+    history.insert({"ts": bad_ts, "cpu": {"load_percent": 33.0}})
+    after = int(time.time()) + 5
+
+    with sqlite3.connect(history.path) as conn:
+        ts_values = [row[0] for row in conn.execute("SELECT ts FROM telemetry").fetchall()]
+
+    assert len(ts_values) == 1
+    assert before <= ts_values[0] <= after
+
+
+def test_history_render_chart_ignores_corrupt_db_timestamps_and_uses_accurate_legend(tmp_path):
+    history = TelemetryHistory(tmp_path / "telemetry.db")
+    now = int(time.time())
+    history.insert({"ts": now - 180, "cpu": {"load_percent": 20.0}, "user_active": True})
+    history.insert({"ts": now - 60, "cpu": None, "gpu": {"load_percent": 35.0}, "user_active": False})
+
+    with sqlite3.connect(history.path) as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO telemetry (ts, host, cpu_load) VALUES (?, ?, ?)",
+            (10**14, "corrupt", 99.0),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO telemetry (ts, host, cpu_load) VALUES (?, ?, ?)",
+            (-999999, "corrupt", 10.0),
+        )
+        conn.commit()
+
+    mock_fig = MagicMock()
+    mock_axes = [MagicMock() for _ in range(4)]
+    mock_plt = MagicMock()
+    mock_plt.subplots.return_value = (mock_fig, mock_axes)
+    mock_fig.savefig.side_effect = lambda buf, *args, **kwargs: buf.write(b"PNG")
+
+    with patch("vds_bot.history.HAS_MATPLOTLIB", True), \
+         patch("vds_bot.history.plt", mock_plt, create=True), \
+         patch("vds_bot.history.mdates", MagicMock(), create=True):
+        chart_bytes, point_count = history.render_chart(3600, "1 час")
+
+    assert chart_bytes == b"PNG"
+    assert point_count >= 2
+    fill_labels = [call.kwargs.get("label") for call in mock_axes[0].fill_between.call_args_list]
+    assert "ПК включён" not in fill_labels
+    assert "Есть телеметрия" in fill_labels
+    telemetry_fill_call = next(
+        call for call in mock_axes[0].fill_between.call_args_list
+        if call.kwargs.get("label") == "Есть телеметрия"
+    )
+    telemetry_series = telemetry_fill_call.args[2]
+    assert telemetry_series.count(100) >= 2
+
+
+def test_formatters_and_alerts_guard_against_non_finite_booleans_and_bad_timestamps():
+    assert format_number(float("inf")) == "н/д"
+    assert format_number(float("-inf"), "%", 1) == "н/д"
+    assert format_number(float("nan"), "°C") == "н/д"
+    assert format_number(True, "%") == "н/д"
+    assert format_number(42.6, "%") == "43%"
+    assert format_duration(float("inf")) == "н/д"
+    assert format_duration(float("nan")) == "н/д"
+    assert format_duration(True) == "н/д"
+    assert _format_memory_gib({"used_bytes": float("inf")}, "used") == "н/д"
+    assert _format_memory_gib({"used_gb": True}, "used") == "н/д"
+
+    manager = MonitoringManager.__new__(MonitoringManager)
+    manager.alerts = {}
+    alerts = manager.check_alerts(
+        {
+            "cpu": {"temp_c": float("inf")},
+            "gpu": {"temp_c": float("nan")},
+        }
+    )
+    assert alerts == []
+
+    hot_alerts = manager.check_alerts({"cpu": {"temp_c": 91.2}, "gpu": {"temp_c": 70.0}})
+    assert len(hot_alerts) == 1
+    assert "91°C" in hot_alerts[0]
+
+    manager.mqtt = SimpleNamespace(
+        health=SimpleNamespace(
+            evaluate_pc_state=lambda telemetry_age=None: SimpleNamespace(
+                state="UNREACHABLE",
+                label="Недоступен",
+                reason="Нет связи",
+                system_status="offline",
+                desktop_status="offline",
+                esp_status="offline",
+            )
+        )
+    )
+    manager.latest_telemetry = {"ts": float("inf"), "os": "windows"}
+    manager.latest_received_at = 0.0
+    text = manager.dashboard_text()
+    assert "Недоступен" in text
+    assert "Последняя телеметрия получена" not in text
+    assert math.isfinite(0.0)
