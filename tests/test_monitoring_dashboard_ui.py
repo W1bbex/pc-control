@@ -119,6 +119,15 @@ def test_dashboard_renders_media_playback_when_active():
     manager.process_telemetry({"active_application": "Visual Studio Code"})
     text = manager.dashboard_text()
     assert f'├ Открыт: <tg-emoji emoji-id="{monitoring_mod.EMOJI_DEFAULT_APP}">🪟</tg-emoji> Visual Studio Code' in text
+    assert "ZAN PREPORAN" in text
+    assert "home4circus" in text
+    assert f'<tg-emoji emoji-id="{monitoring_mod.EMOJI_PLAYER_PLAY}">▶️</tg-emoji>' in text
+    assert f'<tg-emoji emoji-id="{monitoring_mod.EMOJI_PLAYER_HEART}">❤️</tg-emoji>' in text
+    assert (
+        f' └ Музыка: <tg-emoji emoji-id="{monitoring_mod.EMOJI_PLAYER_PLAY}">▶️</tg-emoji> '
+        f'ZAN PREPORAN — home4circus '
+        f'<tg-emoji emoji-id="{monitoring_mod.EMOJI_PLAYER_HEART}">❤️</tg-emoji>'
+    ) in text
 
 
 def test_dashboard_omits_media_when_inactive():
