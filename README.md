@@ -7,7 +7,7 @@
 [![Version](https://img.shields.io/badge/Version-2.0-8B5CF6?style=for-the-badge)](./core/runtime_config.py)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![Firmware](https://img.shields.io/badge/ESP8266-Arduino%20C%2B%2B-00979D?style=for-the-badge&logo=espressif&logoColor=white)](./hardware/esp8266/pc_remote_mqtt/pc_remote_mqtt.ino)
-[![Tests](https://img.shields.io/badge/pytest-755%20passed-22C55E?style=for-the-badge)](#-тестирование)
+[![Tests](https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/W1bbex/459f378489d53b17ac5961f94e7a5184/raw/pc-control.json&style=for-the-badge)](#-тестирование)
 [![Docs](https://img.shields.io/badge/Обзор%20проекта-w1bbex.ru-0F172A?style=for-the-badge)](https://w1bbex.ru/ru/pc-control/)
 
 </div>
@@ -162,7 +162,7 @@ pc-control/
 
 [Windows CI](./.github/workflows/tests.yml) проверяет установку и импорт зависимостей без запуска агентов, синтаксис и неопределённые имена в рабочих модулях, а также весь набор тестов.
 
-- Набор из 755 тестов покрывает сценарии питания, состояния ПК, протоколы агентов, WTS/Win32, интерфейс бота и Python-модель логики ESP8266.
+- Набор тестов покрывает сценарии питания, состояния ПК, протоколы агентов, WTS/Win32, интерфейс бота и Python-модель логики ESP8266.
 - Тесты запускаются с моками системных/сетевых вызовов; прошивка C++ и живой интерактивный вход на реальный `Winlogon` проверяются отдельно на целевом стенде.
 
 ---
