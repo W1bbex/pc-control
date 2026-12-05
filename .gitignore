@@ -61,3 +61,10 @@ web_review/
 extracted_unlock.png
 vds_bot_flowmap.html
 
+# Windows hardware binaries & release artifacts
+hardware/PsExec64.exe
+hardware/sensors/*.exe
+hardware/sensors/*.dll
+dist/
+
+

@@ -126,7 +126,10 @@ pc-control/
    py -3.13 -m venv .venv
    .\.venv\Scripts\python.exe -m pip install -r requirements-windows.txt
    ```
-   После настройки при необходимости зарегистрируйте агенты через скрипты в [`scripts/install/`](./scripts/install/).
+   Загрузите и проверьте внешние бинарные утилиты (`hardware/sensors/*` и `hardware/PsExec64.exe`) по манифесту [`hardware/SHA256SUMS.txt`](./hardware/SHA256SUMS.txt), после чего при необходимости зарегистрируйте агенты через скрипты в [`scripts/install/`](./scripts/install/):
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install\download_hardware_tools.ps1
+   ```
 
 Для синхронизации иконок агент использует `TELEGRAM_BOT_TOKEN` и `TELEGRAM_USER_ID`. Имя набора по умолчанию — `pc_apps_pack_by_<username бота>`, локальный кэш — `data/app_icon_cache.json`.
 
