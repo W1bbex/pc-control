@@ -2,10 +2,41 @@
 
 import os
 import subprocess
+import threading
 import time
 from collections.abc import Collection
 
 import psutil
+
+MAX_SHELL_STDOUT_CHARS = 8000
+MAX_SHELL_STDERR_CHARS = 4000
+MAX_SHELL_CAPTURE_BYTES = 256 * 1024
+
+
+def _drain_pipe_bounded(pipe, max_bytes: int) -> tuple[bytes, int]:
+    """Read stream chunks keeping at most max_bytes in memory while draining excess."""
+    if pipe is None:
+        return b"", 0
+    limit = max(0, int(max_bytes))
+    kept = bytearray()
+    dropped = 0
+    try:
+        while True:
+            chunk = pipe.read(4096)
+            if not chunk:
+                break
+            if isinstance(chunk, str):
+                chunk = chunk.encode("utf-8", errors="replace")
+            remaining = limit - len(kept)
+            if remaining > 0:
+                kept.extend(chunk[:remaining])
+                if len(chunk) > remaining:
+                    dropped += len(chunk) - remaining
+            else:
+                dropped += len(chunk)
+    except Exception:
+        pass
+    return bytes(kept), dropped
 
 
 def get_top_processes(limit: int = 10, sample_delay: float = 0.7) -> list[dict]:
@@ -56,13 +87,22 @@ def get_top_processes(limit: int = 10, sample_delay: float = 0.7) -> list[dict]:
     return processes[:limit]
 
 
+def _close_quietly(stream) -> None:
+    if stream is not None:
+        try:
+            stream.close()
+        except Exception:
+            pass
+
+
 def run_shell_command(
     cmd_text: str,
     use_ps: bool = False,
     timeout_s: int = 60,
     cwd: str | None = None,
+    max_capture_bytes: int = MAX_SHELL_CAPTURE_BYTES,
 ) -> tuple[int, str, str]:
-    """Execute a CMD or PowerShell command headlessly without CMD quote corruption."""
+    """Execute a CMD or PowerShell command headlessly with bounded output buffering."""
     if use_ps:
         exec_cmd: str | list[str] = [
             "powershell.exe",
@@ -76,34 +116,78 @@ def run_shell_command(
     else:
         exec_cmd = f'cmd.exe /s /c "chcp 65001 >nul & {cmd_text}"'
 
+    capture_limit = max(0, int(max_capture_bytes))
+    proc = None
+    out_result: list[tuple[bytes, int]] = [(b"", 0)]
+    err_result: list[tuple[bytes, int]] = [(b"", 0)]
+
+    def _reader(stream, sink: list[tuple[bytes, int]]) -> None:
+        sink[0] = _drain_pipe_bounded(stream, capture_limit)
+
     try:
-        p = subprocess.run(
+        proc = subprocess.Popen(
             exec_cmd,
-            capture_output=True,
-            timeout=timeout_s,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            stdin=subprocess.DEVNULL,
             cwd=cwd,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        stdout = p.stdout
-        stderr = p.stderr
-        code = p.returncode
-    except subprocess.TimeoutExpired:
-        stdout = ""
-        stderr = f"Command timed out after {timeout_s}s"
-        code = 124
-    except Exception as e:
-        stdout = ""
-        stderr = f"Execution error: {e}"
-        code = -1
+        t_out = threading.Thread(target=_reader, args=(proc.stdout, out_result), daemon=True)
+        t_err = threading.Thread(target=_reader, args=(proc.stderr, err_result), daemon=True)
+        t_out.start()
+        t_err.start()
+        try:
+            proc.wait(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=5)
+            except Exception:
+                pass
+            _close_quietly(proc.stdout)
+            _close_quietly(proc.stderr)
+            t_out.join(timeout=2.0)
+            t_err.join(timeout=2.0)
+            return 124, "", f"Command timed out after {timeout_s}s"
 
-    max_len = 8000
-    if len(stdout) > max_len:
-        stdout = stdout[:max_len] + f"\n... [обрезано {len(stdout) - max_len} симв.]"
-    if len(stderr) > 4000:
-        stderr = stderr[:4000] + "\n... [обрезано]"
+        t_out.join(timeout=2.0)
+        t_err.join(timeout=2.0)
+        _close_quietly(proc.stdout)
+        _close_quietly(proc.stderr)
+        raw_out, dropped_out = out_result[0]
+        raw_err, dropped_err = err_result[0]
+        stdout = raw_out.decode("utf-8", errors="replace")
+        stderr = raw_err.decode("utf-8", errors="replace")
+        code = int(proc.returncode if proc.returncode is not None else 0)
+    except Exception as e:
+        if proc is not None:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=1)
+            except Exception:
+                pass
+            _close_quietly(proc.stdout)
+            _close_quietly(proc.stderr)
+        return -1, "", f"Execution error: {e}"
+
+    if len(stdout) > MAX_SHELL_STDOUT_CHARS:
+        clipped = len(stdout) - MAX_SHELL_STDOUT_CHARS
+        extra = f" + {dropped_out} Б" if dropped_out > 0 else ""
+        stdout = stdout[:MAX_SHELL_STDOUT_CHARS] + f"\n... [обрезано {clipped} симв.{extra}]"
+    elif dropped_out > 0:
+        stdout = stdout + f"\n... [обрезано +{dropped_out} Б]"
+
+    if len(stderr) > MAX_SHELL_STDERR_CHARS:
+        stderr = stderr[:MAX_SHELL_STDERR_CHARS] + "\n... [обрезано]"
+    elif dropped_err > 0:
+        stderr = stderr + "\n... [обрезано]"
 
     return code, stdout, stderr
 

@@ -107,22 +107,64 @@ def test_incy_vpn_winerror_740_retries_with_runas_uac():
 
 
 def test_run_shell_command_preserves_cmd_quotes_and_hides_window():
+    import io
     import subprocess
 
     from core.process_utils import run_shell_command
 
-    fake_completed = MagicMock(returncode=0, stdout="ok", stderr="")
-    with patch("core.process_utils.subprocess.run", return_value=fake_completed) as mock_run:
+    fake_proc = MagicMock()
+    fake_proc.stdout = io.BytesIO(b"ok")
+    fake_proc.stderr = io.BytesIO(b"")
+    fake_proc.wait.return_value = 0
+    fake_proc.returncode = 0
+    with patch("core.process_utils.subprocess.Popen", return_value=fake_proc) as mock_popen:
         code, stdout, stderr = run_shell_command('dir "C:\\Program Files"', use_ps=False, timeout_s=15)
 
     assert code == 0
     assert stdout == "ok"
     assert stderr == ""
-    cmd_arg = mock_run.call_args[0][0]
+    cmd_arg = mock_popen.call_args[0][0]
     assert isinstance(cmd_arg, str)
     assert 'cmd.exe /s /c "chcp 65001 >nul & dir "C:\\Program Files""' == cmd_arg
     expected_flag = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    assert mock_run.call_args.kwargs.get("creationflags") == expected_flag
+    assert mock_popen.call_args.kwargs.get("creationflags") == expected_flag
+
+
+def test_run_shell_command_caps_output_during_streaming():
+    import sys
+
+    from core.process_utils import run_shell_command
+
+    code, stdout, stderr = run_shell_command(
+        f'"{sys.executable}" -c "print(\'X\' * 50000)"',
+        use_ps=False,
+        timeout_s=15,
+        max_capture_bytes=2048,
+    )
+
+    assert code == 0
+    assert stderr == ""
+    assert "[обрезано" in stdout
+    assert len(stdout) <= 2150
+
+
+def test_run_shell_command_kills_process_on_timeout():
+    import io
+    import subprocess
+
+    from core.process_utils import run_shell_command
+
+    fake_proc = MagicMock()
+    fake_proc.stdout = io.BytesIO(b"")
+    fake_proc.stderr = io.BytesIO(b"")
+    fake_proc.wait.side_effect = [subprocess.TimeoutExpired(cmd="x", timeout=1), 0]
+    with patch("core.process_utils.subprocess.Popen", return_value=fake_proc):
+        code, stdout, stderr = run_shell_command("ping -n 10 127.0.0.1", use_ps=False, timeout_s=1)
+
+    assert code == 124
+    assert stdout == ""
+    assert stderr == "Command timed out after 1s"
+    fake_proc.kill.assert_called_once()
 
 
 def test_desktop_antigravity_restart_acknowledges_failed_on_launch_error():
@@ -286,18 +328,21 @@ def test_antigravity_switcher_declares_64bit_dpapi_signatures():
 
 
 def test_system_action_dispatcher_clamps_negative_timeout(make_system_dispatcher):
+    import io
+
     agent_sys = make_system_dispatcher()
     agent_sys.acknowledge = MagicMock()
 
-    with patch("subprocess.run") as mock_run:
+    with patch("core.process_utils.subprocess.Popen") as mock_popen:
         mock_proc = MagicMock()
-        mock_proc.stdout = "ok"
-        mock_proc.stderr = ""
+        mock_proc.stdout = io.BytesIO(b"ok")
+        mock_proc.stderr = io.BytesIO(b"")
+        mock_proc.wait.return_value = 0
         mock_proc.returncode = 0
-        mock_run.return_value = mock_proc
+        mock_popen.return_value = mock_proc
 
         agent_sys.execute_action("cmd-1", "cmd", {"command": "echo test", "timeout": -10})
-        assert mock_run.call_args[1]["timeout"] >= 1
+        assert mock_proc.wait.call_args.kwargs["timeout"] >= 1
 
 
 def test_vpn_manager_retains_enum_windows_callback_reference():
