@@ -5,6 +5,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from vds_bot.health_engine import HealthEngine, PCState
 from vds_bot.history import TelemetryHistory
@@ -167,15 +168,16 @@ class TestPcStateMachine(unittest.TestCase):
             db_path = Path(tmpdir) / "test_hist.db"
             hist = TelemetryHistory(db_path)
             now = int(time.time())
-            hist.insert({"timestamp": now - 3600, "cpu": {"load_percent": 25.0}})
-            hist.insert({"timestamp": now, "cpu": {"load_percent": 15.0}})
+            with patch("vds_bot.history.time.time", return_value=float(now)):
+                hist.insert({"timestamp": now - 3000, "cpu": {"load_percent": 25.0}})
+                hist.insert({"timestamp": now, "cpu": {"load_percent": 15.0}})
 
-            try:
-                _, count = hist.render_chart(3600, "1 hour test")
-                self.assertGreater(count, 2)
-            except RuntimeError as exc:
-                if "matplotlib" not in str(exc):
-                    raise
+                try:
+                    _, count = hist.render_chart(3600, "1 hour test")
+                    self.assertGreater(count, 2)
+                except RuntimeError as exc:
+                    if "matplotlib" not in str(exc):
+                        raise
 
     def test_graceful_shutdown_marks_shutdown_observed_label(self):
         now = time.time()
