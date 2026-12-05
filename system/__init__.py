@@ -7,13 +7,13 @@ from system.constants import (
     LOG,
     LOG_DIR,
     PROTECTED_PROCESSES,
-    REAL_BOOT_TIME,
     STATE_PATH,
     TOPIC_ACK,
     TOPIC_COMMAND,
     TOPIC_STATUS,
     TOPIC_TELEMETRY,
     configure_logging,
+    get_cached_boot_time,
     get_real_boot_time,
 )
 from system.hardware_monitor import HardwareMonitorMixin
@@ -53,3 +53,9 @@ __all__ = [
     "HardwareMonitorMixin",
     "ProcessManagerMixin",
 ]
+
+
+def __getattr__(name: str):
+    if name == "REAL_BOOT_TIME":
+        return get_cached_boot_time()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

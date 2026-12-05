@@ -20,78 +20,139 @@ import winrt.windows.media.control as wmc
 
 from core.media_catalog import resolve_catalog_track
 from core.media_commands import execute_session_command
+from core.runtime_config import ensure_env_loaded
 
 LOG = logging.getLogger("media_manager")
 _MEDIA_LOCK_INIT_GUARD = threading.Lock()
+_UI_ICONS_LOCK = threading.Lock()
+_UI_ICONS_CACHE: Optional[Dict[str, str]] = None
 
 _parent = Path(__file__).resolve().parent
 BASE_DIR = _parent.parent if _parent.name == "core" else _parent
 CONFIG_PATH = BASE_DIR / "config.json"
+MAX_RESOLVE_CACHE_SIZE = 500
 
-try:
-    from dotenv import load_dotenv
-    load_dotenv(BASE_DIR / ".env")
-except Exception:
-    pass
+_DEFAULT_UI_ICONS: Dict[str, Tuple[str, str]] = {
+    "btn_play": ("play", "5330015871299527534"),
+    "btn_pause": ("pause", "5330570905628222348"),
+    "btn_next": ("next", "5330255053733276330"),
+    "btn_prev": ("prev", "5330363570376977789"),
+    "btn_fwd10": ("fwd10", "5330317725896059016"),
+    "btn_back10": ("back10", "5330294859490179153"),
+    "btn_wave": ("wave", "5330448799707998190"),
+    "tag_note": ("music", "5330477356945551054"),
+    "tag_artist": ("headphones", "5330526830673831881"),
+    "tag_status_play": ("play", "5330015871299527534"),
+    "tag_status_pause": ("pause", "5330570905628222348"),
+    "tag_clock": ("clock", "5330473500064912704"),
+    "tag_slider_dot": ("dot", "5330193051585391352"),
+    "tag_heart_unliked": ("heart_unliked", "5346165399304055198"),
+}
 
 
 def _load_config_data() -> dict:
     if CONFIG_PATH.exists():
         try:
             with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-                return json.load(f)
+                data = json.load(f)
+                return data if isinstance(data, dict) else {}
         except Exception:
             pass
     return {}
 
 
-_cfg = _load_config_data()
-_tg_cfg = _cfg.get("telegram", {})
-_ym_cfg = _cfg.get("yandex_music", {})
-
-DEFAULT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN") or _tg_cfg.get("token") or _tg_cfg.get("bot_token") or ""
-_def_user_id = os.getenv("TELEGRAM_USER_ID") or _tg_cfg.get("user_id") or 0
-DEFAULT_USER_ID = _def_user_id
-MAX_RESOLVE_CACHE_SIZE = 500
-
-def _load_canonical_icons():
-    from pathlib import Path
-    for candidate in [
+def _load_canonical_icons() -> dict:
+    for candidate in (
         Path(__file__).resolve().parent.parent / "resources" / "icons.json",
         Path(__file__).resolve().parent / "resources" / "icons.json",
-    ]:
+    ):
         if candidate.exists():
             try:
                 with open(candidate, "r", encoding="utf-8") as f:
-                    return json.load(f)
+                    data = json.load(f)
+                    return data if isinstance(data, dict) else {}
             except Exception:
                 pass
     return {}
 
-_CANONICAL_ICONS = _load_canonical_icons()
 
-# Pre-uploaded vector UI icons & tags
-UI_ICONS = {
-    "btn_play": _CANONICAL_ICONS.get("play", "5330015871299527534"),
-    "btn_pause": _CANONICAL_ICONS.get("pause", "5330570905628222348"),
-    "btn_next": _CANONICAL_ICONS.get("next", "5330255053733276330"),
-    "btn_prev": _CANONICAL_ICONS.get("prev", "5330363570376977789"),
-    "btn_fwd10": _CANONICAL_ICONS.get("fwd10", "5330317725896059016"),
-    "btn_back10": _CANONICAL_ICONS.get("back10", "5330294859490179153"),
-    "btn_wave": _CANONICAL_ICONS.get("wave", "5330448799707998190"),
-    "tag_note": _CANONICAL_ICONS.get("music", "5330477356945551054"),
-    "tag_artist": _CANONICAL_ICONS.get("headphones", "5330526830673831881"),
-    "tag_status_play": _CANONICAL_ICONS.get("play", "5330015871299527534"),
-    "tag_status_pause": _CANONICAL_ICONS.get("pause", "5330570905628222348"),
-    "tag_clock": _CANONICAL_ICONS.get("clock", "5330473500064912704"),
-    "tag_slider_dot": _CANONICAL_ICONS.get("dot", "5330193051585391352"),
-    "tag_heart_liked": _CANONICAL_ICONS.get("heart_liked", _CANONICAL_ICONS.get("heart", "5346267379007530615")),
-    "tag_heart_unliked": _CANONICAL_ICONS.get("heart_unliked", "5346165399304055198"),
-}
+def get_ui_icons() -> Dict[str, str]:
+    """Lazily load canonical media UI emoji icons without file I/O at import time."""
+    global _UI_ICONS_CACHE
+    with _UI_ICONS_LOCK:
+        if _UI_ICONS_CACHE is not None:
+            return dict(_UI_ICONS_CACHE)
+        canonical = _load_canonical_icons()
+        icons = {
+            ui_key: str(canonical.get(icon_key, fallback))
+            for ui_key, (icon_key, fallback) in _DEFAULT_UI_ICONS.items()
+        }
+        icons["tag_heart_liked"] = str(
+            canonical.get("heart_liked", canonical.get("heart", "5346267379007530615"))
+        )
+        _UI_ICONS_CACHE = icons
+        return dict(_UI_ICONS_CACHE)
 
-YANDEX_TOKEN = os.getenv("YANDEX_MUSIC_TOKEN") or _ym_cfg.get("token") or ""
-_def_yuid = os.getenv("YANDEX_MUSIC_UID") or _ym_cfg.get("uid") or 0
-YANDEX_UID = _def_yuid
+
+def _resolve_media_defaults() -> Dict[str, Any]:
+    """Load environment and config defaults lazily during MediaManager initialization."""
+    ensure_env_loaded()
+    cfg = _load_config_data()
+    tg_cfg = cfg.get("telegram")
+    if not isinstance(tg_cfg, dict):
+        tg_cfg = {}
+    ym_cfg = cfg.get("yandex_music")
+    if not isinstance(ym_cfg, dict):
+        ym_cfg = {}
+
+    default_token = (
+        globals().get("DEFAULT_TOKEN")
+        or os.getenv("TELEGRAM_BOT_TOKEN")
+        or tg_cfg.get("token")
+        or tg_cfg.get("bot_token")
+        or ""
+    )
+    default_user_id = globals().get("DEFAULT_USER_ID")
+    if default_user_id is None:
+        raw_tg_uid = os.getenv("TELEGRAM_USER_ID")
+        if raw_tg_uid is None or raw_tg_uid == "":
+            raw_tg_uid = tg_cfg.get("user_id")
+        default_user_id = 0 if (raw_tg_uid is None or raw_tg_uid == "") else raw_tg_uid
+
+    yandex_token = (
+        globals().get("YANDEX_TOKEN")
+        or os.getenv("YANDEX_MUSIC_TOKEN")
+        or ym_cfg.get("token")
+        or ""
+    )
+    yandex_uid = globals().get("YANDEX_UID")
+    if yandex_uid is None:
+        raw_ym_uid = os.getenv("YANDEX_MUSIC_UID")
+        if raw_ym_uid is None or raw_ym_uid == "":
+            raw_ym_uid = ym_cfg.get("uid")
+        yandex_uid = 0 if (raw_ym_uid is None or raw_ym_uid == "") else raw_ym_uid
+
+    return {
+        "default_token": default_token,
+        "default_user_id": default_user_id,
+        "yandex_token": yandex_token,
+        "yandex_uid": yandex_uid,
+    }
+
+
+def __getattr__(name: str):
+    if name == "UI_ICONS":
+        return get_ui_icons()
+    if name in ("DEFAULT_TOKEN", "DEFAULT_USER_ID", "YANDEX_TOKEN", "YANDEX_UID"):
+        defaults = _resolve_media_defaults()
+        mapping = {
+            "DEFAULT_TOKEN": "default_token",
+            "DEFAULT_USER_ID": "default_user_id",
+            "YANDEX_TOKEN": "yandex_token",
+            "YANDEX_UID": "yandex_uid",
+        }
+        return defaults[mapping[name]]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class MediaManager:
@@ -103,9 +164,10 @@ class MediaManager:
         yandex_token: Optional[str] = None,
         yandex_uid: Optional[int] = None,
     ):
-        self.token = token or DEFAULT_TOKEN
+        defaults = _resolve_media_defaults()
+        self.token = token or defaults["default_token"]
         try:
-            self.user_id = int(user_id if user_id is not None else DEFAULT_USER_ID)
+            self.user_id = int(user_id if user_id is not None else defaults["default_user_id"])
         except (TypeError, ValueError) as error:
             raise ValueError("Invalid TELEGRAM_USER_ID / telegram.user_id") from error
         self.on_status_change = on_status_change
@@ -118,9 +180,9 @@ class MediaManager:
         self._stop_event = threading.Event()
 
         # Yandex Music Account & Likes
-        self.yandex_token = yandex_token or YANDEX_TOKEN
+        self.yandex_token = yandex_token or defaults["yandex_token"]
         try:
-            self.yandex_uid = int(yandex_uid if yandex_uid is not None else YANDEX_UID)
+            self.yandex_uid = int(yandex_uid if yandex_uid is not None else defaults["yandex_uid"])
         except (TypeError, ValueError) as error:
             raise ValueError("Invalid YANDEX_MUSIC_UID / yandex_music.uid") from error
         self.liked_track_ids = set()
@@ -546,7 +608,7 @@ class MediaManager:
                 "emoji_ids": emoji_ids,
                 "artist_avatar_id": artist_avatar_id,
                 "is_liked": liked_snapshot,
-                "ui_icons": UI_ICONS,
+                "ui_icons": get_ui_icons(),
                 "updated_at": time.time(),
             }
             return state

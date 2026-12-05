@@ -1,4 +1,8 @@
 import asyncio
+import json
+import os
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -615,6 +619,40 @@ def test_toggle_like_http_500_returns_false_without_flipping_state():
     assert result is False
     assert mgr.current_is_liked is False
     assert "777" not in mgr.liked_track_ids
+
+
+def test_media_manager_import_defers_config_and_env_loading(tmp_path):
+    script = (
+        "import json, sys, os\n"
+        "from pathlib import Path\n"
+        "import core.runtime_config as rc\n"
+        "tmp = Path(sys.argv[1])\n"
+        "(tmp / 'config.json').write_text('{\"telegram\": {\"user_id\": 9876}}', encoding='utf-8')\n"
+        "(tmp / '.env').write_text('MEDIA_DEFER_TEST_ENV=1\\n', encoding='utf-8')\n"
+        "rc.BASE_DIR = tmp\n"
+        "import core.media_manager as mm_mod\n"
+        "mm_mod.BASE_DIR = tmp\n"
+        "mm_mod.CONFIG_PATH = tmp / 'config.json'\n"
+        "env_before = 'MEDIA_DEFER_TEST_ENV' in os.environ\n"
+        "mgr = mm_mod.MediaManager(token='t')\n"
+        "env_after = os.environ.get('MEDIA_DEFER_TEST_ENV')\n"
+        "print(json.dumps({'before': env_before, 'after': env_after, 'uid': mgr.user_id}))\n"
+    )
+    env = os.environ.copy()
+    env.pop("MEDIA_DEFER_TEST_ENV", None)
+    env.pop("TELEGRAM_USER_ID", None)
+    result = subprocess.run(
+        [sys.executable, "-u", "-c", script, str(tmp_path)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout.strip())
+    assert payload["before"] is False
+    assert payload["after"] == "1"
+    assert payload["uid"] == 9876
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import sys
 import threading
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -107,3 +108,42 @@ def test_process_utils_guards_and_service_restart():
 
     with pytest.raises(ValueError):
         restart_windows_service("unknown", {"other": "Svc"})
+
+
+def test_runtime_config_import_has_no_env_or_boot_time_side_effects(tmp_path):
+    script = (
+        "import json, sys, types\n"
+        "calls = []\n"
+        "fake_win32evtlog = types.ModuleType('win32evtlog')\n"
+        "fake_win32evtlog.EvtQuery = lambda *a, **kw: calls.append('EvtQuery')\n"
+        "sys.modules['win32evtlog'] = fake_win32evtlog\n"
+        "import psutil\n"
+        "orig_boot_time = psutil.boot_time\n"
+        "psutil.boot_time = lambda: (calls.append('psutil.boot_time') or 1234.0)\n"
+        "import core.runtime_config as rc\n"
+        "rc.BASE_DIR = __import__('pathlib').Path(sys.argv[1])\n"
+        "after_import = list(calls)\n"
+        "has_env_before = 'LAZY_TEST_ENV' in __import__('os').environ\n"
+        "boot = rc.get_cached_boot_time()\n"
+        "rc.ensure_env_loaded()\n"
+        "has_env_after = __import__('os').environ.get('LAZY_TEST_ENV')\n"
+        "print(json.dumps({'after_import': after_import, 'before': has_env_before, 'after_calls': calls, 'boot': boot, 'env': has_env_after}))\n"
+    )
+    (tmp_path / ".env").write_text("LAZY_TEST_ENV=loaded_on_demand\n", encoding="utf-8")
+    env = os.environ.copy()
+    env.pop("LAZY_TEST_ENV", None)
+    result = subprocess.run(
+        [sys.executable, "-u", "-c", script, str(tmp_path)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+    import json
+
+    payload = json.loads(result.stdout.strip())
+    assert payload["after_import"] == []
+    assert payload["before"] is False
+    assert payload["env"] == "loaded_on_demand"
+    assert len(payload["after_calls"]) >= 1

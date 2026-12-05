@@ -18,7 +18,8 @@ from core.runtime_config import (  # noqa: E402
     CONFIG_PATH,  # noqa: F401
     LOG_DIR,  # noqa: F401
     PROTECTED_PROCESSES,  # noqa: F401
-    REAL_BOOT_TIME,  # noqa: F401
+    ensure_env_loaded,  # noqa: F401
+    get_cached_boot_time,
     resolve_state_path,
 )
 
@@ -50,4 +51,10 @@ TOPIC_MEDIA_STATUS = "pc/main/windows/media/status"
 TOPIC_MEDIA_COMMAND = "pc/main/windows/media/command"
 TOPIC_ACTIVITY_QUERY = "pc/main/windows/activity/query"
 TOPIC_ACTIVITY_RESPONSE = "pc/main/windows/activity/response"
+
+
+def __getattr__(name: str):
+    if name == "REAL_BOOT_TIME":
+        return get_cached_boot_time()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 

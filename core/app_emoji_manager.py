@@ -12,6 +12,8 @@ try:
 except ImportError:
     from icon_extractor import extract_app_icon_png
 
+from core.runtime_config import ensure_env_loaded
+
 LOG = logging.getLogger("app_emoji_manager")
 
 _parent = Path(__file__).resolve().parent
@@ -21,19 +23,33 @@ _data_cache = DATA_DIR / "app_icon_cache.json"
 _root_cache = BASE_DIR / "app_icon_cache.json"
 CACHE_FILE = _data_cache if _data_cache.exists() or not _root_cache.exists() else _root_cache
 
-try:
-    from dotenv import load_dotenv
-    load_dotenv(BASE_DIR / ".env")
-except Exception:
-    pass
+def _resolve_emoji_defaults():
+    ensure_env_loaded()
+    token = globals().get("DEFAULT_TOKEN")
+    if token is None:
+        token = os.getenv("TELEGRAM_BOT_TOKEN", "")
+    user_id = globals().get("DEFAULT_USER_ID")
+    if user_id is None:
+        def_tg_uid = os.getenv("TELEGRAM_USER_ID", "0")
+        try:
+            user_id = int(def_tg_uid) if def_tg_uid else 0
+        except (ValueError, TypeError):
+            user_id = 0
+    pack_name = globals().get("DEFAULT_PACK_NAME")
+    if pack_name is None:
+        pack_name = os.getenv("TELEGRAM_APPS_EMOJI_PACK", "pc_apps_pack")
+    return token, user_id, pack_name
 
-DEFAULT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
-_def_tg_uid = os.getenv("TELEGRAM_USER_ID", "0")
-try:
-    DEFAULT_USER_ID = int(_def_tg_uid) if _def_tg_uid else 0
-except (ValueError, TypeError):
-    DEFAULT_USER_ID = 0
-DEFAULT_PACK_NAME = os.getenv("TELEGRAM_APPS_EMOJI_PACK", "pc_apps_pack")
+
+def __getattr__(name: str):
+    if name in ("DEFAULT_TOKEN", "DEFAULT_USER_ID", "DEFAULT_PACK_NAME"):
+        token, user_id, pack_name = _resolve_emoji_defaults()
+        return {
+            "DEFAULT_TOKEN": token,
+            "DEFAULT_USER_ID": user_id,
+            "DEFAULT_PACK_NAME": pack_name,
+        }[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 IGNORED_PROCESSES = {
     "idle",
@@ -66,9 +82,10 @@ IGNORED_PROCESSES = {
 
 class AppEmojiManager:
     def __init__(self, token=None, user_id=None, pack_name=None):
-        self.token = DEFAULT_TOKEN if token is None else token
-        self.user_id = DEFAULT_USER_ID if user_id is None else user_id
-        self.pack_name = pack_name or DEFAULT_PACK_NAME
+        default_token, default_user_id, default_pack_name = _resolve_emoji_defaults()
+        self.token = default_token if token is None else token
+        self.user_id = default_user_id if user_id is None else user_id
+        self.pack_name = pack_name or default_pack_name
         self.cache = self._load_cache()
         self.last_notified_exe = None
         self.last_notified_time = 0.0

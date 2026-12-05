@@ -45,6 +45,7 @@ from desktop.constants import (
     TOPIC_MEDIA_STATUS,
     TOPIC_SCREENSHOT,
     TOPIC_STATUS,
+    ensure_env_loaded,
 )
 from desktop.launcher import LauncherMixin
 from desktop.os_events import (
@@ -61,6 +62,7 @@ from desktop.vpn_manager import VpnManagerMixin
 
 
 def load_agent_config(path: Path = CONFIG_PATH) -> dict:
+    ensure_env_loaded()
     if not path.exists():
         return {}
     config = json.loads(path.read_text(encoding="utf-8"))
@@ -810,6 +812,7 @@ class PCControlAgent(
 
 
 def main():
+    ensure_env_loaded()
     mutex = acquire_single_instance()
     agent = PCControlAgent()
 

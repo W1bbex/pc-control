@@ -28,8 +28,8 @@ from desktop.constants import (
     AGENT_BOOT_ID,
     AGENT_START_TIME,
     ICONS,
-    REAL_BOOT_TIME,
     TOPIC_TELEMETRY,
+    get_cached_boot_time,
 )
 from desktop.os_events import is_telegram_control_chat
 
@@ -322,7 +322,7 @@ class TelemetryMixin:
             "os": platform.system().lower(),
             "windows": platform.platform(),
             "local_ip": self.get_local_ip(),
-            "uptime_seconds": max(0, int(time.time() - REAL_BOOT_TIME)),
+            "uptime_seconds": max(0, int(time.time() - get_cached_boot_time())),
             "boot_id": getattr(self, "boot_id", AGENT_BOOT_ID),
             "cpu": {
                 "name": self.get_cpu_name(),

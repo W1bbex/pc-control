@@ -9,7 +9,8 @@ from core.runtime_config import (
     DATA_DIR,
     LOG_DIR,
     PROTECTED_PROCESSES,  # noqa: F401
-    REAL_BOOT_TIME,  # noqa: F401
+    ensure_env_loaded,  # noqa: F401
+    get_cached_boot_time,
     get_real_boot_time,  # noqa: F401
 )
 from system.command_history import resolve_command_history_path
@@ -46,3 +47,9 @@ def configure_logging():
 
 
 LOG = configure_logging()
+
+
+def __getattr__(name: str):
+    if name == "REAL_BOOT_TIME":
+        return get_cached_boot_time()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -36,6 +36,7 @@ from system.constants import (
     TOPIC_COMMAND,
     TOPIC_STATUS,
     TOPIC_TELEMETRY,
+    ensure_env_loaded,
 )
 from system.hardware_monitor import HardwareMonitorMixin
 from system.process_manager import ProcessManagerMixin
@@ -53,6 +54,7 @@ patch_paho_sockpair(LOG)
 
 class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
     def __init__(self):
+        ensure_env_loaded()
         if not CONFIG_PATH.exists():
             LOG.error("Required configuration file not found: %s", CONFIG_PATH)
             sys.exit(1)
@@ -547,6 +549,7 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
 
 
 def main():
+    ensure_env_loaded()
     mutex = acquire_single_instance()
     agent = SystemAgent()
 

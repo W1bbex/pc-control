@@ -19,7 +19,7 @@ from core.hardware_utils import (
 from core.hardware_utils import (
     get_local_ip as resolve_local_ip,
 )
-from system.constants import BASE_DIR, DATA_DIR, LOG, REAL_BOOT_TIME
+from system.constants import BASE_DIR, DATA_DIR, LOG, get_cached_boot_time
 from system.session_manager import active_console_session
 
 
@@ -164,7 +164,7 @@ class HardwareMonitorMixin:
             "os": platform.system().lower(),
             "windows": platform.platform(),
             "local_ip": self.get_local_ip(),
-            "uptime_seconds": max(0, int(time.time() - REAL_BOOT_TIME)),
+            "uptime_seconds": max(0, int(time.time() - get_cached_boot_time())),
             "agent_mode": "system",
             "session": session,
             "cpu": {

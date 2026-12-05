@@ -1,8 +1,10 @@
 """Shared runtime paths, environment loading, boot time, and safety constants for Windows agents."""
 
 import os
+import threading
 import time
 from pathlib import Path
+from typing import Optional
 
 import psutil
 
@@ -53,7 +55,22 @@ def load_env_file(path: Path) -> None:
         pass
 
 
-load_env_file(BASE_DIR / ".env")
+_ENV_LOCK = threading.Lock()
+_ENV_LOADED = False
+
+
+def ensure_env_loaded(path: Optional[Path] = None) -> bool:
+    """Load .env once on demand without triggering filesystem I/O at import time."""
+    global _ENV_LOADED
+    if path is not None:
+        load_env_file(path)
+        return True
+    with _ENV_LOCK:
+        if _ENV_LOADED:
+            return False
+        load_env_file(BASE_DIR / ".env")
+        _ENV_LOADED = True
+        return True
 
 
 def resolve_state_path(filename: str, *, require_data_dir: bool = False) -> Path:
@@ -111,4 +128,20 @@ def get_real_boot_time() -> float:
         return time.time()
 
 
-REAL_BOOT_TIME = get_real_boot_time()
+_BOOT_TIME_LOCK = threading.Lock()
+_CACHED_BOOT_TIME: Optional[float] = None
+
+
+def get_cached_boot_time() -> float:
+    """Lazily resolve and cache the OS boot timestamp."""
+    global _CACHED_BOOT_TIME
+    with _BOOT_TIME_LOCK:
+        if _CACHED_BOOT_TIME is None:
+            _CACHED_BOOT_TIME = get_real_boot_time()
+        return _CACHED_BOOT_TIME
+
+
+def __getattr__(name: str):
+    if name == "REAL_BOOT_TIME":
+        return get_cached_boot_time()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
