@@ -67,3 +67,10 @@ void connectMqtt() {
     with pytest.raises(SystemExit) as exc:
         check_timeouts(str(ino))
     assert exc.value.code == 1
+
+
+def test_check_esp_timeouts_accepts_real_firmware_sketch():
+    ino = ROOT_DIR / "hardware" / "esp8266" / "pc_remote_mqtt" / "pc_remote_mqtt.ino"
+    with pytest.raises(SystemExit) as exc:
+        check_timeouts(str(ino))
+    assert exc.value.code == 0

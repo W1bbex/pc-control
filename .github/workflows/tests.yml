@@ -53,6 +53,8 @@ jobs:
           from pycaw.pycaw import AudioUtilities
       - name: Check runtime code
         run: python -m ruff check --select E,F,W,I --ignore E501,E402 agent.py boot_agent.py core system desktop vds_bot scripts tests
+      - name: Check ESP8266 firmware timeouts
+        run: python hardware/esp8266/check_esp_timeouts.py hardware/esp8266/pc_remote_mqtt/pc_remote_mqtt.ino
       - name: Run test suite
         run: python -m pytest tests -q --junitxml=junit.xml
       - name: Update test badge in Gist
@@ -132,7 +134,7 @@ jobs:
             tests/test_console.py \
             tests/test_emergency_and_launch_redesign.py \
             tests/test_esp_diagnostics.py \
-            tests/test_esp_state_machine.py \
+            tests/test_esp_timeout_linter.py \
             tests/test_monitoring_dashboard_ui.py \
             tests/test_mqtt_ip_fallback.py \
             tests/test_pc_state_machine.py \
@@ -145,3 +147,26 @@ jobs:
             tests/test_shutdown_and_screenshot.py \
             tests/test_telegram_delivery.py \
             tests/test_vds_history.py -q
+
+  esp8266:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Check ESP8266 firmware timeouts
+        run: python hardware/esp8266/check_esp_timeouts.py hardware/esp8266/pc_remote_mqtt/pc_remote_mqtt.ino
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Install ESP8266 core and libraries
+        run: |
+          arduino-cli core update-index --additional-urls https://arduino.esp8266.com/stable/package_esp8266com_index.json
+          arduino-cli core install esp8266:esp8266 --additional-urls https://arduino.esp8266.com/stable/package_esp8266com_index.json
+          arduino-cli lib install "PubSubClient" "Adafruit NeoPixel"
+      - name: Compile ESP8266 firmware
+        run: |
+          cp hardware/esp8266/pc_remote_mqtt/secrets.h.example hardware/esp8266/pc_remote_mqtt/secrets.h
+          arduino-cli compile --fqbn esp8266:esp8266:nodemcuv2 hardware/esp8266/pc_remote_mqtt
