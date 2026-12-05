@@ -102,7 +102,7 @@ def route_player_callback(app, data: str, chat_id: int, message_id: int, callbac
                 app.latest_media_state = current
                 app.last_player_edit_time = time.time()
                 render_state = dict(current)
-            app._render_and_send_player(chat_id, message_id, render_state)
+            app.player.render_and_send_player(chat_id, message_id, render_state)
         return True
 
     # 3. Sound Menu Navigation

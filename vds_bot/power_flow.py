@@ -58,9 +58,10 @@ except ImportError:
 
 
 class PowerFlowManager:
-    def __init__(self, telegram_ui, mqtt_gateway):
+    def __init__(self, telegram_ui, mqtt_gateway, get_user_led_prefs=None):
         self.ui = telegram_ui
         self.mqtt = mqtt_gateway
+        self.get_user_led_prefs = get_user_led_prefs
         self.flow_id = None
         self.chat_id = None
         self.stage = PowerFlowStage.IDLE
@@ -234,9 +235,11 @@ class PowerFlowManager:
                 self.unlocked_at = None
 
             # Send LED command via ESP if enabled by user
-            led_state = getattr(getattr(self, "app", None), "user_led_state", "on")
+            if callable(getattr(self, "get_user_led_prefs", None)):
+                led_state, user_color = self.get_user_led_prefs()
+            else:
+                led_state, user_color = "on", None
             if led_state != "off":
-                user_color = getattr(getattr(self, "app", None), "user_led_color", None)
                 if user_color:
                     self.mqtt.publish_esp_action("LED_COLOR", value=user_color)
                 else:

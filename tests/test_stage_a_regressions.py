@@ -21,9 +21,9 @@ from desktop.launcher import LauncherMixin
 from desktop.telemetry import TelemetryMixin
 from desktop.vpn_manager import VpnManagerMixin
 from scripts.type_password import _switch_layout_us_english
-from vds_bot.console_service import ConsoleServiceMixin
+from vds_bot.console_service import ConsoleService
 from vds_bot.monitoring import MonitoringManager
-from vds_bot.power_scheduler import PowerSchedulerMixin
+from vds_bot.power_scheduler import PowerScheduler
 from vds_bot.routers.workspace_router import route_workspace_callback
 
 
@@ -56,13 +56,9 @@ def test_monitoring_media_escape_does_not_break_entities():
 def test_console_service_preview_escape_does_not_break_entities():
     """Verify large console output preview does not cut HTML entities in half."""
     ui = MagicMock()
-    class DummyConsole(ConsoleServiceMixin):
-        def __init__(self, ui):
-            self.ui = ui
-
-    service = DummyConsole(ui=ui)
+    service = ConsoleService(SimpleNamespace(ui=ui))
     full_output = "<tag>&amp;special_chars&amp;</tag>\n" * 300
-    service._handle_console_ack(
+    service.handle_console_ack(
         pending_cmd={"chat_id": 123, "command": "test", "target": "desktop", "shell": "cmd"},
         data={"data": {"stdout": full_output, "exit_code": 0}},
     )
@@ -277,24 +273,23 @@ def test_media_manager_current_state_updates_under_lock():
 
 def test_power_scheduler_tick_triggers_when_desktop_online():
     """Verify scheduler_tick sends shutdown when desktop agent is online even if system is offline."""
-    class DummyApp(PowerSchedulerMixin):
-        def __init__(self):
-            self.running = False
-            self.scheduled_shutdown_ts = time.time() - 5
-            self.last_schedule_attempt_at = 0.0
-            self.monitoring = SimpleNamespace(telemetry_age=lambda: 5.0)
-            self.mqtt = SimpleNamespace(
-                system_status="offline",
-                desktop_status="online",
-                health=SimpleNamespace(evaluate_pc_state=lambda age, now=None: SimpleNamespace(state="READY")),
-            )
-            self.ui = MagicMock()
-            self.save_state = MagicMock()
-            self._request_shutdown = MagicMock(return_value=True)
-
-    app = DummyApp()
-    app.scheduler_tick()
-    app._request_shutdown.assert_called_once()
+    app = SimpleNamespace(
+        running=False,
+        scheduled_shutdown_ts=time.time() - 5,
+        last_schedule_attempt_at=0.0,
+        monitoring=SimpleNamespace(telemetry_age=lambda: 5.0),
+        mqtt=SimpleNamespace(
+            system_status="offline",
+            desktop_status="online",
+            health=SimpleNamespace(evaluate_pc_state=lambda age, now=None: SimpleNamespace(state="READY")),
+        ),
+        ui=MagicMock(),
+        save_state=MagicMock(),
+    )
+    sched = PowerScheduler(app)
+    sched.request_shutdown = MagicMock(return_value=True)
+    sched.scheduler_tick()
+    sched.request_shutdown.assert_called_once()
 
 
 def test_vpn_manager_switch_server_returns_immediately_when_exe_missing():

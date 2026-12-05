@@ -31,7 +31,7 @@ def _handle_player_command(app, chat_id: int, incoming_msg_id=None) -> None:
         except Exception:
             pass
     media_state = getattr(app, "latest_media_state", None) or getattr(app.mqtt, "last_media_state", {})
-    app._send_player_card(chat_id, media_state, business_connection_id=None)
+    app.player.send_player_card(chat_id, media_state, business_connection_id=None)
     app.mqtt.send_media_command("refresh")
 
 
@@ -127,7 +127,7 @@ def route_message(app, message: dict) -> None:
     if lower_text.startswith("/cmd"):
         parts = text.split(None, 1)
         if len(parts) > 1 and parts[1].strip():
-            app.execute_console_command(chat_id, parts[1].strip(), target=app.console_target, shell="cmd")
+            app.console.execute_console_command(chat_id, parts[1].strip(), target=app.console_target, shell="cmd")
         else:
             app.ui.send_message(chat_id, "ℹ️ Использование: <code>/cmd &lt;команда&gt;</code>\nНапример: <code>/cmd dir C:\\</code>")
         return
@@ -135,7 +135,7 @@ def route_message(app, message: dict) -> None:
     if lower_text.startswith("/ps"):
         parts = text.split(None, 1)
         if len(parts) > 1 and parts[1].strip():
-            app.execute_console_command(chat_id, parts[1].strip(), target=app.console_target, shell="powershell")
+            app.console.execute_console_command(chat_id, parts[1].strip(), target=app.console_target, shell="powershell")
         else:
             app.ui.send_message(chat_id, "ℹ️ Использование: <code>/ps &lt;команда&gt;</code>\nНапример: <code>/ps Get-Process</code>")
         return
@@ -201,7 +201,7 @@ def route_message(app, message: dict) -> None:
         if target <= now:
             target += timedelta(days=1)
         app.awaiting_shutdown_time_chat_id = None
-        app._show_shutdown_schedule_confirmation(chat_id, target)
+        app.scheduler.show_shutdown_schedule_confirmation(chat_id, target)
         return
 
     # 7. Media player
@@ -272,5 +272,5 @@ def route_message(app, message: dict) -> None:
 
     # 10. Interactive terminal line input
     if getattr(app, "console_active_chat_id", None) == chat_id and not text.startswith("/"):
-        app.execute_console_command(chat_id, text, target=app.console_target, shell=app.console_shell)
+        app.console.execute_console_command(chat_id, text, target=app.console_target, shell=app.console_shell)
         return

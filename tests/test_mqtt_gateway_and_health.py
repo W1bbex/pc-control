@@ -13,7 +13,7 @@ import paho.mqtt.client as mqtt
 
 from core.mqtt_fallback import patch_paho_sockpair
 from vds_bot.health_engine import ComponentState, HealthEngine, PCState
-from vds_bot.mqtt_dispatcher import MqttDispatcherMixin
+from vds_bot.mqtt_dispatcher import MqttDispatcher
 from vds_bot.mqtt_gateway import (
     TOPIC_DESKTOP_ACK,
     TOPIC_PHYSICAL_INPUT,
@@ -321,85 +321,89 @@ def test_component_state_boot_id_change_accepts_reset_timestamp():
 
 
 def test_mqtt_dispatcher_screenshot_upload_offloaded_to_executor():
-    dispatcher = MqttDispatcherMixin()
-    dispatcher.ui = MagicMock()
-    dispatcher.executor = MagicMock()
-    dispatcher.pending_screenshots = {"cmd-1": {"chat_id": 12345}}
+    app = SimpleNamespace(
+        ui=MagicMock(),
+        executor=MagicMock(),
+        pending_screenshots={"cmd-1": {"chat_id": 12345}},
+    )
+    dispatcher = MqttDispatcher(app)
 
     header_json = json.dumps({"id": "cmd-1", "format": "jpeg", "width": 100, "height": 100}).encode("utf-8")
     fake_jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
     payload = len(header_json).to_bytes(4, "big") + header_json + fake_jpeg
 
     with patch("vds_bot.mqtt_dispatcher.ALLOWED_USER_ID", 12345):
-        dispatcher._on_mqtt_event("screenshot_image", payload)
+        dispatcher.on_mqtt_event("screenshot_image", payload)
 
-    assert dispatcher.executor.submit.called
-    assert not dispatcher.ui.send_photo.called
+    assert app.executor.submit.called
+    assert not app.ui.send_photo.called
 
 
 def test_mqtt_dispatcher_resolves_private_executor():
-    app = MqttDispatcherMixin()
     mock_exec = MagicMock()
-    app._executor = mock_exec
-    resolved = getattr(app, "_executor", getattr(app, "executor", None))
+    app = SimpleNamespace(_executor=mock_exec)
+    dispatcher = MqttDispatcher(app)
+    resolved = getattr(dispatcher.app, "_executor", getattr(dispatcher.app, "executor", None))
     assert resolved is mock_exec
 
 
 def test_mqtt_dispatcher_command_timeout_evicts_pending_telemetry():
-    app = MqttDispatcherMixin()
-    app.ui = MagicMock()
-    app.allowed_user_id = 12345
-    app.power_flow = MagicMock()
-    app.physical_btn = MagicMock()
-    app.pending_screenshots = {}
-    app.pending_telemetry_cmd_ids = {"cmd-telem-1": 1000.0}
-    app.pending_shutdown_cmd_id = None
-    app.pending_console_cmds = {}
+    app = SimpleNamespace(
+        ui=MagicMock(),
+        allowed_user_id=12345,
+        power_flow=MagicMock(),
+        physical_btn=MagicMock(),
+        pending_screenshots={},
+        pending_telemetry_cmd_ids={"cmd-telem-1": 1000.0},
+        pending_shutdown_cmd_id=None,
+        pending_console_cmds={},
+    )
+    dispatcher = MqttDispatcher(app)
 
-    app._on_mqtt_event("command_timeout", {"id": "cmd-telem-1", "action": "refresh_telemetry"})
+    dispatcher.on_mqtt_event("command_timeout", {"id": "cmd-telem-1", "action": "refresh_telemetry"})
     assert "cmd-telem-1" not in app.pending_telemetry_cmd_ids
 
 
 def test_mqtt_dispatcher_records_workspace_executed_ack_and_event():
-    class Dispatcher(MqttDispatcherMixin):
-        def __init__(self):
-            self.power_flow = MagicMock()
-            self.physical_btn = MagicMock()
-            self.save_state = MagicMock()
-            self.active_workspace_cmd_id = "cmd-123"
-            self.workspace_execution_result = None
-            self.workspace_executed_event = threading.Event()
-            self.app_statuses = {}
-
-    dispatcher = Dispatcher()
-    dispatcher._on_mqtt_event("ack", {
+    app = SimpleNamespace(
+        power_flow=MagicMock(),
+        physical_btn=MagicMock(),
+        save_state=MagicMock(),
+        active_workspace_cmd_id="cmd-123",
+        workspace_execution_result=None,
+        workspace_executed_event=threading.Event(),
+        app_statuses={},
+    )
+    dispatcher = MqttDispatcher(app)
+    dispatcher.on_mqtt_event("ack", {
         "id": "cmd-123",
         "action": "launch_app",
         "result": "executed",
         "data": {},
     })
-    assert dispatcher.workspace_execution_result == "executed"
-    assert dispatcher.workspace_executed_event.is_set()
+    assert app.workspace_execution_result == "executed"
+    assert app.workspace_executed_event.is_set()
 
 
 def test_mqtt_dispatcher_formats_stealth_exit_alert_by_reason():
-    dispatcher = MqttDispatcherMixin()
-    dispatcher.monitoring = MagicMock()
-    dispatcher.monitoring.latest_telemetry = {"stealth_mode": True}
-    dispatcher.ui = MagicMock()
-    dispatcher.allowed_user_id = 12345
-    dispatcher.active_stealth_card = None
+    app = SimpleNamespace(
+        monitoring=MagicMock(latest_telemetry={"stealth_mode": True}),
+        ui=MagicMock(),
+        allowed_user_id=12345,
+        active_stealth_card=None,
+    )
+    dispatcher = MqttDispatcher(app)
 
     dispatcher.on_stealth_exit({"reason": "emergency_escape"})
-    assert "экстренный выход 5x <code>Escape</code>" in dispatcher.ui.send_message.call_args[0][1]
+    assert "экстренный выход 5x <code>Escape</code>" in app.ui.send_message.call_args[0][1]
 
-    dispatcher.ui.send_message.reset_mock()
+    app.ui.send_message.reset_mock()
     dispatcher.on_stealth_exit({"reason": "network_offline"})
-    assert "таймауту сети" in dispatcher.ui.send_message.call_args[0][1]
+    assert "таймауту сети" in app.ui.send_message.call_args[0][1]
 
-    dispatcher.ui.send_message.reset_mock()
+    app.ui.send_message.reset_mock()
     dispatcher.on_stealth_exit({"reason": "local_hotkey"})
-    assert "хоткей <code>Win+W+1</code>" in dispatcher.ui.send_message.call_args[0][1]
+    assert "хоткей <code>Win+W+1</code>" in app.ui.send_message.call_args[0][1]
 
 
 def test_patch_paho_sockpair_catches_winerror_10054_and_1236():

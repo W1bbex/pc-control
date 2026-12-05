@@ -195,27 +195,31 @@ def test_command_router_null_text_safety():
 
 
 def test_power_scheduler_stale_status_shutdown_detection():
-    from vds_bot.power_scheduler import PowerSchedulerMixin
+    from types import SimpleNamespace
 
-    class DummyScheduler(PowerSchedulerMixin):
-        def __init__(self):
-            self.pending_shutdown_cmd_id = "cmd-123"
-            self.shutdown_acknowledged = True
-            self.shutdown_offline_detected_at = None
-            self.pending_shutdown_started_at = 100.0
-            self.mqtt = MagicMock()
-            self.mqtt.mqtt_online = True
-            self.mqtt.system_status = "stale"
-            self.mqtt.desktop_status = "stale"
-            self.monitoring = MagicMock()
-            self.monitoring.telemetry_age.return_value = 30.0
-            self.ui = MagicMock()
+    from vds_bot.power_scheduler import PowerScheduler
 
-    sched = DummyScheduler()
-    sched._check_shutdown_confirmation(now=105.0)
+    mqtt = MagicMock()
+    mqtt.mqtt_online = True
+    mqtt.system_status = "stale"
+    mqtt.desktop_status = "stale"
+    monitoring = MagicMock()
+    monitoring.telemetry_age.return_value = 30.0
+    app = SimpleNamespace(
+        pending_shutdown_cmd_id="cmd-123",
+        shutdown_acknowledged=True,
+        shutdown_offline_detected_at=None,
+        pending_shutdown_started_at=100.0,
+        mqtt=mqtt,
+        monitoring=monitoring,
+        ui=MagicMock(),
+    )
+
+    sched = PowerScheduler(app)
+    sched.check_shutdown_confirmation(now=105.0)
 
     # Criteria should be met and sustain window started
-    assert sched.shutdown_offline_detected_at == 105.0
+    assert app.shutdown_offline_detected_at == 105.0
 
 
 def test_mqtt_gateway_progress_ack_extends_ttl():

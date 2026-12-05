@@ -118,27 +118,18 @@ def test_workspace_setup_driven_by_progress_acks_and_minimize_all(tmp_path, monk
     ui = MockTelegramUi()
     mqtt = MockMqttGateway()
 
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = ui
-    app.mqtt = mqtt
-    app.power_flow = PowerFlowManager(ui, mqtt)
-    app.physical_btn = PhysicalButtonManager(ui, mqtt)
-    app.monitoring = MonitoringManager(ui, mqtt, history_db_path=tmp_path / "telemetry_history.db")
-    app.workspace_cancel_event = threading.Event()
-    app.happ_ready_event = threading.Event()
-    app.workspace_executed_event = threading.Event()
-    app.minimize_ack_event = threading.Event()
-    app.workspace_execution_result = None
-    app.minimize_ack_result = None
-    app.pending_screenshot_cmd_id = None
-    app.active_workspace_cmd_id = None
-    app.pending_minimize_cmd_id = None
-    app.workspace_card_msg_id = None
-    app.app_statuses = {}
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        power_flow=PowerFlowManager(ui, mqtt),
+        physical_btn=PhysicalButtonManager(ui, mqtt),
+        monitoring=MonitoringManager(ui, mqtt, history_db_path=tmp_path / "telemetry_history.db"),
+        chosen_vpn="happ",
+    )
 
     ws_id = "desk-ws-test-1"
     runner_thread = threading.Thread(
-        target=app.run_workspace_setup_steps,
+        target=app.workspace.run_workspace_setup_steps,
         args=(12345, None, ws_id),
         daemon=True,
     )
@@ -159,35 +150,35 @@ def test_workspace_setup_driven_by_progress_acks_and_minimize_all(tmp_path, monk
         ("chrome", "Chrome"),
         ("chatgpt", "ChatGPT"),
     ]:
-        app._on_mqtt_event("ack", {
+        app.mqtt_dispatcher.on_mqtt_event("ack", {
             "id": cmd_id,
             "result": "progress",
             "data": {"step_id": step_id, "app": app_name, "state": "verified"},
         })
         time.sleep(0.05)
 
-    app._on_mqtt_event("ack", {
+    app.mqtt_dispatcher.on_mqtt_event("ack", {
         "id": cmd_id,
         "result": "progress",
         "data": {"step_id": "happ_vpn", "app": "Happ", "state": "connecting"},
     })
     time.sleep(0.05)
 
-    app._on_mqtt_event("ack", {
+    app.mqtt_dispatcher.on_mqtt_event("ack", {
         "id": cmd_id,
         "result": "progress",
         "data": {"step_id": "happ_vpn", "app": "Happ", "state": "verified"},
     })
     assert app.happ_ready_event.is_set(), "Happ ready event not set"
 
-    app._on_mqtt_event("ack", {
+    app.mqtt_dispatcher.on_mqtt_event("ack", {
         "id": cmd_id,
         "result": "progress",
         "data": {"step_id": "antigravity", "app": "Antigravity", "state": "verified"},
     })
     time.sleep(0.05)
 
-    app._on_mqtt_event("ack", {
+    app.mqtt_dispatcher.on_mqtt_event("ack", {
         "id": cmd_id,
         "result": "executed",
         "data": {"desktop_minimized": False},
@@ -198,7 +189,7 @@ def test_workspace_setup_driven_by_progress_acks_and_minimize_all(tmp_path, monk
     assert mqtt.published_messages[1][1] == "minimize_all"
     min_cmd_id = mqtt.published_messages[1][3]
 
-    app._on_mqtt_event("ack", {
+    app.mqtt_dispatcher.on_mqtt_event("ack", {
         "id": min_cmd_id,
         "result": "executed",
         "data": {},
@@ -218,18 +209,11 @@ def test_workspace_setup_cancellation_aborts_before_minimize_all(tmp_path, monke
     ui = MockTelegramUi()
     mqtt = MockMqttGateway()
 
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = ui
-    app.mqtt = mqtt
-    app.power_flow = PowerFlowManager(ui, mqtt)
-    app.workspace_cancel_event = threading.Event()
-    app.happ_ready_event = threading.Event()
-    app.workspace_executed_event = threading.Event()
-    app.minimize_ack_event = threading.Event()
-    app.workspace_execution_result = None
-    app.minimize_ack_result = None
-    app.workspace_card_msg_id = None
-    app.app_statuses = {}
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        power_flow=PowerFlowManager(ui, mqtt),
+    )
 
     ws_id = "desk-ws-cancel-test"
     app.power_flow.stage = PowerFlowStage.WORKSPACE_RUNNING
@@ -237,7 +221,7 @@ def test_workspace_setup_cancellation_aborts_before_minimize_all(tmp_path, monke
     app.power_flow.workspace_cancelled = False
 
     runner_thread = threading.Thread(
-        target=app.run_workspace_setup_steps,
+        target=app.workspace.run_workspace_setup_steps,
         args=(12345, None, ws_id),
         daemon=True,
     )
@@ -295,10 +279,11 @@ def test_unpack_and_dispatch_binary_screenshot_payload():
     ui = MockTelegramUi()
     mqtt = MockMqttGateway()
 
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = ui
-    app.mqtt = mqtt
-    app.pending_screenshot_cmd_id = "desk-sc-123"
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        pending_screenshot_cmd_id="desk-sc-123",
+    )
 
     header_dict = {"id": "desk-sc-123", "format": "jpeg", "width": 1600, "height": 1000}
     header_bytes = json.dumps(header_dict).encode("utf-8")
@@ -311,7 +296,7 @@ def test_unpack_and_dispatch_binary_screenshot_payload():
     assert parsed_header["width"] == 1600
     assert parsed_jpeg == jpeg_dummy_data
 
-    app._on_mqtt_event("screenshot_image", full_payload)
+    app.mqtt_dispatcher.on_mqtt_event("screenshot_image", full_payload)
     assert len(ui.photos) == 1
     assert ui.photos[0]["bytes"] == jpeg_dummy_data
     assert "Скриншот экрана ПК" in ui.photos[0]["caption"]
@@ -324,27 +309,19 @@ def test_workspace_minimize_all_failure_renders_retry_button(tmp_path, monkeypat
     ui = MockTelegramUi()
     mqtt = MockMqttGateway()
 
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = ui
-    app.mqtt = mqtt
-    app.power_flow = PowerFlowManager(ui, mqtt)
-    app.physical_btn = PhysicalButtonManager(ui, mqtt)
-    app.monitoring = MonitoringManager(ui, mqtt, history_db_path=tmp_path / "telemetry_history.db")
-    app.workspace_cancel_event = threading.Event()
-    app.happ_ready_event = threading.Event()
-    app.workspace_executed_event = threading.Event()
-    app.minimize_ack_event = threading.Event()
-    app.workspace_execution_result = None
-    app.minimize_ack_result = None
-    app.pending_screenshot_cmd_id = None
-    app.active_workspace_cmd_id = None
-    app.pending_minimize_cmd_id = None
-    app.workspace_card_msg_id = None
-    app.app_statuses = {}
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        power_flow=PowerFlowManager(ui, mqtt),
+        physical_btn=PhysicalButtonManager(ui, mqtt),
+        monitoring=MonitoringManager(ui, mqtt, history_db_path=tmp_path / "telemetry_history.db"),
+        pending_screenshot_cmd_id=None,
+        chosen_vpn="happ",
+    )
 
     ws_id = "desk-ws-test-5"
     runner_thread = threading.Thread(
-        target=app.run_workspace_setup_steps,
+        target=app.workspace.run_workspace_setup_steps,
         args=(12345, None, ws_id),
         daemon=True,
     )
@@ -353,13 +330,13 @@ def test_workspace_minimize_all_failure_renders_retry_button(tmp_path, monkeypat
 
     cmd_id = mqtt.published_messages[0][3]
     for step_id in ["telegram", "yandex_music", "dolphin", "chrome", "happ_vpn", "antigravity", "chatgpt"]:
-        app._on_mqtt_event("ack", {"id": cmd_id, "result": "progress", "data": {"step_id": step_id, "state": "verified"}})
-    app._on_mqtt_event("ack", {"id": cmd_id, "result": "executed", "data": {}})
+        app.mqtt_dispatcher.on_mqtt_event("ack", {"id": cmd_id, "result": "progress", "data": {"step_id": step_id, "state": "verified"}})
+    app.mqtt_dispatcher.on_mqtt_event("ack", {"id": cmd_id, "result": "executed", "data": {}})
 
     time.sleep(0.2)
     min_cmd_id = mqtt.published_messages[1][3]
 
-    app._on_mqtt_event("ack", {"id": min_cmd_id, "result": "failed", "data": {}})
+    app.mqtt_dispatcher.on_mqtt_event("ack", {"id": min_cmd_id, "result": "failed", "data": {}})
     runner_thread.join(timeout=2.0)
 
     last_edited = ui.edited_messages[-1]
@@ -378,12 +355,12 @@ def test_menu_navigation_edits_existing_message_and_ignores_not_modified(tmp_pat
     ui = MockTelegramUi()
     mqtt = MockMqttGateway()
 
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = ui
-    app.mqtt = mqtt
-    app.monitoring = MonitoringManager(ui, mqtt, history_db_path=tmp_path / "telemetry_history.db")
-    app.physical_btn = PhysicalButtonManager(ui, mqtt)
-    app.pending_telemetry_cmd_ids = {}
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        monitoring=MonitoringManager(ui, mqtt, history_db_path=tmp_path / "telemetry_history.db"),
+        physical_btn=PhysicalButtonManager(ui, mqtt),
+    )
 
     callback = {
         "id": "cb1",
@@ -424,15 +401,14 @@ def test_telemetry_refresh_ack_edits_original_card(tmp_path, monkeypatch):
     ui = MockTelegramUi()
     mqtt = MockMqttGateway()
 
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = ui
-    app.mqtt = mqtt
-    app.power_flow = PowerFlowManager(ui, mqtt)
-    app.physical_btn = PhysicalButtonManager(ui, mqtt)
-    app.monitoring = MonitoringManager(ui, mqtt, history_db_path=tmp_path / "telemetry_history.db")
-    app.active_workspace_cmd_id = None
-    app.pending_minimize_cmd_id = None
-    app.pending_telemetry_cmd_ids = {}
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        power_flow=PowerFlowManager(ui, mqtt),
+        physical_btn=PhysicalButtonManager(ui, mqtt),
+        monitoring=MonitoringManager(ui, mqtt, history_db_path=tmp_path / "telemetry_history.db"),
+        chosen_vpn="happ",
+    )
 
     callback = {
         "id": "cb2",
@@ -445,7 +421,7 @@ def test_telemetry_refresh_ack_edits_original_card(tmp_path, monkeypatch):
     cmd_id = mqtt.published_messages[0][3]
     assert app.pending_telemetry_cmd_ids[cmd_id] == (12345, 888)
 
-    app._on_mqtt_event("ack", {
+    app.mqtt_dispatcher.on_mqtt_event("ack", {
         "id": cmd_id,
         "result": "executed",
         "data": {"cpu": {"load_percent": 12.5}},
@@ -477,12 +453,14 @@ def test_manual_unlock_alerts_when_pc_offline(tmp_path, monkeypatch):
     mqtt.health.update("windows_system", "offline")
     mqtt.health.update("windows_desktop", "offline")
 
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = ui
-    app.mqtt = mqtt
-    app.power_flow = PowerFlowManager(ui, mqtt)
-    app.power_flow.reset_flow()
-    app.monitoring = MonitoringManager(ui, mqtt, history_db_path=tmp_path / "telemetry_history.db")
+    flow = PowerFlowManager(ui, mqtt)
+    flow.reset_flow()
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        power_flow=flow,
+        monitoring=MonitoringManager(ui, mqtt, history_db_path=tmp_path / "telemetry_history.db"),
+    )
 
     callback = {
         "id": "cb3",
@@ -508,15 +486,14 @@ def test_manual_unlock_online_locked_pc_updates_card_and_dispatches_unlock(tmp_p
     mqtt.health.update("windows_system", "online", ts=time.time())
     mqtt.health.update("windows_session", "locked", ts=time.time())
 
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = ui
-    app.mqtt = mqtt
-    app.power_flow = PowerFlowManager(ui, mqtt)
-    app.physical_btn = PhysicalButtonManager(ui, mqtt)
-    app.monitoring = MonitoringManager(ui, mqtt, history_db_path=tmp_path / "telemetry_history.db")
-    app.active_workspace_cmd_id = None
-    app.pending_minimize_cmd_id = None
-    app.pending_telemetry_cmd_ids = {}
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        power_flow=PowerFlowManager(ui, mqtt),
+        physical_btn=PhysicalButtonManager(ui, mqtt),
+        monitoring=MonitoringManager(ui, mqtt, history_db_path=tmp_path / "telemetry_history.db"),
+        chosen_vpn="happ",
+    )
 
     callback = {
         "id": "cb4",
@@ -535,7 +512,7 @@ def test_manual_unlock_online_locked_pc_updates_card_and_dispatches_unlock(tmp_p
     _, action, _, cmd_id = mqtt.published_messages[0]
     assert action == "unlock"
 
-    app._on_mqtt_event("ack", {
+    app.mqtt_dispatcher.on_mqtt_event("ack", {
         "id": cmd_id,
         "result": "executed",
         "data": {"session": "unlocked"},
@@ -559,28 +536,17 @@ def test_vpn_failed_ack_wakes_waiter_and_halts_workspace_immediately():
     mqtt = MockMqttGateway()
     mqtt.desktop_status = "online"
 
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.allowed_user_id = 12345
-    app.ui = ui
-    app.mqtt = mqtt
-    app.power_flow = PowerFlowManager(ui, mqtt)
-    app.physical_btn = PhysicalButtonManager(ui, mqtt)
+    app = PcControlBotApp.create_for_tests(
+        allowed_user_id=12345,
+        ui=ui,
+        mqtt=mqtt,
+        power_flow=PowerFlowManager(ui, mqtt),
+        physical_btn=PhysicalButtonManager(ui, mqtt),
+        monitoring=type("M", (), {"telemetry_age": lambda s: 1.0})(),
+        current_workspace_steps=bot_mod.WORKSPACE_STEPS,
+        workspace_card_msg_id=888,
+    )
     app.save_state = lambda: None
-    app.monitoring = type("M", (), {"telemetry_age": lambda s: 1.0})()
-    app.state_lock = threading.RLock()
-    app.workspace_cancel_event = threading.Event()
-    app.happ_ready_event = threading.Event()
-    app.vpn_ready_event = app.happ_ready_event
-    app.workspace_executed_event = threading.Event()
-    app.minimize_ack_event = threading.Event()
-    app.app_statuses = {}
-    app.workspace_execution_result = None
-    app.workspace_execution_data = {}
-    app.minimize_ack_result = None
-    app.current_workspace_steps = bot_mod.WORKSPACE_STEPS
-    app.active_workspace_cmd_id = None
-    app.workspace_card_msg_id = 888
-    app.pending_console_cmds = {}
 
     orig_publish = mqtt.publish_desktop_action
 
@@ -588,7 +554,7 @@ def test_vpn_failed_ack_wakes_waiter_and_halts_workspace_immediately():
         cid = orig_publish(action, args, **kwargs)
         if action == "launch_app":
             app.active_workspace_cmd_id = cid
-            app._on_mqtt_event("ack", {
+            app.mqtt_dispatcher.on_mqtt_event("ack", {
                 "id": cid,
                 "result": "progress",
                 "data": {"step_id": "incy_vpn", "state": "failed"},
@@ -597,7 +563,7 @@ def test_vpn_failed_ack_wakes_waiter_and_halts_workspace_immediately():
 
     mqtt.publish_desktop_action = _emit_vpn_fail
     t0 = time.monotonic()
-    app.run_workspace_setup_steps(12345, card_message_id=888, workspace_id="ws-vpn-fail", vpn="incy")
+    app.workspace.run_workspace_setup_steps(12345, card_message_id=888, workspace_id="ws-vpn-fail", vpn="incy")
     elapsed = time.monotonic() - t0
 
     assert elapsed < 2.0
@@ -611,28 +577,17 @@ def test_workspace_cancelled_and_unknown_action_acks_unblock_runner():
     mqtt = MockMqttGateway()
     mqtt.desktop_status = "online"
 
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.allowed_user_id = 12345
-    app.ui = ui
-    app.mqtt = mqtt
-    app.power_flow = PowerFlowManager(ui, mqtt)
-    app.physical_btn = PhysicalButtonManager(ui, mqtt)
+    app = PcControlBotApp.create_for_tests(
+        allowed_user_id=12345,
+        ui=ui,
+        mqtt=mqtt,
+        power_flow=PowerFlowManager(ui, mqtt),
+        physical_btn=PhysicalButtonManager(ui, mqtt),
+        monitoring=type("M", (), {"telemetry_age": lambda s: 1.0})(),
+        current_workspace_steps=bot_mod.WORKSPACE_STEPS,
+        workspace_card_msg_id=889,
+    )
     app.save_state = lambda: None
-    app.monitoring = type("M", (), {"telemetry_age": lambda s: 1.0})()
-    app.state_lock = threading.RLock()
-    app.workspace_cancel_event = threading.Event()
-    app.happ_ready_event = threading.Event()
-    app.vpn_ready_event = app.happ_ready_event
-    app.workspace_executed_event = threading.Event()
-    app.minimize_ack_event = threading.Event()
-    app.app_statuses = {}
-    app.workspace_execution_result = None
-    app.workspace_execution_data = {}
-    app.minimize_ack_result = None
-    app.current_workspace_steps = bot_mod.WORKSPACE_STEPS
-    app.active_workspace_cmd_id = None
-    app.workspace_card_msg_id = 889
-    app.pending_console_cmds = {}
 
     def _emit_acks(result_value):
         orig = mqtt.publish_desktop_action
@@ -641,25 +596,25 @@ def test_workspace_cancelled_and_unknown_action_acks_unblock_runner():
             cid = orig(action, args, **kwargs)
             if action == "launch_app":
                 app.active_workspace_cmd_id = cid
-                app._on_mqtt_event("ack", {
+                app.mqtt_dispatcher.on_mqtt_event("ack", {
                     "id": cid,
                     "result": "progress",
                     "data": {"step_id": "incy_vpn", "state": "vpn_connected"},
                 })
-                app._on_mqtt_event("ack", {"id": cid, "result": result_value, "data": {}})
+                app.mqtt_dispatcher.on_mqtt_event("ack", {"id": cid, "result": result_value, "data": {}})
             return cid
 
         return _pub
 
     mqtt.publish_desktop_action = _emit_acks("cancelled")
     t0 = time.monotonic()
-    app.run_workspace_setup_steps(12345, card_message_id=889, workspace_id="ws-cancel", vpn="incy")
+    app.workspace.run_workspace_setup_steps(12345, card_message_id=889, workspace_id="ws-cancel", vpn="incy")
     assert time.monotonic() - t0 < 2.0
     assert "отменён" in ui.edited_messages[-1]["text"]
 
     ui.edited_messages.clear()
     mqtt.publish_desktop_action = _emit_acks("unknown_action")
     t1 = time.monotonic()
-    app.run_workspace_setup_steps(12345, card_message_id=889, workspace_id="ws-unknown", vpn="incy")
+    app.workspace.run_workspace_setup_steps(12345, card_message_id=889, workspace_id="ws-unknown", vpn="incy")
     assert time.monotonic() - t1 < 2.0
     assert "Ошибка выполнения рабочего сетапа" in ui.edited_messages[-1]["text"]

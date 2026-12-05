@@ -13,19 +13,21 @@ LOG = logging.getLogger("pc-control-bot.player")
 ALLOWED_USER_ID = int(os.environ.get("TELEGRAM_ALLOWED_USER_ID") or 0)
 
 
-class PlayerManagerMixin:
-    """
-    Mixin for PcControlBotApp providing media player state updates and interactive cards.
-    """
+class PlayerManager:
+    """Service managing media player state updates and interactive cards."""
 
-    def _handle_media_status_event(self, data):
-        msg_id = getattr(self, "active_player_message_id", None)
-        chat_id = getattr(self, "active_player_chat_id", None)
+    def __init__(self, app):
+        self.app = app
+
+    def handle_media_status_event(self, data):
+        app = self.app
+        msg_id = getattr(app, "active_player_message_id", None)
+        chat_id = getattr(app, "active_player_chat_id", None)
         if not msg_id or not chat_id:
             return
 
         now = time.time()
-        last_rendered = getattr(self, "_last_rendered_media_data", {})
+        last_rendered = getattr(app, "_last_rendered_media_data", {})
         is_track_change = (
             not last_rendered
             or last_rendered.get("title") != data.get("title")
@@ -38,61 +40,63 @@ class PlayerManagerMixin:
         )
         min_interval = 0.5 if is_track_change else 2.8
 
-        with self.player_edit_lock:
-            time_since = now - self.last_player_edit_time
+        with app.player_edit_lock:
+            time_since = now - app.last_player_edit_time
             if time_since < min_interval:
-                self._pending_player_data = data
-                if not getattr(self, "_player_timer_running", False):
-                    self._player_timer_running = True
+                app._pending_player_data = data
+                if not getattr(app, "_player_timer_running", False):
+                    app._player_timer_running = True
                     delay = max(0.1, min_interval - time_since)
-                    timer = threading.Timer(delay, self._flush_pending_player_update)
-                    self._player_timer = timer
+                    timer = threading.Timer(delay, self.flush_pending_player_update)
+                    app._player_timer = timer
                     timer.start()
                 return
-            timer = getattr(self, "_player_timer", None)
+            timer = getattr(app, "_player_timer", None)
             if timer and timer.is_alive():
                 timer.cancel()
-            self._player_timer_running = False
-            self.last_player_edit_time = now
-            self._pending_player_data = None
-            self._last_rendered_media_data = dict(data)
+            app._player_timer_running = False
+            app.last_player_edit_time = now
+            app._pending_player_data = None
+            app._last_rendered_media_data = dict(data)
 
-        delivery = self.ui.__dict__.get("delivery")
+        delivery = app.ui.__dict__.get("delivery")
         if delivery is not None:
-            delivery.submit(chat_id, lambda: self._render_and_send_player(chat_id, msg_id, data))
+            delivery.submit(chat_id, lambda: self.render_and_send_player(chat_id, msg_id, data))
         else:
-            self._render_and_send_player(chat_id, msg_id, data)
+            self.render_and_send_player(chat_id, msg_id, data)
 
-    def _flush_pending_player_update(self):
-        with self.player_edit_lock:
-            self._player_timer_running = False
-            data = getattr(self, "_pending_player_data", None)
-            self._pending_player_data = None
+    def flush_pending_player_update(self):
+        app = self.app
+        with app.player_edit_lock:
+            app._player_timer_running = False
+            data = getattr(app, "_pending_player_data", None)
+            app._pending_player_data = None
             if not data:
                 return
-            self.last_player_edit_time = time.time()
-            self._last_rendered_media_data = dict(data)
+            app.last_player_edit_time = time.time()
+            app._last_rendered_media_data = dict(data)
 
-        msg_id = getattr(self, "active_player_message_id", None)
-        chat_id = getattr(self, "active_player_chat_id", None)
+        msg_id = getattr(app, "active_player_message_id", None)
+        chat_id = getattr(app, "active_player_chat_id", None)
         if msg_id and chat_id:
-            delivery = self.ui.__dict__.get("delivery")
+            delivery = app.ui.__dict__.get("delivery")
             if delivery is not None:
-                delivery.submit(chat_id, lambda: self._render_and_send_player(chat_id, msg_id, data))
+                delivery.submit(chat_id, lambda: self.render_and_send_player(chat_id, msg_id, data))
             else:
-                self._render_and_send_player(chat_id, msg_id, data)
+                self.render_and_send_player(chat_id, msg_id, data)
 
-    def _update_dashboard_on_media(self, data):
-        menu_msg_id = getattr(self, "active_main_menu_message_id", None)
-        if not menu_msg_id or getattr(self, "current_menu_view", "main") != "main":
+    def update_dashboard_on_media(self, data):
+        app = self.app
+        menu_msg_id = getattr(app, "active_main_menu_message_id", None)
+        if not menu_msg_id or getattr(app, "current_menu_view", "main") != "main":
             return
 
         def _send_update():
             try:
-                text = self.monitoring.dashboard_text(data)
-                markup = self._main_menu_markup()
-                target_user_id = getattr(self, "allowed_user_id", ALLOWED_USER_ID)
-                self.ui.send_message(
+                text = app.monitoring.dashboard_text(data)
+                markup = app._main_menu_markup()
+                target_user_id = getattr(app, "allowed_user_id", ALLOWED_USER_ID)
+                app.ui.send_message(
                     target_user_id,
                     text,
                     reply_markup=markup,
@@ -101,66 +105,61 @@ class PlayerManagerMixin:
             except Exception:
                 LOG.exception("Failed to update dashboard on media event")
 
-        executor = getattr(self, "_executor", None)
-        if executor is not None and getattr(self, "async_dispatch", False):
+        executor = getattr(app, "_executor", None)
+        if executor is not None and getattr(app, "async_dispatch", False):
             executor.submit(_send_update)
         else:
             _send_update()
 
-    def _delete_old_player_card(self):
-        lock = getattr(self, "player_edit_lock", None)
-        if lock is not None:
-            with lock:
-                timer = getattr(self, "_player_timer", None)
-                if timer is not None:
-                    timer.cancel()
-                self._player_timer_running = False
-                self._pending_player_data = None
-                old_msg_id = getattr(self, "active_player_message_id", None)
-                old_chat_id = getattr(self, "active_player_chat_id", None)
-                old_conn_id = getattr(self, "active_player_business_connection_id", None)
-                self.active_player_message_id = None
-                self.active_player_chat_id = None
-                self.active_player_business_connection_id = None
-                self.active_player_is_photo = False
-                self.active_player_cover_url = None
-        else:
-            timer = getattr(self, "_player_timer", None)
+    def delete_old_player_card(self):
+        app = self.app
+
+        def _reset_fields():
+            timer = getattr(app, "_player_timer", None)
             if timer is not None:
                 timer.cancel()
-            self._player_timer_running = False
-            self._pending_player_data = None
-            old_msg_id = getattr(self, "active_player_message_id", None)
-            old_chat_id = getattr(self, "active_player_chat_id", None)
-            old_conn_id = getattr(self, "active_player_business_connection_id", None)
-            self.active_player_message_id = None
-            self.active_player_chat_id = None
-            self.active_player_business_connection_id = None
-            self.active_player_is_photo = False
-            self.active_player_cover_url = None
+            app._player_timer_running = False
+            app._pending_player_data = None
+            old_msg_id = getattr(app, "active_player_message_id", None)
+            old_chat_id = getattr(app, "active_player_chat_id", None)
+            old_conn_id = getattr(app, "active_player_business_connection_id", None)
+            app.active_player_message_id = None
+            app.active_player_chat_id = None
+            app.active_player_business_connection_id = None
+            app.active_player_is_photo = False
+            app.active_player_cover_url = None
+            return old_msg_id, old_chat_id, old_conn_id
 
-        target_user_id = getattr(self, "allowed_user_id", ALLOWED_USER_ID)
+        lock = getattr(app, "player_edit_lock", None)
+        if lock is not None:
+            with lock:
+                old_msg_id, old_chat_id, old_conn_id = _reset_fields()
+        else:
+            old_msg_id, old_chat_id, old_conn_id = _reset_fields()
+
+        target_user_id = getattr(app, "allowed_user_id", ALLOWED_USER_ID)
         if old_chat_id == target_user_id:
             old_conn_id = None
         if old_msg_id and old_chat_id:
             try:
-                self.ui.delete_message(old_chat_id, old_msg_id, business_connection_id=old_conn_id)
+                app.ui.delete_message(old_chat_id, old_msg_id, business_connection_id=old_conn_id)
             except Exception as e:
                 LOG.warning("Could not delete old player card %s in chat %s: %s", old_msg_id, old_chat_id, e)
 
-    def _send_player_card(self, chat_id, media_state, business_connection_id=None):
-        target_user_id = getattr(self, "allowed_user_id", ALLOWED_USER_ID)
+    def send_player_card(self, chat_id, media_state, business_connection_id=None):
+        app = self.app
+        target_user_id = getattr(app, "allowed_user_id", ALLOWED_USER_ID)
         if chat_id == target_user_id:
             business_connection_id = None
-        self._delete_old_player_card()
+        self.delete_old_player_card()
         cover_url = media_state.get("cover_url") if media_state else None
-        markup = self.ui.player_card_markup(media_state)
+        markup = app.ui.player_card_markup(media_state)
 
         res = None
         is_photo = False
         if cover_url:
-            caption = self.ui.player_card_caption(media_state)
-            res = self.ui.send_photo(
+            caption = app.ui.player_card_caption(media_state)
+            res = app.ui.send_photo(
                 chat_id,
                 cover_url,
                 caption=caption,
@@ -169,15 +168,15 @@ class PlayerManagerMixin:
             )
             if res and isinstance(res, dict) and "message_id" in res:
                 is_photo = True
-                self.failed_cover_url = None
+                app.failed_cover_url = None
             else:
-                self.failed_cover_url = cover_url
+                app.failed_cover_url = cover_url
         else:
-            self.failed_cover_url = None
+            app.failed_cover_url = None
 
         if not res or not isinstance(res, dict) or "message_id" not in res:
-            text = self.ui.player_card_text(media_state)
-            res = self.ui.send_message(
+            text = app.ui.player_card_text(media_state)
+            res = app.ui.send_message(
                 chat_id,
                 text,
                 reply_markup=markup,
@@ -186,49 +185,48 @@ class PlayerManagerMixin:
             is_photo = False
 
         if res and isinstance(res, dict) and "message_id" in res:
-            lock = getattr(self, "player_edit_lock", None)
+            def _store_active():
+                app.active_player_message_id = res["message_id"]
+                app.active_player_chat_id = chat_id
+                app.active_player_business_connection_id = business_connection_id
+                app.active_player_is_photo = is_photo
+                app.active_player_cover_url = cover_url if is_photo else None
+                app.last_player_edit_time = time.time()
+
+            lock = getattr(app, "player_edit_lock", None)
             if lock is not None:
                 with lock:
-                    self.active_player_message_id = res["message_id"]
-                    self.active_player_chat_id = chat_id
-                    self.active_player_business_connection_id = business_connection_id
-                    self.active_player_is_photo = is_photo
-                    self.active_player_cover_url = cover_url if is_photo else None
-                    self.last_player_edit_time = time.time()
+                    _store_active()
             else:
-                self.active_player_message_id = res["message_id"]
-                self.active_player_chat_id = chat_id
-                self.active_player_business_connection_id = business_connection_id
-                self.active_player_is_photo = is_photo
-                self.active_player_cover_url = cover_url if is_photo else None
-                self.last_player_edit_time = time.time()
-            self.save_state()
+                _store_active()
+            app.save_state()
             LOG.info("Active player set to chat %s msg %s (is_photo=%s, conn=%s)", chat_id, res["message_id"], is_photo, business_connection_id)
             return res
         return None
 
-    def _render_and_send_player(self, chat_id, msg_id, data):
-        if getattr(self, "active_player_message_id", None) != msg_id:
+    def render_and_send_player(self, chat_id, msg_id, data):
+        app = self.app
+        if getattr(app, "active_player_message_id", None) != msg_id:
             return
-        conn_id = getattr(self, "active_player_business_connection_id", None)
-        target_user_id = getattr(self, "allowed_user_id", ALLOWED_USER_ID)
+        conn_id = getattr(app, "active_player_business_connection_id", None)
+        target_user_id = getattr(app, "allowed_user_id", ALLOWED_USER_ID)
         if chat_id == target_user_id:
             conn_id = None
-        markup = self.ui.player_card_markup(data)
-        is_photo = getattr(self, "active_player_is_photo", False)
+        markup = app.ui.player_card_markup(data)
+        is_photo = getattr(app, "active_player_is_photo", False)
         cover_url = data.get("cover_url") if data else None
-        failed_cover = getattr(self, "failed_cover_url", None)
+        failed_cover = getattr(app, "failed_cover_url", None)
 
         if not is_photo and cover_url and cover_url != failed_cover:
-            self._send_player_card(chat_id, data, business_connection_id=conn_id)
+            self.send_player_card(chat_id, data, business_connection_id=conn_id)
             return
 
         try:
             if is_photo:
-                last_cover = getattr(self, "active_player_cover_url", None)
-                caption = self.ui.player_card_caption(data)
+                last_cover = getattr(app, "active_player_cover_url", None)
+                caption = app.ui.player_card_caption(data)
                 if cover_url and cover_url != last_cover:
-                    edit_res = self.ui.edit_message_media(
+                    edit_res = app.ui.edit_message_media(
                         chat_id,
                         msg_id,
                         cover_url,
@@ -237,9 +235,9 @@ class PlayerManagerMixin:
                         business_connection_id=conn_id,
                     )
                     if edit_res and isinstance(edit_res, dict) and "message_id" in edit_res:
-                        self.active_player_cover_url = cover_url
+                        app.active_player_cover_url = cover_url
                         return
-                self.ui.edit_message_caption(
+                app.ui.edit_message_caption(
                     chat_id,
                     msg_id,
                     caption,
@@ -247,8 +245,8 @@ class PlayerManagerMixin:
                     business_connection_id=conn_id,
                 )
             else:
-                text = self.ui.player_card_text(data)
-                self.ui.send_message(
+                text = app.ui.player_card_text(data)
+                app.ui.send_message(
                     chat_id,
                     text,
                     reply_markup=markup,

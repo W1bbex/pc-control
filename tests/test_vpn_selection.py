@@ -180,12 +180,13 @@ def test_bot_workspace_start_direct_prompts_vpn_choice():
     mqtt = MagicMock()
     mqtt.health.evaluate_pc_state.return_value = MagicMock(session_status="unlocked", state="UNLOCKED")
 
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = ui
-    app.mqtt = mqtt
-    app.monitoring = MagicMock()
-    app.monitoring.telemetry_age.return_value = 5.0
-    app.chosen_vpn = "incy"
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        monitoring=MagicMock(),
+        chosen_vpn="incy",
+        allowed_user_id=ALLOWED_USER_ID,
+    )
 
     call = {
         "id": "cb-123",
@@ -211,12 +212,14 @@ def test_bot_workspace_start_direct_prompts_vpn_choice():
 def test_bot_workspace_vpn_selection_starts_runner():
     ui = MagicMock()
     mqtt = MagicMock(system_session="unlocked")
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = ui
-    app.mqtt = mqtt
-    app.power_flow = PowerFlowManager(ui, mqtt)
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        power_flow=PowerFlowManager(ui, mqtt),
+        allowed_user_id=ALLOWED_USER_ID,
+    )
     app.save_state = MagicMock()
-    app.start_async_workspace_setup = MagicMock()
+    app.workspace.start_async_workspace_setup = MagicMock()
 
     call = {
         "id": "cb-456",
@@ -228,8 +231,8 @@ def test_bot_workspace_vpn_selection_starts_runner():
 
     assert getattr(app, "chosen_vpn", None) == "incy"
     assert app.power_flow.stage == PowerFlowStage.WORKSPACE_RUNNING
-    assert app.start_async_workspace_setup.called
-    kwargs = app.start_async_workspace_setup.call_args[1]
+    assert app.workspace.start_async_workspace_setup.called
+    kwargs = app.workspace.start_async_workspace_setup.call_args[1]
     assert kwargs.get("vpn") == "incy"
 
 
@@ -239,25 +242,17 @@ def test_bot_runner_waits_for_chosen_vpn():
     mqtt.desktop_status = "online"
     mqtt.publish_desktop_action.side_effect = lambda action, *args, **kwargs: f"cmd-{action}"
 
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = ui
-    app.mqtt = mqtt
-    app.power_flow = PowerFlowManager(ui, mqtt)
-    app.physical_btn = MagicMock()
-    app.chosen_vpn = "incy"
-    app.workspace_cancel_event = threading.Event()
-    app.vpn_ready_event = threading.Event()
-    app.happ_ready_event = threading.Event()
-    app.workspace_executed_event = threading.Event()
-    app.minimize_ack_event = threading.Event()
-    app.workspace_execution_result = None
-    app.minimize_ack_result = None
-    app.workspace_card_msg_id = None
-    app.pending_minimize_cmd_id = None
-    app.app_statuses = {}
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        power_flow=PowerFlowManager(ui, mqtt),
+        physical_btn=MagicMock(),
+        chosen_vpn="incy",
+        allowed_user_id=ALLOWED_USER_ID,
+    )
 
     runner_thread = threading.Thread(
-        target=app.run_workspace_setup_steps,
+        target=app.workspace.run_workspace_setup_steps,
         args=(12345, None, "ws-vpn-1"),
         kwargs={"vpn": "incy"},
         daemon=True,
@@ -271,7 +266,7 @@ def test_bot_runner_waits_for_chosen_vpn():
     assert payload.get("vpn") == "incy"
 
     cmd_id = app.active_workspace_cmd_id
-    app._on_mqtt_event("ack", {
+    app.mqtt_dispatcher.on_mqtt_event("ack", {
         "id": cmd_id,
         "result": "progress",
         "data": {"step_id": "incy_vpn", "app": "INCY", "state": "verified"}
@@ -284,7 +279,7 @@ def test_bot_runner_waits_for_chosen_vpn():
         app.app_statuses[s] = "✅"
 
     # Full execution ACK
-    app._on_mqtt_event("ack", {
+    app.mqtt_dispatcher.on_mqtt_event("ack", {
         "id": cmd_id,
         "result": "executed",
         "data": {}
@@ -297,7 +292,7 @@ def test_bot_runner_waits_for_chosen_vpn():
         time.sleep(0.02)
 
     assert app.pending_minimize_cmd_id is not None
-    app._on_mqtt_event("ack", {
+    app.mqtt_dispatcher.on_mqtt_event("ack", {
         "id": app.pending_minimize_cmd_id,
         "result": "executed",
         "data": {}
@@ -314,10 +309,12 @@ def test_reboot_unlock_flow_lifecycle():
     mqtt.publish_system_action.return_value = "cmd-rst-1"
     mqtt.publish_esp_action.return_value = "cmd-esp-1"
 
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = ui
-    app.mqtt = mqtt
-    app.power_flow = PowerFlowManager(ui, mqtt)
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        power_flow=PowerFlowManager(ui, mqtt),
+        allowed_user_id=ALLOWED_USER_ID,
+    )
     app.save_state = MagicMock()
 
     call = {
@@ -366,10 +363,12 @@ def test_reboot_with_preselected_vpn_starts_workspace_after_new_login(vpn):
     ui.send_message.return_value = {"message_id": 777}
     mqtt = MagicMock(system_status="online", system_session="unlocked", desktop_status="online")
     mqtt.publish_system_action.side_effect = ["cmd-restart", "cmd-unlock"]
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = ui
-    app.mqtt = mqtt
-    app.power_flow = PowerFlowManager(ui, mqtt)
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        power_flow=PowerFlowManager(ui, mqtt),
+        allowed_user_id=ALLOWED_USER_ID,
+    )
 
     app.handle_callback({
         "id": "cb-reboot-vpn",
@@ -410,10 +409,12 @@ def test_reboot_plain_flow_lifecycle():
     mqtt.system_status = "online"
     mqtt.publish_system_action.return_value = "cmd-rst-2"
 
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = ui
-    app.mqtt = mqtt
-    app.power_flow = PowerFlowManager(ui, mqtt)
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        power_flow=PowerFlowManager(ui, mqtt),
+        allowed_user_id=ALLOWED_USER_ID,
+    )
     app.save_state = MagicMock()
 
     call = {
@@ -534,12 +535,15 @@ def test_locked_workspace_direct_uses_unlock_and_workspace():
         reason="Экран входа",
     )
 
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = ui
-    app.mqtt = mqtt
-    app.monitoring = MagicMock()
-    app.monitoring.telemetry_age.return_value = 5.0
-    app.power_flow = PowerFlowManager(ui, mqtt)
+    monitoring = MagicMock()
+    monitoring.telemetry_age.return_value = 5.0
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        monitoring=monitoring,
+        power_flow=PowerFlowManager(ui, mqtt),
+        allowed_user_id=ALLOWED_USER_ID,
+    )
     app.save_state = MagicMock()
 
     call = {
@@ -559,14 +563,18 @@ def test_locked_workspace_direct_uses_unlock_and_workspace():
 def test_menu_callback_resets_waiting_workspace_decision():
     ui = MagicMock()
     mqtt = MagicMock()
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = ui
-    app.mqtt = mqtt
-    app.monitoring = MagicMock()
-    app.monitoring.dashboard_text.return_value = "Dashboard"
+    monitoring = MagicMock()
+    monitoring.dashboard_text.return_value = "Dashboard"
+    power_flow = PowerFlowManager(ui, mqtt)
+    power_flow.stage = PowerFlowStage.WAITING_WORKSPACE_DECISION
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        monitoring=monitoring,
+        power_flow=power_flow,
+        allowed_user_id=ALLOWED_USER_ID,
+    )
     app._main_menu_markup = MagicMock(return_value={"inline_keyboard": []})
-    app.power_flow = PowerFlowManager(ui, mqtt)
-    app.power_flow.stage = PowerFlowStage.WAITING_WORKSPACE_DECISION
     app.save_state = MagicMock()
 
     call = {
@@ -585,9 +593,7 @@ def test_apps_menu_launch_offline_guard():
     mqtt = MagicMock()
     mqtt.desktop_status = "offline"
 
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = ui
-    app.mqtt = mqtt
+    app = PcControlBotApp.create_for_tests(ui=ui, mqtt=mqtt, allowed_user_id=ALLOWED_USER_ID)
     app.save_state = MagicMock()
 
     call = {
@@ -613,10 +619,12 @@ def test_bot_callback_flow_unlock_and_workspace_prompts_vpn():
     ui.send_message = MagicMock()
     ui.answer_callback = MagicMock()
     mqtt = MagicMock()
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = ui
-    app.mqtt = mqtt
-    app.power_flow = PowerFlowManager(ui, mqtt)
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        power_flow=PowerFlowManager(ui, mqtt),
+        allowed_user_id=ALLOWED_USER_ID,
+    )
     app.save_state = MagicMock()
 
     call = {
@@ -644,10 +652,12 @@ def test_bot_callback_flow_workspace_vpn_sets_power_flow():
     mqtt = MagicMock()
     mqtt.system_session = "locked"
     mqtt.system_status = "online"
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = ui
-    app.mqtt = mqtt
-    app.power_flow = PowerFlowManager(ui, mqtt)
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        power_flow=PowerFlowManager(ui, mqtt),
+        allowed_user_id=ALLOWED_USER_ID,
+    )
     app.power_flow.message_id = 333
     app.save_state = MagicMock()
 

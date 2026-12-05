@@ -12,29 +12,30 @@ import time
 LOG = logging.getLogger("pc-control-bot.console")
 
 
-class ConsoleServiceMixin:
-    """
-    Mixin for PcControlBotApp providing remote terminal execution and command acknowledgements.
-    """
+class ConsoleService:
+    """Service providing remote terminal execution and command acknowledgements."""
+
+    def __init__(self, app):
+        self.app = app
 
     def execute_console_command(self, chat_id, cmd_text, target=None, shell=None):
+        app = self.app
         if not cmd_text or not cmd_text.strip():
-            self.ui.send_message(chat_id, "⚠️ Команда не может быть пустой.")
+            app.ui.send_message(chat_id, "⚠️ Команда не может быть пустой.")
             return
 
         cmd_text = cmd_text.strip()
-        target = (target or getattr(self, "console_target", "desktop") or "desktop").lower()
-        shell = (shell or getattr(self, "console_shell", "powershell") or "powershell").lower()
+        target = (target or getattr(app, "console_target", "desktop") or "desktop").lower()
+        shell = (shell or getattr(app, "console_shell", "powershell") or "powershell").lower()
 
-        # Check agent status
-        if target == "desktop" and self.mqtt.desktop_status != "online":
-            self.ui.send_message(
+        if target == "desktop" and app.mqtt.desktop_status != "online":
+            app.ui.send_message(
                 chat_id,
                 "❌ <b>Desktop-агент offline.</b>\nПереключитесь на <b>SYSTEM</b> или дождитесь разблокировки ПК.",
             )
             return
-        elif target == "system" and self.mqtt.system_status != "online":
-            self.ui.send_message(
+        elif target == "system" and app.mqtt.system_status != "online":
+            app.ui.send_message(
                 chat_id,
                 "❌ <b>System-агент offline.</b>\nВключите ПК или проверьте службу boot_agent.",
             )
@@ -47,7 +48,7 @@ class ConsoleServiceMixin:
         safe_cmd = html.escape(cmd_text)
         shell_badge = "PowerShell" if shell == "powershell" else "CMD"
         target_badge = "Desktop" if target == "desktop" else "SYSTEM"
-        status_msg = self.ui.send_message(
+        status_msg = app.ui.send_message(
             chat_id,
             f"⏳ [<b>{target_badge}</b> | <b>{shell_badge}</b>] Выполняю:\n<code>{safe_cmd}</code>",
         )
@@ -65,46 +66,47 @@ class ConsoleServiceMixin:
         def _send_publish_failed() -> None:
             msg_fail = "❌ Не удалось отправить команду в MQTT (брокер недоступен)."
             if status_msg_id:
-                self.ui.send_message(chat_id, msg_fail, message_id=status_msg_id)
+                app.ui.send_message(chat_id, msg_fail, message_id=status_msg_id)
             else:
-                self.ui.send_message(chat_id, msg_fail)
+                app.ui.send_message(chat_id, msg_fail)
 
-        gen_id = getattr(type(self.mqtt), "generate_command_id", None)
+        gen_id = getattr(type(app.mqtt), "generate_command_id", None)
         if callable(gen_id):
-            cmd_id = self.mqtt.generate_command_id("sys" if target == "system" else "desk")
-            with getattr(self, "state_lock", threading.RLock()):
-                self.pending_console_cmds[cmd_id] = pending_info
+            cmd_id = app.mqtt.generate_command_id("sys" if target == "system" else "desk")
+            with getattr(app, "state_lock", threading.RLock()):
+                app.pending_console_cmds[cmd_id] = pending_info
             if target == "system":
-                sent_id = self.mqtt.publish_system_action(action, args=args, timeout=timeout_s, command_id=cmd_id)
+                sent_id = app.mqtt.publish_system_action(action, args=args, timeout=timeout_s, command_id=cmd_id)
             else:
-                sent_id = self.mqtt.publish_desktop_action(action, args=args, timeout=timeout_s, command_id=cmd_id)
+                sent_id = app.mqtt.publish_desktop_action(action, args=args, timeout=timeout_s, command_id=cmd_id)
             if not sent_id:
-                with getattr(self, "state_lock", threading.RLock()):
-                    self.pending_console_cmds.pop(cmd_id, None)
+                with getattr(app, "state_lock", threading.RLock()):
+                    app.pending_console_cmds.pop(cmd_id, None)
                 _send_publish_failed()
             return
 
         if target == "system":
-            cmd_id = self.mqtt.publish_system_action(action, args=args, timeout=timeout_s)
+            cmd_id = app.mqtt.publish_system_action(action, args=args, timeout=timeout_s)
         else:
-            cmd_id = self.mqtt.publish_desktop_action(action, args=args, timeout=timeout_s)
+            cmd_id = app.mqtt.publish_desktop_action(action, args=args, timeout=timeout_s)
 
         if not cmd_id:
             _send_publish_failed()
             return
 
         early_ack_data = None
-        with getattr(self, "state_lock", threading.RLock()):
-            early_acks = getattr(self, "early_console_acks", None)
+        with getattr(app, "state_lock", threading.RLock()):
+            early_acks = getattr(app, "early_console_acks", None)
             if early_acks is not None and cmd_id in early_acks:
                 early_ack_data = early_acks.pop(cmd_id)
             else:
-                self.pending_console_cmds[cmd_id] = pending_info
+                app.pending_console_cmds[cmd_id] = pending_info
 
         if early_ack_data is not None:
-            self._handle_console_ack(pending_info, early_ack_data)
+            self.handle_console_ack(pending_info, early_ack_data)
 
-    def _handle_console_ack(self, pending_cmd, data):
+    def handle_console_ack(self, pending_cmd, data):
+        app = self.app
         chat_id = pending_cmd["chat_id"]
         status_msg_id = pending_cmd.get("message_id")
         cmd_text = pending_cmd["command"]
@@ -149,9 +151,9 @@ class ConsoleServiceMixin:
             formatted_text = f"{header}\n<pre><code>{escaped_output}</code></pre>"
             res = None
             if status_msg_id:
-                res = self.ui.send_message(chat_id, formatted_text, message_id=status_msg_id)
+                res = app.ui.send_message(chat_id, formatted_text, message_id=status_msg_id)
             if not res:
-                self.ui.send_message(chat_id, formatted_text)
+                app.ui.send_message(chat_id, formatted_text)
         else:
             max_preview_escaped = max(200, 3500 - len(header))
             raw_limit = min(1000, max_preview_escaped)
@@ -167,10 +169,10 @@ class ConsoleServiceMixin:
             )
             res = None
             if status_msg_id:
-                res = self.ui.send_message(chat_id, summary_text, message_id=status_msg_id)
+                res = app.ui.send_message(chat_id, summary_text, message_id=status_msg_id)
             if not res:
-                self.ui.send_message(chat_id, summary_text)
-            self.ui.send_document(
+                app.ui.send_message(chat_id, summary_text)
+            app.ui.send_document(
                 chat_id,
                 full_output.encode("utf-8"),
                 filename="console_output.txt",

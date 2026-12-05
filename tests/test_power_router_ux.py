@@ -5,7 +5,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from vds_bot.power_scheduler import PowerSchedulerMixin
+from vds_bot.power_scheduler import PowerScheduler
 from vds_bot.routers.power_router import route_power_callback
 from vds_bot.routers.workspace_router import route_workspace_callback
 from vds_bot.ui_markups import UiMarkupsMixin
@@ -24,7 +24,7 @@ class DummyUi(UiMarkupsMixin):
         self.callbacks.append((callback_id, text, alert))
 
 
-class DummySchedulerApp(PowerSchedulerMixin):
+class DummySchedulerApp:
     def __init__(self, ui):
         self.ui = ui
         self.pending_shutdown_cmd_id = None
@@ -44,6 +44,7 @@ class DummySchedulerApp(PowerSchedulerMixin):
             publish_esp_action=MagicMock(),
         )
         self.save_state = MagicMock()
+        self.scheduler = PowerScheduler(self)
 
     def _power_menu_markup(self):
         return {"inline_keyboard": [self.ui.back_button("menu")]}

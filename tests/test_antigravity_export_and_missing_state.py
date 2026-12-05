@@ -79,12 +79,15 @@ def test_export_write_error_returns_failure_without_success_message(manager, tmp
     action_dispatcher.ActionDispatcherMixin.execute_action(app, "desk-export", "antigravity_export", {})
     _, result, data = app.acknowledge.call_args.args
     assert result == "failed"
-    bot = PcControlBotApp.__new__(PcControlBotApp)
-    bot.allowed_user_id = 123
-    bot.ui, bot.power_flow, bot.physical_btn = MagicMock(), MagicMock(), MagicMock()
+    bot = PcControlBotApp.create_for_tests(
+        ui=MagicMock(),
+        power_flow=MagicMock(),
+        physical_btn=MagicMock(),
+        allowed_user_id=123,
+        pending_antigravity_cmd_ids={"desk-export": (123, None, "export")},
+    )
     bot.save_state = MagicMock()
-    bot.pending_antigravity_cmd_ids = {"desk-export": (123, None, "export")}
-    bot._on_mqtt_event("ack", {"id": "desk-export", "result": result, "data": data})
+    bot.mqtt_dispatcher.on_mqtt_event("ack", {"id": "desk-export", "result": result, "data": data})
     texts = [call.args[1] for call in bot.ui.send_message.call_args_list]
     assert texts and any("экспорт" in text.lower() for text in texts)
     assert all("успешно" not in text.lower() for text in texts)

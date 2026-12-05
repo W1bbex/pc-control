@@ -59,7 +59,7 @@ def route_console_callback(app, data: str, chat_id: int, message_id: int, callba
     if data.startswith("console_quick:"):
         q_cmd = data.split(":", 1)[1]
         app.ui.answer_callback(callback_id, f"Выполняю {q_cmd}...")
-        app.execute_console_command(chat_id, q_cmd, target=app.console_target, shell=app.console_shell)
+        app.console.execute_console_command(chat_id, q_cmd, target=app.console_target, shell=app.console_shell)
         return True
 
     return False

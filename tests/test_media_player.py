@@ -414,25 +414,20 @@ def test_media_manager_request_with_retry_recovers_from_oserror():
 
 
 def test_player_manager_failed_cover_prevents_card_recreation_loop():
-    from vds_bot.player_manager import PlayerManagerMixin
+    from vds_bot.bot import PcControlBotApp
+    from vds_bot.player_manager import PlayerManager
 
-    class DummyBot(PlayerManagerMixin):
-        def __init__(self):
-            self.ui = MagicMock()
-            self.player_edit_lock = threading.Lock()
-            self.last_player_edit_time = 0.0
-            self.active_player_message_id = None
-            self.active_player_chat_id = None
-            self.active_player_business_connection_id = None
-            self.active_player_is_photo = False
-            self.active_player_cover_url = None
-            self.failed_cover_url = None
-            self.allowed_user_id = 12345
+    bot = PcControlBotApp.create_for_tests(
+        ui=MagicMock(),
+        allowed_user_id=12345,
+        active_player_business_connection_id=None,
+        active_player_is_photo=False,
+        active_player_cover_url=None,
+        failed_cover_url=None,
+    )
+    bot.save_state = lambda: None
+    player = PlayerManager(bot)
 
-        def save_state(self):
-            pass
-
-    bot = DummyBot()
     chat_id = 12345
     broken_url = "https://example.com/broken_cover.jpg"
     data = {
@@ -448,7 +443,7 @@ def test_player_manager_failed_cover_prevents_card_recreation_loop():
     bot.ui.player_card_caption.return_value = "Caption"
     bot.ui.player_card_text.return_value = "Text"
 
-    res = bot._send_player_card(chat_id, data)
+    res = player.send_player_card(chat_id, data)
     assert res == {"message_id": 999}
     assert bot.active_player_message_id == 999
     assert bot.active_player_is_photo is False
@@ -458,13 +453,13 @@ def test_player_manager_failed_cover_prevents_card_recreation_loop():
     bot.ui.send_message.reset_mock()
     bot.ui.delete_message.reset_mock()
 
-    with patch.object(bot, "_send_player_card") as mock_send_card:
-        bot._render_and_send_player(chat_id, 999, data)
+    with patch.object(player, "send_player_card") as mock_send_card:
+        player.render_and_send_player(chat_id, 999, data)
         assert mock_send_card.call_count == 0
 
     new_data = dict(data, cover_url="https://example.com/new_cover.jpg")
-    with patch.object(bot, "_send_player_card") as mock_send_card:
-        bot._render_and_send_player(chat_id, 999, new_data)
+    with patch.object(player, "send_player_card") as mock_send_card:
+        player.render_and_send_player(chat_id, 999, new_data)
         assert mock_send_card.call_count == 1
 
 

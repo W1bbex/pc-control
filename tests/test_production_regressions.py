@@ -17,7 +17,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT_DIR))
 sys.path.insert(0, str(ROOT_DIR / "vds_bot"))
 
-from vds_bot.console_service import ConsoleServiceMixin
+from vds_bot.console_service import ConsoleService
 from vds_bot.physical_button import PhysicalButtonManager
 from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
 from vds_bot.routers.antigravity_router import (
@@ -255,16 +255,16 @@ def test_bot_state_and_pid_lock_resilience(tmp_path):
 
     lock_path = tmp_path / "bot.lock"
     state_path = tmp_path / "state.json"
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app._state_lock = threading.Lock()
-    app.offset = 0
-    app.last_alert_state = "normal"
-    app.chosen_vpn = "happ"
-    app.active_player_card = None
-    app.active_main_menu_message_id = None
-    app.awaiting_shutdown_time_chat_id = None
-    app.last_stealth_prompt = None
-    app.antigravity_accounts_cache = None
+    app = PcControlBotApp.create_for_tests(
+        offset=0,
+        last_alert_state="normal",
+        chosen_vpn="happ",
+        active_player_card=None,
+        active_main_menu_message_id=None,
+        awaiting_shutdown_time_chat_id=None,
+        last_stealth_prompt=None,
+        antigravity_accounts_cache=None,
+    )
 
     with patch.object(bot_mod, "LOCK_PATH", lock_path), patch.object(bot_mod, "STATE_PATH", state_path):
         # Stale/dead PID is replaced safely
@@ -272,7 +272,7 @@ def test_bot_state_and_pid_lock_resilience(tmp_path):
         app._acquire_lock()
         assert lock_path.read_text(encoding="utf-8") == str(os.getpid())
         # Contending instance must exit cleanly while lock is held
-        contender = PcControlBotApp.__new__(PcControlBotApp)
+        contender = PcControlBotApp.create_for_tests()
         with pytest.raises(SystemExit) as exc:
             contender._acquire_lock()
         assert exc.value.code == 0
@@ -316,57 +316,47 @@ def test_physical_button_none_attempts_and_delete_confirm():
 
 
 def test_console_service_respects_html_escaped_4096_limit():
-    class Host(ConsoleServiceMixin):
-        def __init__(self):
-            self.ui = MagicMock()
-
-    svc = Host()
+    svc = ConsoleService(MagicMock(ui=MagicMock()))
     raw_output = "<&>" * 1500  # Escapes to > 6000 chars
     pending = {"chat_id": 123, "command": "echo hi", "target": "desktop", "shell": "powershell", "started_at": time.time()}
-    svc._handle_console_ack(pending, {"result": "executed", "data": {"exit_code": 0, "stdout": raw_output}})
-    sent_text = svc.ui.send_message.call_args[0][1]
+    svc.handle_console_ack(pending, {"result": "executed", "data": {"exit_code": 0, "stdout": raw_output}})
+    sent_text = svc.app.ui.send_message.call_args[0][1]
     assert len(sent_text) <= 4096
-    svc.ui.send_document.assert_called_once()
+    svc.app.ui.send_document.assert_called_once()
 
 
 def test_player_manager_async_dashboard_dispatch_and_power_scheduler_timeout():
     from vds_bot.bot import PcControlBotApp
 
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.allowed_user_id = 123
-    app.state_lock = threading.RLock()
-    app.async_dispatch = True
-    app._executor = ThreadPoolExecutor(max_workers=2)
-    app.player_edit_lock = threading.Lock()
-    app.ui = MagicMock()
-    app.mqtt = MagicMock()
-    app.mqtt.system_status = "online"
-    app.mqtt.desktop_status = "online"
-    app.mqtt.system_session = "unlocked"
-    app.user_led_state = "on"
-    app.user_led_color = None
-    app.last_auto_led_state = "on"
-    app.monitoring = MagicMock()
-    app.monitoring.dashboard_text.return_value = "new-text"
-    app.monitoring.telemetry_age.return_value = None
-    app.active_main_menu_message_id = 42
-    app.current_menu_view = "main"
+    mqtt = MagicMock()
+    mqtt.system_status = "online"
+    mqtt.desktop_status = "online"
+    mqtt.system_session = "unlocked"
+    monitoring = MagicMock()
+    monitoring.dashboard_text.return_value = "new-text"
+    monitoring.telemetry_age.return_value = None
+    app = PcControlBotApp.create_for_tests(
+        allowed_user_id=123,
+        async_dispatch=True,
+        executor=ThreadPoolExecutor(max_workers=2),
+        ui=MagicMock(),
+        mqtt=mqtt,
+        user_led_state="on",
+        user_led_color=None,
+        last_auto_led_state="on",
+        monitoring=monitoring,
+        active_main_menu_message_id=42,
+        current_menu_view="main",
+        power_flow=MagicMock(stage=PowerFlowStage.IDLE),
+        pending_activity_chat_id=123,
+        pending_activity_msg_id=99,
+        pending_activity_requested_at=time.time() - 20,
+    )
     app._main_menu_markup = MagicMock(return_value={})
-    app.power_flow = MagicMock(stage=PowerFlowStage.IDLE)
-    app.pending_screenshots = {}
-    app.pending_telemetry_cmd_ids = {}
-    app.pending_antigravity_cmd_ids = {}
-    app.pending_cmd_timestamps = {}
-    app.pending_shutdown_cmd_id = None
-    app.pending_shutdown_started_at = None
-    app.scheduled_shutdown_ts = None
-    app.pending_activity_chat_id = 123
-    app.pending_activity_msg_id = 99
-    app.pending_activity_requested_at = time.time() - 20
 
     try:
-        app._update_dashboard_on_media({})
-        app.scheduler_tick()
+        app.player.update_dashboard_on_media({})
+        app.scheduler.scheduler_tick()
         time.sleep(0.2)
     finally:
         app._executor.shutdown(wait=True)
@@ -483,7 +473,7 @@ def test_windows_helpers_newest_snapshot_codex_v3_boot_retry_and_activity_db(tmp
 
 
 def test_duplicate_ignored_ack_preserves_pending_state(tmp_path):
-    from vds_bot.mqtt_dispatcher import MqttDispatcherMixin
+    from vds_bot.bot import PcControlBotApp
     from vds_bot.mqtt_gateway import MqttGateway
     from vds_bot.physical_button import PhysicalButtonManager
     from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
@@ -496,32 +486,29 @@ def test_duplicate_ignored_ack_preserves_pending_state(tmp_path):
     gw._handle_ack({"id": "cmd-dup", "result": "executed"})
     assert "cmd-dup" not in gw.pending_commands
 
-    class DummyApp(MqttDispatcherMixin):
-        def __init__(self):
-            self.allowed_user_id = 42
-            self.ui = MagicMock()
-            self.mqtt = MagicMock()
-            self.monitoring = MagicMock()
-            self.power_flow = PowerFlowManager(self.ui, self.mqtt)
-            self.physical_btn = PhysicalButtonManager(self.ui, self.mqtt)
-            self.pending_shutdown_cmd_id = "cmd-shut"
-            self.pending_shutdown_started_at = time.time()
-            self.shutdown_acknowledged = False
-            self.state_lock = threading.RLock()
-            self.save_state = MagicMock()
-            self._clear_pending_shutdown = MagicMock()
-
-        def _power_menu_markup(self):
-            return None
-
-    app = DummyApp()
+    ui = MagicMock()
+    mqtt = MagicMock()
+    app = PcControlBotApp.create_for_tests(
+        allowed_user_id=42,
+        ui=ui,
+        mqtt=mqtt,
+        monitoring=MagicMock(),
+        power_flow=PowerFlowManager(ui, mqtt),
+        physical_btn=PhysicalButtonManager(ui, mqtt),
+        pending_shutdown_cmd_id="cmd-shut",
+        pending_shutdown_started_at=time.time(),
+        shutdown_acknowledged=False,
+    )
+    app.save_state = MagicMock()
+    app.scheduler.clear_pending_shutdown = MagicMock()
+    app._power_menu_markup = lambda: None
     app.power_flow.stage = PowerFlowStage.UNLOCKING
     app.power_flow.pending_unlock_command_id = "cmd-unl"
     app.physical_btn.pending_command_id = "cmd-esp"
 
-    app._on_mqtt_event("ack", {"id": "cmd-shut", "result": "duplicate_ignored"})
+    app.mqtt_dispatcher.on_mqtt_event("ack", {"id": "cmd-shut", "result": "duplicate_ignored"})
     assert app.pending_shutdown_cmd_id == "cmd-shut"
-    app._clear_pending_shutdown.assert_not_called()
+    app.scheduler.clear_pending_shutdown.assert_not_called()
     app.ui.send_message.assert_not_called()
 
     app.power_flow.handle_ack({"id": "cmd-unl", "result": "duplicate_ignored"})
@@ -574,10 +561,10 @@ def test_bot_lock_access_denied_and_poll_updates_429_409(tmp_path, monkeypatch):
     lock_file = tmp_path / "bot.lock"
     monkeypatch.setattr(bot_mod, "LOCK_PATH", lock_file)
 
-    holder = PcControlBotApp.__new__(PcControlBotApp)
+    holder = PcControlBotApp.create_for_tests()
     holder._acquire_lock()
     try:
-        app = PcControlBotApp.__new__(PcControlBotApp)
+        app = PcControlBotApp.create_for_tests()
         with pytest.raises(SystemExit):
             app._acquire_lock()
         assert lock_file.read_text(encoding="utf-8").strip() == str(os.getpid())

@@ -25,13 +25,13 @@ except Exception:
     MOSCOW = timezone(timedelta(hours=3))
 
 try:
-    from .console_service import ConsoleServiceMixin
+    from .console_service import ConsoleService
     from .mqtt_dispatcher import (
-        MqttDispatcherMixin,
+        MqttDispatcher,
         unpack_screenshot_payload,  # noqa: F401
     )
-    from .player_manager import PlayerManagerMixin
-    from .power_scheduler import PowerSchedulerMixin
+    from .player_manager import PlayerManager
+    from .power_scheduler import PowerScheduler
     from .routers import (
         route_antigravity_callback,
         route_console_callback,
@@ -44,23 +44,22 @@ try:
     )
     from .telegram_delivery import send_message_with_callback
     from .telegram_ui import TelegramBotApi
-    from .ui_templates import UiTemplatesMixin
     from .workspace_runner import (
         GAME_INFO,  # noqa: F401
         WORKSPACE_STEPS,
-        WorkspaceRunnerMixin,
+        WorkspaceRunner,
         format_workspace_step_line,  # noqa: F401
         get_game_steps,  # noqa: F401
         get_workspace_steps,  # noqa: F401
     )
 except ImportError:
-    from console_service import ConsoleServiceMixin
+    from console_service import ConsoleService
     from mqtt_dispatcher import (
-        MqttDispatcherMixin,
+        MqttDispatcher,
         unpack_screenshot_payload,  # noqa: F401
     )
-    from player_manager import PlayerManagerMixin
-    from power_scheduler import PowerSchedulerMixin
+    from player_manager import PlayerManager
+    from power_scheduler import PowerScheduler
     from routers import (
         route_antigravity_callback,
         route_console_callback,
@@ -73,11 +72,10 @@ except ImportError:
     )
     from telegram_delivery import send_message_with_callback
     from telegram_ui import TelegramBotApi
-    from ui_templates import UiTemplatesMixin
     from workspace_runner import (
         GAME_INFO,  # noqa: F401
         WORKSPACE_STEPS,
-        WorkspaceRunnerMixin,
+        WorkspaceRunner,
         format_workspace_step_line,  # noqa: F401
         get_game_steps,  # noqa: F401
         get_workspace_steps,  # noqa: F401
@@ -160,14 +158,9 @@ def resolve_menu_view(data: str) -> Optional[str]:
     return None
 
 
-class PcControlBotApp(
-    UiTemplatesMixin,
-    WorkspaceRunnerMixin,
-    PlayerManagerMixin,
-    ConsoleServiceMixin,
-    PowerSchedulerMixin,
-    MqttDispatcherMixin,
-):
+class PcControlBotApp:
+    """Main VDS Telegram bot controller composed of dedicated domain services."""
+
     @property
     def allowed_user_id(self):
         return getattr(self, "_allowed_user_id", None) or ALLOWED_USER_ID
@@ -190,15 +183,21 @@ class PcControlBotApp(
         self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=8, thread_name_prefix="tg-worker")
         self.async_dispatch = True
 
+        self._init_runtime_state()
+        self._init_services()
+
         self.mqtt = MqttGateway(
             username=MQTT_USERNAME,
             password=MQTT_PASSWORD,
             host=MQTT_HOST,
             port=MQTT_PORT,
-            on_event_callback=self._on_mqtt_event_with_delivery,
+            on_event_callback=self.mqtt_dispatcher.on_mqtt_event_with_delivery,
         )
-        self.power_flow = PowerFlowManager(self.ui, self.mqtt)
-        self.power_flow.app = self
+        self.power_flow = PowerFlowManager(
+            self.ui,
+            self.mqtt,
+            get_user_led_prefs=lambda: (self.user_led_state, self.user_led_color),
+        )
         self.physical_btn = PhysicalButtonManager(self.ui, self.mqtt)
         self.monitoring = MonitoringManager(self.ui, self.mqtt)
         try:
@@ -207,19 +206,44 @@ class PcControlBotApp(
         except Exception:
             self.premium_checker = None
 
-        def _is_shutting_down():
-            if not getattr(self, "pending_shutdown_cmd_id", None):
-                return False
-            started_at = getattr(self, "pending_shutdown_started_at", None)
-            if not started_at:
-                return False
-            try:
-                return (time.time() - float(started_at) < 180)
-            except (ValueError, TypeError):
-                return False
+        self._bind_dependency_callbacks()
+        self.load_state()
 
-        self.monitoring.is_shutting_down = _is_shutting_down
+    @classmethod
+    def create_for_tests(
+        cls,
+        *,
+        ui=None,
+        mqtt=None,
+        power_flow=None,
+        physical_btn=None,
+        monitoring=None,
+        allowed_user_id=12345,
+        executor=None,
+        async_dispatch=False,
+        premium_checker=None,
+        **state_overrides,
+    ):
+        """Construct an isolated PcControlBotApp instance wired with services for unit tests."""
+        app = cls.__new__(cls)
+        app._allowed_user_id = allowed_user_id
+        app.ui = ui
+        app.mqtt = mqtt
+        app.power_flow = power_flow
+        app.physical_btn = physical_btn
+        app.monitoring = monitoring
+        app.premium_checker = premium_checker
+        app._executor = executor
+        app.async_dispatch = async_dispatch
+        app.polling_session = None
+        app._init_runtime_state()
+        for key, value in state_overrides.items():
+            setattr(app, key, value)
+        app._init_services()
+        app._bind_dependency_callbacks()
+        return app
 
+    def _init_runtime_state(self):
         self.state_lock = threading.RLock()
         self.offset = 0
         self.running = True
@@ -236,6 +260,7 @@ class PcControlBotApp(
         self.pending_screenshots = {}
         self.pending_telemetry_cmd_ids = {}
         self.pending_antigravity_cmd_ids = {}
+        self.pending_cmd_timestamps = {}
         self.latest_antigravity_data = None
         self.awaiting_shutdown_time_chat_id = None
         self.shutdown_candidate_ts = None
@@ -273,13 +298,36 @@ class PcControlBotApp(
         self.pending_console_cmds = {}
         self.early_console_acks = {}
 
-        self.physical_btn.on_trigger_unlock_cb = self.handle_physical_unlock_trigger
-        self.physical_btn.on_trigger_unlock_and_workspace_cb = self.handle_physical_unlock_and_workspace_trigger
-        self.physical_btn.on_state_change_cb = self.save_state
-        self.power_flow.on_workspace_start_cb = self.start_async_workspace_setup
-        self.power_flow.on_game_start_cb = self.start_async_game_setup
+    def _init_services(self):
+        self.console = ConsoleService(self)
+        self.player = PlayerManager(self)
+        self.scheduler = PowerScheduler(self)
+        self.workspace = WorkspaceRunner(self)
+        self.mqtt_dispatcher = MqttDispatcher(self)
 
-        self.load_state()
+    def _bind_dependency_callbacks(self):
+        def _is_shutting_down():
+            if not getattr(self, "pending_shutdown_cmd_id", None):
+                return False
+            started_at = getattr(self, "pending_shutdown_started_at", None)
+            if not started_at:
+                return False
+            try:
+                return (time.time() - float(started_at) < 180)
+            except (ValueError, TypeError):
+                return False
+
+        if getattr(self, "monitoring", None) is not None:
+            self.monitoring.is_shutting_down = _is_shutting_down
+        if getattr(self, "physical_btn", None) is not None:
+            self.physical_btn.on_trigger_unlock_cb = self.handle_physical_unlock_trigger
+            self.physical_btn.on_trigger_unlock_and_workspace_cb = self.handle_physical_unlock_and_workspace_trigger
+            self.physical_btn.on_state_change_cb = self.save_state
+        if getattr(self, "power_flow", None) is not None:
+            if getattr(self.power_flow, "get_user_led_prefs", None) is None:
+                self.power_flow.get_user_led_prefs = lambda: (self.user_led_state, self.user_led_color)
+            self.power_flow.on_workspace_start_cb = self.workspace.start_async_workspace_setup
+            self.power_flow.on_game_start_cb = self.workspace.start_async_game_setup
 
     def handle_physical_unlock_trigger(self, chat_id):
         session = self.mqtt.system_session
@@ -335,7 +383,7 @@ class PcControlBotApp(
                 "Windows уже разблокирована — запускаю рабочий сетап..."
             )
             self._send_unlock_gesture_update(chat_id, msg_text)
-            self.start_async_workspace_setup(chat_id, workspace_id=ws_id)
+            self.workspace.start_async_workspace_setup(chat_id, workspace_id=ws_id)
             return
 
         if system_online and session in {"login_screen", "locked"}:
@@ -585,7 +633,7 @@ class PcControlBotApp(
                     pass
 
             media_state = getattr(self, "latest_media_state", None) or getattr(self.mqtt, "last_media_state", {})
-            self._send_player_card(chat_id, media_state, business_connection_id=actual_conn_id)
+            self.player.send_player_card(chat_id, media_state, business_connection_id=actual_conn_id)
             self.mqtt.send_media_command("refresh")
             return
 
@@ -787,7 +835,7 @@ class PcControlBotApp(
         LOG.info("Starting PC Control Bot application...")
         self.register_commands()
         self.mqtt.start()
-        threading.Thread(target=self.scheduler_loop, name="shutdown-scheduler", daemon=True).start()
+        threading.Thread(target=self.scheduler.scheduler_loop, name="shutdown-scheduler", daemon=True).start()
         target_user = self.allowed_user_id
         res = self.ui.send_message(target_user, self.monitoring.dashboard_text(), reply_markup=self._main_menu_markup())
         if res and isinstance(res, dict) and "message_id" in res:

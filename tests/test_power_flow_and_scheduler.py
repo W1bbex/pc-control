@@ -1,8 +1,9 @@
-"""Tests for PowerFlowManager state transitions, PowerSchedulerMixin watchdogs, and cooler LED persistence."""
+"""Tests for PowerFlowManager state transitions, PowerScheduler watchdogs, and cooler LED persistence."""
 
 import json
 import threading
 import time
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import vds_bot.bot as bot_mod
@@ -10,11 +11,11 @@ import vds_bot.power_flow as power_flow_mod
 from vds_bot.bot import PcControlBotApp
 from vds_bot.health_engine import HealthEngine, PCState
 from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
-from vds_bot.power_scheduler import PowerSchedulerMixin
+from vds_bot.power_scheduler import PowerScheduler
 from vds_bot.routers.command_router import route_message
 from vds_bot.routers.monitoring_router import route_monitoring_callback
 from vds_bot.routers.workspace_router import route_workspace_callback
-from vds_bot.workspace_runner import WorkspaceRunnerMixin
+from vds_bot.workspace_runner import WorkspaceRunner
 
 
 def test_power_flow_manager_initializes_thread_lock():
@@ -159,14 +160,13 @@ def test_power_flow_workspace_callback_exception_invoked_once():
 
 
 def test_workspace_runner_resets_power_flow_on_crash():
-    class App(WorkspaceRunnerMixin):
-        def __init__(self):
-            self.power_flow = MagicMock(spec=PowerFlowManager)
-            self.chosen_vpn = "incy"
-
-    app = App()
-    app.run_workspace_setup_steps = MagicMock(side_effect=RuntimeError("Runner crashed!"))
-    app.start_async_workspace_setup(123)
+    app = SimpleNamespace(
+        power_flow=MagicMock(spec=PowerFlowManager),
+        chosen_vpn="incy",
+    )
+    runner = WorkspaceRunner(app)
+    runner.run_workspace_setup_steps = MagicMock(side_effect=RuntimeError("Runner crashed!"))
+    runner.start_async_workspace_setup(123)
     time.sleep(0.15)
     assert app.power_flow.reset_flow.called
 
@@ -238,8 +238,11 @@ def test_cooler_led_off_persists_and_blocks_led_on_at_power_on():
     app.save_state.assert_called()
     mqtt.publish_esp_action.assert_called_with("LED_OFF")
 
-    flow = PowerFlowManager(ui, mqtt)
-    flow.app = app
+    flow = PowerFlowManager(
+        ui,
+        mqtt,
+        get_user_led_prefs=lambda: (app.user_led_state, app.user_led_color),
+    )
     mqtt.publish_esp_action.reset_mock()
 
     flow.start_power_on(123456)
@@ -266,8 +269,11 @@ def test_cooler_led_custom_color_persists_and_restores_on_power_on():
     app.save_state.assert_called()
     mqtt.publish_esp_action.assert_called_with("LED_COLOR", value="255,130,155")
 
-    flow = PowerFlowManager(ui, mqtt)
-    flow.app = app
+    flow = PowerFlowManager(
+        ui,
+        mqtt,
+        get_user_led_prefs=lambda: (app.user_led_state, app.user_led_color),
+    )
     mqtt.publish_esp_action.reset_mock()
 
     flow.start_power_on(123456)
@@ -338,43 +344,44 @@ def test_power_flow_auto_launch_game_sets_workspace_id_for_cancel():
 
 
 def test_power_scheduler_evicts_stale_telemetry_and_antigravity_cmd_ids():
-    class DummyBot(PowerSchedulerMixin):
-        def __init__(self):
-            self.running = True
-            self.monitoring = MagicMock()
-            self.monitoring.telemetry_age = MagicMock(return_value=1.0)
-            self.mqtt = MagicMock()
-            self.mqtt.system_status = "online"
-            self.pending_screenshots = {}
-            self.pending_shutdown_cmd_id = None
-            self.scheduled_shutdown_ts = None
-            self.pending_telemetry_cmd_ids = {
-                None: (123, 456),
-                "stale_telem": (123, 456),
-                "fresh_telem": (123, 456),
-            }
-            self.pending_antigravity_cmd_ids = {
-                None: (123, 456, "list"),
-                "stale_ag": (123, 456, "list"),
-                "fresh_ag": (123, 456, "list"),
-            }
-            self.pending_cmd_timestamps = {
-                "stale_telem": time.time() - 120.0,
-                "fresh_telem": time.time() - 5.0,
-                "stale_ag": time.time() - 120.0,
-                "fresh_ag": time.time() - 5.0,
-            }
+    mqtt = MagicMock()
+    mqtt.system_status = "online"
+    monitoring = MagicMock()
+    monitoring.telemetry_age = MagicMock(return_value=1.0)
+    app = SimpleNamespace(
+        running=True,
+        monitoring=monitoring,
+        mqtt=mqtt,
+        pending_screenshots={},
+        pending_shutdown_cmd_id=None,
+        scheduled_shutdown_ts=None,
+        pending_telemetry_cmd_ids={
+            None: (123, 456),
+            "stale_telem": (123, 456),
+            "fresh_telem": (123, 456),
+        },
+        pending_antigravity_cmd_ids={
+            None: (123, 456, "list"),
+            "stale_ag": (123, 456, "list"),
+            "fresh_ag": (123, 456, "list"),
+        },
+        pending_cmd_timestamps={
+            "stale_telem": time.time() - 120.0,
+            "fresh_telem": time.time() - 5.0,
+            "stale_ag": time.time() - 120.0,
+            "fresh_ag": time.time() - 5.0,
+        },
+    )
 
-    bot = DummyBot()
-    bot.scheduler_tick()
+    PowerScheduler(app).scheduler_tick()
 
-    assert None not in bot.pending_telemetry_cmd_ids
-    assert "stale_telem" not in bot.pending_telemetry_cmd_ids
-    assert "fresh_telem" in bot.pending_telemetry_cmd_ids
+    assert None not in app.pending_telemetry_cmd_ids
+    assert "stale_telem" not in app.pending_telemetry_cmd_ids
+    assert "fresh_telem" in app.pending_telemetry_cmd_ids
 
-    assert None not in bot.pending_antigravity_cmd_ids
-    assert "stale_ag" not in bot.pending_antigravity_cmd_ids
-    assert "fresh_ag" in bot.pending_antigravity_cmd_ids
+    assert None not in app.pending_antigravity_cmd_ids
+    assert "stale_ag" not in app.pending_antigravity_cmd_ids
+    assert "fresh_ag" in app.pending_antigravity_cmd_ids
 
 
 def test_unlock_failed_recovers_to_waiting_workspace_decision():
@@ -419,26 +426,23 @@ def test_on_unlock_success_prompts_workspace_decision_when_disabled():
 
 
 def test_start_async_workspace_setup_blocks_concurrent_runs():
-    with patch.object(PcControlBotApp, "__init__", return_value=None):
-        app = PcControlBotApp()
-        app._workspace_start_lock = threading.Lock()
-        app._workspace_running = False
-        runs = []
+    app = PcControlBotApp.create_for_tests()
+    runs = []
 
-        def fake_runner(chat_id, card_message_id=None, workspace_id=None):
-            runs.append(workspace_id)
-            time.sleep(0.1)
+    def fake_runner(chat_id, card_message_id=None, workspace_id=None):
+        runs.append(workspace_id)
+        time.sleep(0.1)
 
-        app.run_workspace_setup_steps = fake_runner
-        app.start_async_workspace_setup(123, workspace_id="ws-1")
-        time.sleep(0.02)
-        assert app._workspace_running is True
+    app.workspace.run_workspace_setup_steps = fake_runner
+    app.workspace.start_async_workspace_setup(123, workspace_id="ws-1")
+    time.sleep(0.02)
+    assert app.workspace._workspace_running is True
 
-        app.start_async_workspace_setup(123, workspace_id="ws-2")
-        assert len(runs) == 1
+    app.workspace.start_async_workspace_setup(123, workspace_id="ws-2")
+    assert len(runs) == 1
 
-        time.sleep(0.15)
-        assert app._workspace_running is False
+    time.sleep(0.15)
+    assert app.workspace._workspace_running is False
 
 
 def test_power_flow_blocks_duplicate_in_flight_unlock():
@@ -499,20 +503,22 @@ def test_shutdown_sustain_requires_full_20_seconds():
     mqtt.health = HealthEngine()
     mqtt.health.update("mqtt_broker", "online")
 
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = MagicMock()
-    app.mqtt = mqtt
-    app.monitoring = MagicMock()
-    app.monitoring.telemetry_age.return_value = 25.0
-    app.pending_shutdown_cmd_id = "sys-shutdown-1"
-    app.pending_shutdown_started_at = 1000.0
-    app.shutdown_acknowledged = True
-    app.shutdown_offline_detected_at = None
+    monitoring = MagicMock()
+    monitoring.telemetry_age.return_value = 25.0
+    app = PcControlBotApp.create_for_tests(
+        ui=MagicMock(),
+        mqtt=mqtt,
+        monitoring=monitoring,
+        pending_shutdown_cmd_id="sys-shutdown-1",
+        pending_shutdown_started_at=1000.0,
+        shutdown_acknowledged=True,
+        shutdown_offline_detected_at=None,
+    )
 
-    assert app._check_shutdown_confirmation(now=1005.0) is False
+    assert app.scheduler.check_shutdown_confirmation(now=1005.0) is False
     assert app.shutdown_offline_detected_at == 1005.0
-    assert app._check_shutdown_confirmation(now=1020.0) is False
-    assert app._check_shutdown_confirmation(now=1025.5) is True
+    assert app.scheduler.check_shutdown_confirmation(now=1020.0) is False
+    assert app.scheduler.check_shutdown_confirmation(now=1025.5) is True
     assert mqtt.health.evaluate_pc_state(now=1025.5).state == PCState.SHUTDOWN_OBSERVED
 
 
@@ -576,21 +582,24 @@ def test_power_flow_timeout_expires_after_five_minutes():
 
 
 def test_esp_reconnect_resyncs_cooler_led_on():
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = MagicMock()
-    app.mqtt = MagicMock()
-    app.mqtt.system_status = "online"
-    app.mqtt.desktop_status = "online"
-    app.mqtt.system_session = "unlocked"
-    app.mqtt.esp_status = "offline"
-    app.power_flow = MagicMock()
-    app.monitoring = MagicMock()
-    app.physical_btn = MagicMock()
-    app._check_shutdown_confirmation = MagicMock()
-    app.last_esp_status = "offline"
-    app.last_auto_led_state = "on"
+    mqtt = MagicMock()
+    mqtt.system_status = "online"
+    mqtt.desktop_status = "online"
+    mqtt.system_session = "unlocked"
+    mqtt.esp_status = "offline"
+    app = PcControlBotApp.create_for_tests(
+        ui=MagicMock(),
+        mqtt=mqtt,
+        power_flow=MagicMock(),
+        monitoring=MagicMock(),
+        physical_btn=MagicMock(),
+        last_esp_status="offline",
+        last_auto_led_state="on",
+        user_led_color=None,
+    )
+    app.scheduler.check_shutdown_confirmation = MagicMock(return_value=False)
 
-    app._on_mqtt_event("health_update", {
+    app.mqtt_dispatcher.on_mqtt_event("health_update", {
         "esp_status": "online",
         "system_status": "online",
         "desktop_status": "online",
@@ -604,10 +613,9 @@ def test_esp_reconnect_resyncs_cooler_led_on():
 
 def test_led_action_rejects_when_esp_offline(monkeypatch):
     monkeypatch.setattr(bot_mod, "ALLOWED_USER_ID", 12345)
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = MagicMock()
-    app.mqtt = MagicMock()
-    app.mqtt.esp_status = "offline"
+    mqtt = MagicMock()
+    mqtt.esp_status = "offline"
+    app = PcControlBotApp.create_for_tests(ui=MagicMock(), mqtt=mqtt)
 
     app.handle_callback({
         "id": "cb-123",
@@ -634,23 +642,24 @@ def test_led_action_rejects_when_esp_offline(monkeypatch):
 
 
 def test_esp_reconnect_respects_user_led_state_off():
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = MagicMock()
-    app.mqtt = MagicMock()
-    app.mqtt.system_status = "online"
-    app.mqtt.desktop_status = "online"
-    app.mqtt.system_session = "unlocked"
-    app.mqtt.esp_status = "offline"
-    app.power_flow = MagicMock()
-    app.monitoring = MagicMock()
-    app.physical_btn = MagicMock()
-    app._check_shutdown_confirmation = MagicMock()
+    mqtt = MagicMock()
+    mqtt.system_status = "online"
+    mqtt.desktop_status = "online"
+    mqtt.system_session = "unlocked"
+    mqtt.esp_status = "offline"
+    app = PcControlBotApp.create_for_tests(
+        ui=MagicMock(),
+        mqtt=mqtt,
+        power_flow=MagicMock(),
+        monitoring=MagicMock(),
+        physical_btn=MagicMock(),
+        user_led_state="off",
+        last_esp_status="offline",
+        last_auto_led_state=None,
+    )
+    app.scheduler.check_shutdown_confirmation = MagicMock(return_value=False)
 
-    app.user_led_state = "off"
-    app.last_esp_status = "offline"
-    app.last_auto_led_state = None
-
-    app._on_mqtt_event("health_update", {
+    app.mqtt_dispatcher.on_mqtt_event("health_update", {
         "esp_status": "online",
         "system_status": "online",
         "desktop_status": "online",
@@ -662,30 +671,28 @@ def test_esp_reconnect_respects_user_led_state_off():
 
 
 def test_scheduler_watchdog_enforces_user_led_state_off():
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = MagicMock()
-    app.mqtt = MagicMock()
-    app.mqtt.system_status = "online"
-    app.mqtt.desktop_status = "online"
-    app.mqtt.system_session = "unlocked"
-    app.monitoring = MagicMock()
-    app.monitoring.telemetry_age.return_value = 5.0
-    app.power_flow = MagicMock()
-    app.pending_screenshots = {}
-    app.pending_telemetry_cmd_ids = {}
-    app.pending_antigravity_cmd_ids = {}
-    app.pending_cmd_timestamps = {}
-    app._check_dashboard_auto_refresh = MagicMock()
+    mqtt = MagicMock()
+    mqtt.system_status = "online"
+    mqtt.desktop_status = "online"
+    mqtt.system_session = "unlocked"
+    monitoring = MagicMock()
+    monitoring.telemetry_age.return_value = 5.0
+    app = PcControlBotApp.create_for_tests(
+        ui=MagicMock(),
+        mqtt=mqtt,
+        monitoring=monitoring,
+        power_flow=MagicMock(),
+        user_led_state="off",
+        last_auto_led_state="on",
+    )
+    app.scheduler.check_dashboard_auto_refresh = MagicMock()
 
-    app.user_led_state = "off"
-    app.last_auto_led_state = "on"
-
-    app.scheduler_tick(time.time())
+    app.scheduler.scheduler_tick(time.time())
     app.mqtt.publish_esp_action.assert_called_with("LED_OFF")
     assert app.last_auto_led_state == "off"
 
     app.mqtt.publish_esp_action.reset_mock()
-    app.scheduler_tick(time.time())
+    app.scheduler.scheduler_tick(time.time())
     app.mqtt.publish_esp_action.assert_not_called()
 
 
@@ -730,27 +737,28 @@ def test_power_flow_concurrent_check_and_trigger_unlock_dispatches_once():
 
 
 def test_shutdown_confirmation_is_claimed_once_by_concurrent_checks():
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.state_lock = threading.RLock()
-    app.pending_shutdown_cmd_id = "shutdown-1"
-    app.pending_shutdown_started_at = 100.0
-    app.shutdown_acknowledged = True
-    app.shutdown_offline_detected_at = 110.0
-    app.monitoring = MagicMock()
+    monitoring = MagicMock()
     barrier = threading.Barrier(2)
 
     def telemetry_age():
         barrier.wait(timeout=2)
         return 30.0
 
-    app.monitoring.telemetry_age.side_effect = telemetry_age
-    app.monitoring.latest_received_at = 90.0
-    app.mqtt = MagicMock(system_status="offline", desktop_status="offline", mqtt_online=True)
+    monitoring.telemetry_age.side_effect = telemetry_age
+    monitoring.latest_received_at = 90.0
+    app = PcControlBotApp.create_for_tests(
+        monitoring=monitoring,
+        mqtt=MagicMock(system_status="offline", desktop_status="offline", mqtt_online=True),
+        pending_shutdown_cmd_id="shutdown-1",
+        pending_shutdown_started_at=1000.0 if False else 100.0,
+        shutdown_acknowledged=True,
+        shutdown_offline_detected_at=110.0,
+    )
     app.save_state = MagicMock()
     results = []
 
     def check():
-        results.append(app._check_shutdown_confirmation(now=140.0))
+        results.append(app.scheduler.check_shutdown_confirmation(now=140.0))
 
     threads = [threading.Thread(target=check) for _ in range(2)]
     for thread in threads:
@@ -809,29 +817,27 @@ def test_power_flow_set_auto_launch_workspace_saves_state_once():
 
 
 def test_auto_led_dispatcher_and_watchdog_consistent_without_holding_lock():
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = MagicMock()
-    app.mqtt = MagicMock()
-    app.mqtt.system_status = "online"
-    app.mqtt.desktop_status = "offline"
-    app.mqtt.system_session = "unlocked"
-    app.mqtt.esp_status = "online"
-    app.power_flow = MagicMock()
-    app.monitoring = MagicMock()
-    app.monitoring.telemetry_age.return_value = 90.0  # Stale telemetry (>45s)
-    app.physical_btn = MagicMock()
-    app._check_shutdown_confirmation = MagicMock()
+    mqtt = MagicMock()
+    mqtt.system_status = "online"
+    mqtt.desktop_status = "offline"
+    mqtt.system_session = "unlocked"
+    mqtt.esp_status = "online"
+    monitoring = MagicMock()
+    monitoring.telemetry_age.return_value = 90.0  # Stale telemetry (>45s)
+    app = PcControlBotApp.create_for_tests(
+        ui=MagicMock(),
+        mqtt=mqtt,
+        power_flow=MagicMock(),
+        monitoring=monitoring,
+        physical_btn=MagicMock(),
+        state_lock=threading.Lock(),
+        user_led_state="on",
+        last_esp_status="online",
+        last_auto_led_state="on",
+    )
+    app.scheduler.check_shutdown_confirmation = MagicMock(return_value=False)
     app.save_state = MagicMock()
     app._main_menu_markup = MagicMock(return_value={"inline_keyboard": []})
-    app.state_lock = threading.Lock()
-    app.user_led_state = "on"
-    app.last_esp_status = "online"
-    app.last_auto_led_state = "on"
-    app.scheduled_shutdown_ts = None
-    app.pending_screenshots = {}
-    app.pending_telemetry_cmd_ids = {}
-    app.pending_antigravity_cmd_ids = {}
-    app.pending_cmd_timestamps = {}
 
     lock_unlocked_during_io = []
 
@@ -844,7 +850,7 @@ def test_auto_led_dispatcher_and_watchdog_consistent_without_holding_lock():
 
     app.mqtt.publish_esp_action.side_effect = _check_lock_during_publish
 
-    app._on_mqtt_event("health_update", {
+    app.mqtt_dispatcher.on_mqtt_event("health_update", {
         "system_status": "online",
         "desktop_status": "offline",
         "esp_status": "online",
@@ -855,46 +861,48 @@ def test_auto_led_dispatcher_and_watchdog_consistent_without_holding_lock():
     app.mqtt.publish_esp_action.assert_called_once_with("LED_OFF")
 
     app.mqtt.publish_esp_action.reset_mock()
-    app.scheduler_tick(time.time())
+    app.scheduler.scheduler_tick(time.time())
     app.mqtt.publish_esp_action.assert_not_called()
 
 
 def test_check_shutdown_confirmation_accepts_unknown_desktop_status():
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = MagicMock()
-    app.mqtt = MagicMock()
-    app.mqtt.mqtt_online = True
-    app.mqtt.system_status = "offline"
-    app.mqtt.desktop_status = "unknown"
-    app.monitoring = MagicMock()
-    app.monitoring.telemetry_age.return_value = 40.0
-    app.monitoring.latest_received_at = 100.0
+    mqtt = MagicMock()
+    mqtt.mqtt_online = True
+    mqtt.system_status = "offline"
+    mqtt.desktop_status = "unknown"
+    monitoring = MagicMock()
+    monitoring.telemetry_age.return_value = 40.0
+    monitoring.latest_received_at = 100.0
+    app = PcControlBotApp.create_for_tests(
+        ui=MagicMock(),
+        mqtt=mqtt,
+        monitoring=monitoring,
+        pending_shutdown_cmd_id="sd-cmd-1",
+        pending_shutdown_started_at=110.0,
+        shutdown_acknowledged=True,
+        shutdown_offline_detected_at=120.0,
+    )
     app._main_menu_markup = MagicMock(return_value={"inline_keyboard": []})
     app.save_state = MagicMock()
-    app.pending_shutdown_cmd_id = "sd-cmd-1"
-    app.pending_shutdown_started_at = 110.0
-    app.shutdown_acknowledged = True
-    app.shutdown_offline_detected_at = 120.0
 
-    confirmed = app._check_shutdown_confirmation(now=145.0)
+    confirmed = app.scheduler.check_shutdown_confirmation(now=145.0)
     assert confirmed is True
     app.mqtt.health.set_shutdown_observed.assert_called_once()
     assert app.pending_shutdown_cmd_id is None
 
 
 def test_mqtt_dispatcher_ignores_none_shutdown_cmd_and_non_dict_ack_data():
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = MagicMock()
-    app.mqtt = MagicMock()
-    app.power_flow = MagicMock()
-    app.physical_btn = MagicMock()
-    app.monitoring = MagicMock()
+    app = PcControlBotApp.create_for_tests(
+        ui=MagicMock(),
+        mqtt=MagicMock(),
+        power_flow=MagicMock(),
+        physical_btn=MagicMock(),
+        monitoring=MagicMock(),
+    )
     app.save_state = MagicMock()
     app._power_menu_markup = MagicMock(return_value={"inline_keyboard": []})
-    app.pending_shutdown_cmd_id = None
-    app.pending_console_cmds = {}
 
-    app._on_mqtt_event("ack", {
+    app.mqtt_dispatcher.on_mqtt_event("ack", {
         "id": None,
         "result": "failed",
         "data": ["unexpected-list"],

@@ -1,7 +1,6 @@
 """Tests for screenshot payload round-trip timeout and scheduled shutdown persistence."""
 
 import json
-import threading
 import time
 
 import vds_bot.bot as bot_mod
@@ -90,33 +89,23 @@ class NoopPhysical:
 def make_app(monkeypatch, state_path):
     monkeypatch.setattr(bot_mod, "ALLOWED_USER_ID", 12345)
     monkeypatch.setattr(bot_mod, "STATE_PATH", state_path)
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = FakeUi()
-    app.mqtt = FakeMqtt()
-    app.power_flow = NoopFlow()
-    app.physical_btn = NoopPhysical()
-    app.monitoring = MonitoringManager.__new__(MonitoringManager)
-    app.monitoring.ui = app.ui
-    app.monitoring.mqtt = app.mqtt
-    app.monitoring.history = FakeHistory()
-    app.monitoring.latest_telemetry = None
-    app.monitoring.latest_received_at = 0.0
-    app.monitoring.alerts = {}
-    app.state_lock = threading.RLock()
-    app.offset = 0
-    app.pending_screenshots = {}
-    app.pending_telemetry_cmd_ids = {}
-    app.awaiting_shutdown_time_chat_id = None
-    app.shutdown_candidate_ts = None
-    app.scheduled_shutdown_ts = None
-    app.pending_shutdown_cmd_id = None
-    app.pending_shutdown_started_at = None
-    app.shutdown_acknowledged = False
-    app.shutdown_offline_detected_at = None
-    app.last_schedule_attempt_at = 0.0
-    app.active_workspace_cmd_id = None
-    app.pending_minimize_cmd_id = None
-    return app
+    ui = FakeUi()
+    mqtt = FakeMqtt()
+    monitoring = MonitoringManager.__new__(MonitoringManager)
+    monitoring.ui = ui
+    monitoring.mqtt = mqtt
+    monitoring.history = FakeHistory()
+    monitoring.latest_telemetry = None
+    monitoring.latest_received_at = 0.0
+    monitoring.alerts = {}
+    return PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        power_flow=NoopFlow(),
+        physical_btn=NoopPhysical(),
+        monitoring=monitoring,
+        allowed_user_id=12345,
+    )
 
 
 def callback(data, message_id=50):
@@ -135,13 +124,13 @@ def test_screenshot_round_trip_and_timeout(tmp_path, monkeypatch):
 
     header = json.dumps({"id": cmd_id, "format": "jpeg", "width": 100, "height": 50}).encode()
     jpeg = b"\xff\xd8test-image\xff\xd9"
-    app._on_mqtt_event("screenshot_image", len(header).to_bytes(4, "big") + header + jpeg)
+    app.mqtt_dispatcher.on_mqtt_event("screenshot_image", len(header).to_bytes(4, "big") + header + jpeg)
     assert app.ui.photos[0][1] == jpeg
     assert app.ui.photos[0][3] == "pc-screenshot.jpg"
     assert cmd_id not in app.pending_screenshots
 
     app.pending_screenshots["late"] = {"chat_id": 12345, "requested_at": 10.0}
-    app.scheduler_tick(now=46.0)
+    app.scheduler.scheduler_tick(now=46.0)
     assert "late" not in app.pending_screenshots
     assert "35 секунд" in app.ui.messages[-1][1]
 
@@ -150,7 +139,7 @@ def test_schedule_persists_dispatches_and_confirms_offline(tmp_path, monkeypatch
     state_path = tmp_path / "state.json"
     app = make_app(monkeypatch, state_path)
     target = time.time() + 300
-    app._set_shutdown_schedule(12345, target)
+    app.scheduler.set_shutdown_schedule(12345, target)
     saved = json.loads(state_path.read_text(encoding="utf-8"))
     assert saved["scheduled_shutdown_ts"] == target
 
@@ -158,13 +147,13 @@ def test_schedule_persists_dispatches_and_confirms_offline(tmp_path, monkeypatch
     restarted.load_state()
     assert restarted.scheduled_shutdown_ts == target
 
-    app.scheduler_tick(now=target + 1)
+    app.scheduler.scheduler_tick(now=target + 1)
     assert app.mqtt.actions[-1][1] == "shutdown"
     assert app.scheduled_shutdown_ts is None
     cmd_id = app.pending_shutdown_cmd_id
     assert cmd_id
 
-    app._on_mqtt_event("ack", {"id": cmd_id, "result": "executed", "data": {}})
+    app.mqtt_dispatcher.on_mqtt_event("ack", {"id": cmd_id, "result": "executed", "data": {}})
     assert app.shutdown_acknowledged is True
     assert "Windows приняла" in app.ui.messages[-1][1]
 
@@ -173,13 +162,13 @@ def test_schedule_persists_dispatches_and_confirms_offline(tmp_path, monkeypatch
     app.mqtt.health.update("windows_system", "offline")
     app.mqtt.health.update("windows_desktop", "offline")
 
-    app.scheduler_tick(now=target + 2)
+    app.scheduler.scheduler_tick(now=target + 2)
     assert app.pending_shutdown_cmd_id is not None
 
-    app.scheduler_tick(now=target + 12)
+    app.scheduler.scheduler_tick(now=target + 12)
     assert app.pending_shutdown_cmd_id is not None
 
-    app.scheduler_tick(now=target + 23)
+    app.scheduler.scheduler_tick(now=target + 23)
     assert app.pending_shutdown_cmd_id is None
     assert "ПК перестал отвечать" in app.ui.messages[-1][1]
     assert app.mqtt.health.evaluate_pc_state().state == "SHUTDOWN_OBSERVED"

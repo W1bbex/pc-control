@@ -6,7 +6,7 @@ import pytest
 from desktop import codex_launch
 from desktop.action_dispatcher import ActionDispatcherMixin
 from desktop.launcher import LauncherMixin
-from vds_bot.mqtt_dispatcher import MqttDispatcherMixin
+from vds_bot.mqtt_dispatcher import MqttDispatcher
 from vds_bot.routers.workspace_router import route_workspace_callback
 
 
@@ -113,7 +113,7 @@ def test_diagnostic_errors_reported_with_variant():
 def test_bot_reports_failed_variant_and_exit_code():
     app = SimpleNamespace(allowed_user_id=42, ui=MagicMock(), power_flow=MagicMock(),
                           physical_btn=MagicMock(), save_state=MagicMock())
-    MqttDispatcherMixin._on_mqtt_event(app, "ack", {
+    MqttDispatcher(app).on_mqtt_event("ack", {
         "id": "command", "result": "executed",
         "data": {"codex_diagnostic": True, "variant": "1", "state": "not_started", "exit_code": 15},
     })

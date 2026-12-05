@@ -547,32 +547,28 @@ def test_power_scheduler_evicts_stale_console_commands():
     """Verify scheduler_tick evicts pending_console_cmds older than 60s and notifies the user."""
     from vds_bot.bot import PcControlBotApp
 
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = MagicMock()
-    app.mqtt = MagicMock()
-    app.state_lock = threading.Lock()
-    app.pending_console_cmds = {
-        "cmd-stale": {
-            "chat_id": 111,
-            "message_id": 222,
-            "command": "dir /s",
-            "started_at": time.time() - 90.0,
+    app = PcControlBotApp.create_for_tests(
+        ui=MagicMock(),
+        mqtt=MagicMock(),
+        state_lock=threading.Lock(),
+        pending_console_cmds={
+            "cmd-stale": {
+                "chat_id": 111,
+                "message_id": 222,
+                "command": "dir /s",
+                "started_at": time.time() - 90.0,
+            },
+            "cmd-fresh": {
+                "chat_id": 111,
+                "message_id": 333,
+                "command": "echo 1",
+                "started_at": time.time() - 10.0,
+            },
         },
-        "cmd-fresh": {
-            "chat_id": 111,
-            "message_id": 333,
-            "command": "echo 1",
-            "started_at": time.time() - 10.0,
-        },
-    }
-    app.pending_screenshots = {}
-    app.pending_telemetry_cmd_ids = {}
-    app.pending_antigravity_cmd_ids = {}
-    app.pending_cmd_timestamps = {}
-    app.scheduled_shutdown_ts = None
-    app.power_flow = MagicMock()
+        power_flow=MagicMock(),
+    )
 
-    app.scheduler_tick(time.time())
+    app.scheduler.scheduler_tick(time.time())
 
     assert "cmd-stale" not in app.pending_console_cmds
     assert "cmd-fresh" in app.pending_console_cmds
@@ -586,16 +582,16 @@ def test_physical_unlock_and_workspace_edits_existing_message_on_unlocked_sessio
     """Verify handle_physical_unlock_and_workspace_trigger edits existing message instead of sending duplicate."""
     from vds_bot.bot import PcControlBotApp
 
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = MagicMock()
-    app.ui.send_message.return_value = {"message_id": 777}
-    app.mqtt = MagicMock()
-    app.mqtt.system_session = "unlocked"
-    app.mqtt.system_status = "online"
-    app.power_flow = MagicMock()
-    app.power_flow.stage = "IDLE"
-    app.power_flow.start_direct_setup.return_value = "ws_test"
-    app.start_async_workspace_setup = MagicMock()
+    ui = MagicMock()
+    ui.send_message.return_value = {"message_id": 777}
+    mqtt = MagicMock()
+    mqtt.system_session = "unlocked"
+    mqtt.system_status = "online"
+    power_flow = MagicMock()
+    power_flow.stage = "IDLE"
+    power_flow.start_direct_setup.return_value = "ws_test"
+    app = PcControlBotApp.create_for_tests(ui=ui, mqtt=mqtt, power_flow=power_flow)
+    app.workspace.start_async_workspace_setup = MagicMock()
 
     # 1. Trigger unlock when unlocked -> sends "Windows уже разблокирована"
     app.handle_physical_unlock_trigger(12345)
@@ -802,7 +798,7 @@ def test_command_router_russian_commands_before_console_input():
     # User types "активность" while in console mode: should query activity, NOT execute shell command
     msg = {"message_id": 99, "chat": {"id": 12345}, "text": "активность"}
     route_message(app, msg)
-    app.execute_console_command.assert_not_called()
+    app.console.execute_console_command.assert_not_called()
     app.mqtt.query_activity.assert_called_once()
 
 
@@ -845,27 +841,25 @@ def test_monitoring_router_menu_clears_console_and_activity_state():
 
 def test_power_scheduler_escapes_console_timeout_html():
     """Verify power_scheduler escapes html in command timeout notifications."""
-    from vds_bot.power_scheduler import PowerSchedulerMixin
+    from vds_bot.power_scheduler import PowerScheduler
 
-    class DummyScheduler(PowerSchedulerMixin):
-        def __init__(self):
-            self.pending_console_cmds = {
-                "cmd-1": {
-                    "started_at": time.time() - 70.0,
-                    "chat_id": 123,
-                    "message_id": 456,
-                    "command": "dir <test> & more",
-                }
+    app = SimpleNamespace(
+        pending_console_cmds={
+            "cmd-1": {
+                "started_at": time.time() - 70.0,
+                "chat_id": 123,
+                "message_id": 456,
+                "command": "dir <test> & more",
             }
-            self.ui = MagicMock()
-            self.mqtt = MagicMock()
-            self._dashboard_refresh_in_flight = False
+        },
+        ui=MagicMock(),
+        mqtt=MagicMock(),
+        _dashboard_refresh_in_flight=False,
+    )
+    PowerScheduler(app).scheduler_tick()
 
-    scheduler = DummyScheduler()
-    scheduler.scheduler_tick()
-
-    scheduler.ui.send_message.assert_called_once()
-    args, kwargs = scheduler.ui.send_message.call_args
+    app.ui.send_message.assert_called_once()
+    args, kwargs = app.ui.send_message.call_args
     sent_text = args[1]
     assert "&lt;test&gt;" in sent_text
     assert "&amp;" in sent_text
@@ -967,101 +961,98 @@ def test_power_flow_set_auto_launch_preserves_active_unlock_state():
 
 def test_mqtt_dispatcher_pop_console_command_under_state_lock():
     """Verify console command response handling safely pops from pending_console_cmds under state_lock."""
-    from vds_bot.mqtt_dispatcher import MqttDispatcherMixin
+    from vds_bot.mqtt_dispatcher import MqttDispatcher
 
-    app = SimpleNamespace()
-    app.state_lock = threading.RLock()
-    app.pending_console_cmds = {"cmd-1": {"chat_id": 123, "command": "dir", "target": "desktop"}}
-    app.ui = MagicMock()
-    app.allowed_user_id = 12345
-    app.power_flow = MagicMock()
-    app.physical_btn = MagicMock()
-    app._handle_console_ack = MagicMock()
+    app = SimpleNamespace(
+        state_lock=threading.RLock(),
+        pending_console_cmds={"cmd-1": {"chat_id": 123, "command": "dir", "target": "desktop"}},
+        ui=MagicMock(),
+        allowed_user_id=12345,
+        power_flow=MagicMock(),
+        physical_btn=MagicMock(),
+        console=MagicMock(),
+    )
+    dispatcher = MqttDispatcher(app)
 
-    # Call _on_mqtt_event on app via mixin
-    MqttDispatcherMixin._on_mqtt_event(app, "command_timeout", {"id": "cmd-1"})
+    dispatcher.on_mqtt_event("command_timeout", {"id": "cmd-1"})
     assert "cmd-1" not in app.pending_console_cmds
     app.ui.send_message.assert_called_once()
 
-    # Test unknown/already-popped command does not crash
     app.ui.send_message.reset_mock()
-    MqttDispatcherMixin._on_mqtt_event(app, "command_timeout", {"id": "cmd-already-gone"})
+    dispatcher.on_mqtt_event("command_timeout", {"id": "cmd-already-gone"})
     app.ui.send_message.assert_not_called()
 
 
 def test_power_scheduler_tick_snapshot_protects_pending_structures():
     """Verify scheduler_tick iterates pending dicts safely and does not crash when modified concurrently."""
-    from vds_bot.power_scheduler import PowerSchedulerMixin
+    from vds_bot.power_scheduler import PowerScheduler
 
-    class DummyScheduler(PowerSchedulerMixin):
-        def __init__(self):
-            self.state_lock = threading.Lock()
-            self.ui = MagicMock()
-            self.monitoring = SimpleNamespace(telemetry_age=MagicMock(return_value=1.0))
-            self.mqtt = SimpleNamespace(
-                system_status="online",
-                desktop_status="online",
-                system_session="unlocked",
-                health=MagicMock(),
-            )
-            self.allowed_user_id = 12345
-            self.user_led_state = "off"
-            self.last_auto_led_state = "off"
-            now = time.time()
-            self.pending_screenshots = {"s1": {"requested_at": now - 40.0, "chat_id": 12345}}
-            self.pending_console_cmds = {"c1": {"started_at": now - 70.0, "chat_id": 12345, "command": "dir"}}
-            self.pending_telemetry_cmd_ids = {"t1": "status"}
-            self.pending_antigravity_cmd_ids = {"a1": "switch"}
-            self.pending_cmd_timestamps = {"t1": now - 70.0, "a1": now - 70.0}
-            self.pending_activity_chat_id = 12345
-            self.pending_activity_requested_at = now - 20.0
-            self.pending_shutdown_cmd_id = None
-            self.scheduled_shutdown_ts = None
+    now = time.time()
+    app = SimpleNamespace(
+        state_lock=threading.Lock(),
+        ui=MagicMock(),
+        monitoring=SimpleNamespace(telemetry_age=MagicMock(return_value=1.0)),
+        mqtt=SimpleNamespace(
+            system_status="online",
+            desktop_status="online",
+            system_session="unlocked",
+            health=MagicMock(),
+        ),
+        allowed_user_id=12345,
+        user_led_state="off",
+        last_auto_led_state="off",
+        pending_screenshots={"s1": {"requested_at": now - 40.0, "chat_id": 12345}},
+        pending_console_cmds={"c1": {"started_at": now - 70.0, "chat_id": 12345, "command": "dir"}},
+        pending_telemetry_cmd_ids={"t1": "status"},
+        pending_antigravity_cmd_ids={"a1": "switch"},
+        pending_cmd_timestamps={"t1": now - 70.0, "a1": now - 70.0},
+        pending_activity_chat_id=12345,
+        pending_activity_requested_at=now - 20.0,
+        pending_shutdown_cmd_id=None,
+        scheduled_shutdown_ts=None,
+    )
+    PowerScheduler(app).scheduler_tick()
 
-    sched = DummyScheduler()
-    sched.scheduler_tick()
-
-    assert "s1" not in sched.pending_screenshots
-    assert "c1" not in sched.pending_console_cmds
-    assert "t1" not in sched.pending_telemetry_cmd_ids
-    assert "a1" not in sched.pending_antigravity_cmd_ids
-    assert sched.pending_activity_chat_id is None
-    assert sched.ui.send_message.call_count >= 2
+    assert "s1" not in app.pending_screenshots
+    assert "c1" not in app.pending_console_cmds
+    assert "t1" not in app.pending_telemetry_cmd_ids
+    assert "a1" not in app.pending_antigravity_cmd_ids
+    assert app.pending_activity_chat_id is None
+    assert app.ui.send_message.call_count >= 2
 
 
 def test_workspace_runner_resets_cmd_ids_on_publish_failure():
     """Verify workspace and game runners reset active_workspace_cmd_id in finally block when publish fails."""
-    from vds_bot.workspace_runner import WorkspaceRunnerMixin
+    from vds_bot.workspace_runner import WorkspaceRunner
 
-    class DummyRunner(WorkspaceRunnerMixin):
-        def __init__(self):
-            self.ui = MagicMock()
-            self.mqtt = SimpleNamespace(
-                desktop_status="online",
-                system_status="online",
-                system_session="unlocked",
-                publish_desktop_action=MagicMock(return_value=None),  # MQTT failure
-            )
-            self.power_flow = SimpleNamespace(reset_flow=MagicMock())
-            self.workspace_cancel_event = threading.Event()
-            self.workspace_executed_event = threading.Event()
-            self.minimize_ack_event = threading.Event()
-            self.current_workspace_steps = []
-            self.app_statuses = {}
-            self.active_workspace_cmd_id = None
-            self.pending_minimize_cmd_id = None
-
-    runner = DummyRunner()
+    app = SimpleNamespace(
+        ui=MagicMock(),
+        mqtt=SimpleNamespace(
+            desktop_status="online",
+            system_status="online",
+            system_session="unlocked",
+            publish_desktop_action=MagicMock(return_value=None),
+        ),
+        power_flow=SimpleNamespace(reset_flow=MagicMock()),
+        workspace_cancel_event=threading.Event(),
+        workspace_executed_event=threading.Event(),
+        minimize_ack_event=threading.Event(),
+        current_workspace_steps=[],
+        app_statuses={},
+        active_workspace_cmd_id=None,
+        pending_minimize_cmd_id=None,
+    )
+    runner = WorkspaceRunner(app)
     runner.run_workspace_setup_steps(12345)
-    assert runner.active_workspace_cmd_id is None
-    assert runner.pending_minimize_cmd_id is None
-    runner.power_flow.reset_flow.assert_called_once()
+    assert app.active_workspace_cmd_id is None
+    assert app.pending_minimize_cmd_id is None
+    app.power_flow.reset_flow.assert_called_once()
 
-    runner.power_flow.reset_flow.reset_mock()
+    app.power_flow.reset_flow.reset_mock()
     runner.run_game_setup_steps(12345, game="gta5")
-    assert runner.active_workspace_cmd_id is None
-    assert runner.pending_minimize_cmd_id is None
-    runner.power_flow.reset_flow.assert_called_once()
+    assert app.active_workspace_cmd_id is None
+    assert app.pending_minimize_cmd_id is None
+    app.power_flow.reset_flow.assert_called_once()
 
 
 def test_player_router_optimistic_update_and_business_id():
@@ -1076,7 +1067,7 @@ def test_player_router_optimistic_update_and_business_id():
     app.player_edit_lock = threading.Lock()
     app.latest_media_state = {"active": True, "title": "Song", "is_playing": True}
     app.last_player_edit_time = 0.0
-    app._render_and_send_player = MagicMock()
+    app.player = SimpleNamespace(render_and_send_player=MagicMock())
     app.ui = SimpleNamespace(answer_callback=MagicMock(), send_message=MagicMock())
     app.mqtt = SimpleNamespace(
         last_media_state={},
@@ -1089,7 +1080,7 @@ def test_player_router_optimistic_update_and_business_id():
     assert app.latest_media_state["is_playing"] is False
     assert app.latest_media_state["title"] == "Song"
     assert app.active_player_business_connection_id == "biz_1"
-    app._render_and_send_player.assert_called_once()
+    app.player.render_and_send_player.assert_called_once()
 
     # Failure case: publish fails -> sends message with business_connection_id
     app.mqtt.send_media_command.return_value = False
@@ -1279,30 +1270,28 @@ def test_power_scheduler_pending_antigravity_timeout_notification():
     """Verify scheduler_tick evicts timed-out antigravity commands and sends notification with back button."""
     from vds_bot.bot import PcControlBotApp
 
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = MagicMock()
-    app.ui.back_button.return_value = [{"text": "Назад", "callback_data": "antigravity_menu"}]
-    app.mqtt = MagicMock()
-    app.mqtt.mqtt_online = True
-    app.mqtt.system_status = "online"
-    app.mqtt.desktop_status = "online"
-    app.state_lock = threading.Lock()
-    app.pending_console_cmds = {}
-    app.pending_telemetry_cmd_ids = {}
-    app.pending_screenshots = {}
-    app.pending_activity_cmd_ids = {}
-    app.pending_antigravity_cmd_ids = {
-        "cmd-ag-stale": (123, 456, "switch")
-    }
-    app.pending_cmd_timestamps = {
-        "cmd-ag-stale": time.time() - 75.0
-    }
-    app.pending_shutdown_cmd_id = None
-    app.scheduled_shutdown_ts = None
-    app.shutdown_offline_detected_at = None
+    mock_ui = MagicMock()
+    mock_ui.back_button.return_value = [{"text": "Назад", "callback_data": "antigravity_menu"}]
+    mock_mqtt = MagicMock()
+    mock_mqtt.mqtt_online = True
+    mock_mqtt.system_status = "online"
+    mock_mqtt.desktop_status = "online"
+    app = PcControlBotApp.create_for_tests(
+        ui=mock_ui,
+        mqtt=mock_mqtt,
+        power_flow=MagicMock(),
+        monitoring=MagicMock(),
+        physical_btn=MagicMock(),
+        pending_antigravity_cmd_ids={
+            "cmd-ag-stale": (123, 456, "switch")
+        },
+        pending_cmd_timestamps={
+            "cmd-ag-stale": time.time() - 75.0
+        },
+    )
 
     with patch("vds_bot.power_scheduler.sync_auto_led"):
-        app.scheduler_tick()
+        app.scheduler.scheduler_tick()
 
     assert "cmd-ag-stale" not in app.pending_antigravity_cmd_ids
     assert "cmd-ag-stale" not in app.pending_cmd_timestamps
@@ -1328,21 +1317,21 @@ def test_apply_stealth_state_preserves_message_id_in_menu():
 
 
 def test_workspace_runner_card_ui_uses_scenario_title():
-    """Verify _update_workspace_card_ui renders the current scenario title in card header."""
-    from vds_bot.workspace_runner import WorkspaceRunnerMixin
+    """Verify update_workspace_card_ui renders the current scenario title in card header."""
+    from vds_bot.workspace_runner import WorkspaceRunner
 
-    runner = WorkspaceRunnerMixin()
-    runner.workspace_card_msg_id = 888
-    runner.current_scenario_title = "Запуск игры GTA V..."
-    runner.current_workspace_steps = [{"id": "step1", "label": "Launcher", "emoji_id": None}]
-    runner.app_statuses = {"step1": "✅"}
-    runner.allowed_user_id = 777
-    runner.ui = MagicMock()
+    app = SimpleNamespace(
+        workspace_card_msg_id=888,
+        current_scenario_title="Запуск игры GTA V...",
+        current_workspace_steps=[{"id": "step1", "label": "Launcher", "emoji_id": None}],
+        app_statuses={"step1": "✅"},
+        allowed_user_id=777,
+        ui=MagicMock(),
+    )
+    WorkspaceRunner(app).update_workspace_card_ui()
 
-    runner._update_workspace_card_ui()
-
-    runner.ui.send_message.assert_called_once()
-    args, kwargs = runner.ui.send_message.call_args
+    app.ui.send_message.assert_called_once()
+    args, kwargs = app.ui.send_message.call_args
     assert args[0] == 777
     assert "<b>Запуск игры GTA V...</b>" in args[1]
     assert kwargs.get("message_id") == 888
@@ -1350,14 +1339,9 @@ def test_workspace_runner_card_ui_uses_scenario_title():
 
 def test_console_service_command_header_truncation():
     """Verify ConsoleService safely truncates long command lines in Telegram header to prevent message overflow."""
-    from vds_bot.console_service import ConsoleServiceMixin
+    from vds_bot.console_service import ConsoleService
 
-    class DummyBot(ConsoleServiceMixin):
-        def __init__(self):
-            self.ui = MagicMock()
-            self.state_lock = threading.Lock()
-
-    bot = DummyBot()
+    console = ConsoleService(SimpleNamespace(ui=MagicMock(), state_lock=threading.Lock()))
     pending = {
         "chat_id": 123,
         "message_id": 456,
@@ -1367,10 +1351,10 @@ def test_console_service_command_header_truncation():
         "shell": "powershell",
     }
     data = {"id": "cmd-long", "result": "executed", "data": {"exit_code": 0, "stdout": "Success output"}}
-    bot._handle_console_ack(pending, data)
+    console.handle_console_ack(pending, data)
 
-    bot.ui.send_message.assert_called_once()
-    sent_text = bot.ui.send_message.call_args[0][1]
+    console.app.ui.send_message.assert_called_once()
+    sent_text = console.app.ui.send_message.call_args[0][1]
     assert "..." in sent_text
     assert len(sent_text) < 4096
 
@@ -1474,10 +1458,7 @@ def test_bot_app_idempotent_stop_and_signal_handling():
     """Verify bot app stop() is idempotent and avoids redundant teardown."""
     from vds_bot.bot import PcControlBotApp
 
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.running = True
-    app.mqtt = MagicMock()
-    app.ui = MagicMock()
+    app = PcControlBotApp.create_for_tests(ui=MagicMock(), mqtt=MagicMock(), running=True)
     app._release_lock = MagicMock()
 
     app.stop()
@@ -1592,11 +1573,8 @@ def test_premium_checker_exported_and_attached_to_bot_app():
     assert hasattr(core, "PremiumChecker")
 
     from vds_bot.bot import PcControlBotApp
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = MagicMock()
-    app.allowed_user_id = 12345
-    mock_checker = MagicMock()
-    app.premium_checker = mock_checker
+    app = PcControlBotApp.create_for_tests(ui=MagicMock(), allowed_user_id=12345, premium_checker=MagicMock())
+    mock_checker = app.premium_checker
 
     app.handle_callback({"id": "cb1", "from": {"id": 12345, "is_premium": True}, "data": "noop"})
     mock_checker.record_user.assert_called_with({"id": 12345, "is_premium": True})
@@ -1881,17 +1859,21 @@ def test_monitoring_router_led_palette_callback():
 
 def test_console_command_resolves_fast_early_ack():
     """Verify execute_console_command immediately processes an ACK that arrived early during dispatch."""
-    from vds_bot.console_service import ConsoleServiceMixin
+    from vds_bot.console_service import ConsoleService
 
-    app = ConsoleServiceMixin()
-    app.ui = MagicMock()
-    app.ui.send_message.return_value = {"message_id": 555}
-    app.mqtt = MagicMock()
-    app.mqtt.desktop_status = "online"
-    app.pending_console_cmds = {}
-    app.early_console_acks = {}
-    app.state_lock = threading.RLock()
-    app._handle_console_ack = MagicMock()
+    ui = MagicMock()
+    ui.send_message.return_value = {"message_id": 555}
+    mqtt = MagicMock()
+    mqtt.desktop_status = "online"
+    app = SimpleNamespace(
+        ui=ui,
+        mqtt=mqtt,
+        pending_console_cmds={},
+        early_console_acks={},
+        state_lock=threading.RLock(),
+    )
+    console = ConsoleService(app)
+    console.handle_console_ack = MagicMock()
 
     def mock_publish(action, args=None, timeout=60):
         # Simulate fast ACK arriving on MQTT thread during publish
@@ -1900,29 +1882,31 @@ def test_console_command_resolves_fast_early_ack():
 
     app.mqtt.publish_desktop_action.side_effect = mock_publish
 
-    app.execute_console_command(chat_id=123, cmd_text="Get-Process", target="desktop", shell="powershell")
+    console.execute_console_command(chat_id=123, cmd_text="Get-Process", target="desktop", shell="powershell")
 
     # The early ACK must have been processed immediately without waiting in pending_console_cmds
-    app._handle_console_ack.assert_called_once()
+    console.handle_console_ack.assert_called_once()
     assert "cmd-fast-1" not in app.pending_console_cmds
     assert "cmd-fast-1" not in app.early_console_acks
 
 
 def test_console_command_cleans_up_when_mqtt_publish_fails():
     """Verify execute_console_command does not register pending_console_cmds entry when MQTT returns None."""
-    from vds_bot.console_service import ConsoleServiceMixin
+    from vds_bot.console_service import ConsoleService
 
-    app = ConsoleServiceMixin()
-    app.ui = MagicMock()
-    app.ui.send_message.return_value = {"message_id": 555}
-    app.mqtt = MagicMock()
-    app.mqtt.desktop_status = "online"
-    app.mqtt.publish_desktop_action.return_value = None
-    app.pending_console_cmds = {}
-    app.early_console_acks = {}
-    app.state_lock = threading.RLock()
-
-    app.execute_console_command(chat_id=123, cmd_text="dir", target="desktop")
+    ui = MagicMock()
+    ui.send_message.return_value = {"message_id": 555}
+    mqtt = MagicMock()
+    mqtt.desktop_status = "online"
+    mqtt.publish_desktop_action.return_value = None
+    app = SimpleNamespace(
+        ui=ui,
+        mqtt=mqtt,
+        pending_console_cmds={},
+        early_console_acks={},
+        state_lock=threading.RLock(),
+    )
+    ConsoleService(app).execute_console_command(chat_id=123, cmd_text="dir", target="desktop")
 
     assert len(app.pending_console_cmds) == 0
 
@@ -1935,7 +1919,7 @@ def test_acquire_lock_fails_fast_on_permission_error(tmp_path, monkeypatch):
     lock_file = tmp_path / "bot.lock"
     monkeypatch.setattr(bot_mod, "LOCK_PATH", lock_file)
 
-    app = PcControlBotApp.__new__(PcControlBotApp)
+    app = PcControlBotApp.create_for_tests()
 
     with patch("os.open", side_effect=PermissionError("Permission denied: bot.lock")), \
          pytest.raises(SystemExit) as exc_info:

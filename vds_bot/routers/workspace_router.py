@@ -213,7 +213,7 @@ def route_workspace_callback(app, data: str, chat_id: int, message_id: int, call
         vpn_name = "INCY" if selected_vpn == "incy" else "Happ"
         app.ui.answer_callback(callback_id, f"Запускаю {game_name} ({vpn_name} VPN)...")
         ws_id = app.power_flow.start_direct_setup(chat_id, message_id=message_id, prefix="game")
-        app.start_async_game_setup(
+        app.workspace.start_async_game_setup(
             chat_id,
             card_message_id=message_id,
             game=game_key,
@@ -225,7 +225,7 @@ def route_workspace_callback(app, data: str, chat_id: int, message_id: int, call
     # 5. Workspace Flow
     if data == "flow_workspace_no":
         app.ui.answer_callback(callback_id)
-        app.power_flow.handle_workspace_decision(data, chat_id, app.start_async_workspace_setup, message_id=message_id)
+        app.power_flow.handle_workspace_decision(data, chat_id, app.workspace.start_async_workspace_setup, message_id=message_id)
         return True
 
     if data in {"workspace_vpn:incy", "workspace_vpn:happ"}:
@@ -243,7 +243,7 @@ def route_workspace_callback(app, data: str, chat_id: int, message_id: int, call
         vpn_name = "INCY" if selected_vpn == "incy" else "Happ"
         app.ui.answer_callback(callback_id, f"Выбран {vpn_name} VPN! Запускаю...")
         ws_id = app.power_flow.start_direct_setup(chat_id, message_id=message_id, prefix="ws")
-        app.start_async_workspace_setup(
+        app.workspace.start_async_workspace_setup(
             chat_id,
             card_message_id=message_id,
             workspace_id=ws_id,

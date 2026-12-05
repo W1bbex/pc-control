@@ -602,37 +602,27 @@ def test_workspace_runner_reports_partial_warning_when_step_unverified():
     ui = MagicMock()
     mqtt = MagicMock(system_status="online", system_session="unlocked")
     mqtt.publish_desktop_action.return_value = "cmd-ws-test"
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = ui
-    app.mqtt = mqtt
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        power_flow=PowerFlowManager(ui, mqtt),
+        physical_btn=MagicMock(),
+        monitoring=MagicMock(),
+        workspace_card_msg_id=100,
+    )
     app.mqtt.desktop_status = "online"
     app.mqtt.health.get_status.return_value = "online"
-    app.power_flow = PowerFlowManager(ui, mqtt)
-    app.physical_btn = MagicMock()
-    app.monitoring = MagicMock()
     app.save_state = MagicMock()
-    app.pending_shutdown_cmd_id = None
-    app.active_workspace_cmd_id = None
-    app._workspace_running = False
-    app._workspace_start_lock = threading.Lock()
-    app.workspace_cancel_event = threading.Event()
-    app.happ_ready_event = threading.Event()
-    app.workspace_executed_event = threading.Event()
-    app.minimize_ack_event = threading.Event()
-    app.workspace_execution_result = None
-    app.minimize_ack_result = None
-    app.workspace_card_msg_id = 100
-    app.app_statuses = {}
 
-    t = threading.Thread(target=app.run_workspace_setup_steps, args=(12345, 100, "ws-test"), daemon=True)
+    t = threading.Thread(target=app.workspace.run_workspace_setup_steps, args=(12345, 100, "ws-test"), daemon=True)
     t.start()
     time.sleep(0.1)
 
     cmd_id = app.active_workspace_cmd_id
     for step_id in ["telegram", "yandex_music", "happ_vpn", "antigravity", "chatgpt"]:
-        app._on_mqtt_event("ack", {"id": cmd_id, "result": "progress", "data": {"step_id": step_id, "state": "verified"}})
+        app.mqtt_dispatcher.on_mqtt_event("ack", {"id": cmd_id, "result": "progress", "data": {"step_id": step_id, "state": "verified"}})
 
-    app._on_mqtt_event("ack", {"id": cmd_id, "result": "executed", "data": {}})
+    app.mqtt_dispatcher.on_mqtt_event("ack", {"id": cmd_id, "result": "executed", "data": {}})
     t.join(timeout=2.0)
 
     all_sent_texts = [call[0][1] for call in ui.send_message.call_args_list]

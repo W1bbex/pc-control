@@ -321,7 +321,7 @@ def route_power_callback(app, data: str, chat_id: int, message_id: int, callback
 
     if data == "shutdown_now_confirm":
         app.ui.answer_callback(callback_id)
-        app._request_shutdown(chat_id, source="manual", message_id=message_id)
+        app.scheduler.request_shutdown(chat_id, source="manual", message_id=message_id)
         return True
 
     if data == "shutdown_at_time":
@@ -343,7 +343,7 @@ def route_power_callback(app, data: str, chat_id: int, message_id: int, callback
             return True
         app.ui.answer_callback(callback_id)
         target = datetime.now(MOSCOW) + timedelta(minutes=minutes)
-        app._show_shutdown_schedule_confirmation(chat_id, target, message_id)
+        app.scheduler.show_shutdown_schedule_confirmation(chat_id, target, message_id)
         return True
 
     if data.startswith("shutdown_schedule_confirm:"):
@@ -353,7 +353,7 @@ def route_power_callback(app, data: str, chat_id: int, message_id: int, callback
             app.ui.answer_callback(callback_id, "Некорректное время", alert=True)
             return True
         app.ui.answer_callback(callback_id, "Таймер установлен")
-        app._set_shutdown_schedule(chat_id, target_ts, message_id)
+        app.scheduler.set_shutdown_schedule(chat_id, target_ts, message_id)
         return True
 
     if data == "shutdown_schedule_cancel":

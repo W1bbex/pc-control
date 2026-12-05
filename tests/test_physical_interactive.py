@@ -157,10 +157,14 @@ def test_bot_callback_workflow():
     """Verify bot callback handling for new unified recording actions."""
     import bot
     user_id = bot.ALLOWED_USER_ID
-    app = bot.PcControlBotApp.__new__(bot.PcControlBotApp)
-    app.ui = MagicMock()
-    app.mqtt = MagicMock()
-    app.physical_btn = PhysicalButtonManager(app.ui, app.mqtt)
+    ui = MagicMock()
+    mqtt = MagicMock()
+    app = bot.PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        physical_btn=PhysicalButtonManager(ui, mqtt),
+        allowed_user_id=user_id,
+    )
     app.save_state = MagicMock()
 
     # 1. Start unified recording via physical_record_begin

@@ -182,12 +182,14 @@ def test_bot_stealth_callbacks_and_commands(monkeypatch):
     ui.answer_callback = MagicMock()
     mqtt = MagicMock()
 
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.allowed_user_id = uid
-    app.ui = ui
-    app.mqtt = mqtt
-    app.monitoring = MagicMock()
-    app.monitoring.latest_telemetry = {"stealth_mode": False}
+    monitoring = MagicMock()
+    monitoring.latest_telemetry = {"stealth_mode": False}
+    app = PcControlBotApp.create_for_tests(
+        allowed_user_id=uid,
+        ui=ui,
+        mqtt=mqtt,
+        monitoring=monitoring,
+    )
 
     # Test callback stealth_toggle
     cb_query = {
@@ -521,14 +523,16 @@ def test_bot_on_stealth_exit_updates_card_and_sends_notification():
     ui = TelegramBotApi("token")
     ui.send_message = MagicMock()
 
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.allowed_user_id = uid
-    app.ui = ui
-    app.monitoring = MagicMock()
-    app.monitoring.latest_telemetry = {"stealth_mode": True}
-    app.active_stealth_card = (uid, 999)
+    monitoring = MagicMock()
+    monitoring.latest_telemetry = {"stealth_mode": True}
+    app = PcControlBotApp.create_for_tests(
+        allowed_user_id=uid,
+        ui=ui,
+        monitoring=monitoring,
+        active_stealth_card=(uid, 999),
+    )
 
-    app.on_stealth_exit({"reason": "local_hotkey"})
+    app.mqtt_dispatcher.on_stealth_exit({"reason": "local_hotkey"})
 
     # Check that latest_telemetry was updated
     assert app.monitoring.latest_telemetry["stealth_mode"] is False
@@ -557,14 +561,16 @@ def test_bot_on_stealth_exit_fallback_when_no_card():
     ui = TelegramBotApi("token")
     ui.send_message = MagicMock()
 
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.allowed_user_id = uid
-    app.ui = ui
-    app.monitoring = MagicMock()
-    app.monitoring.latest_telemetry = {"stealth_mode": True}
-    app.active_stealth_card = None
+    monitoring = MagicMock()
+    monitoring.latest_telemetry = {"stealth_mode": True}
+    app = PcControlBotApp.create_for_tests(
+        allowed_user_id=uid,
+        ui=ui,
+        monitoring=monitoring,
+        active_stealth_card=None,
+    )
 
-    app.on_stealth_exit()
+    app.mqtt_dispatcher.on_stealth_exit()
 
     assert ui.send_message.call_count == 1
     call = ui.send_message.call_args_list[0]
@@ -607,13 +613,15 @@ def test_power_router_tracks_active_stealth_card():
     ui.send_message = MagicMock(return_value={"message_id": 777})
     mqtt = MagicMock()
 
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.allowed_user_id = uid
-    app.ui = ui
-    app.mqtt = mqtt
-    app.monitoring = MagicMock()
-    app.monitoring.latest_telemetry = {"stealth_mode": False}
-    app.active_stealth_card = None
+    monitoring = MagicMock()
+    monitoring.latest_telemetry = {"stealth_mode": False}
+    app = PcControlBotApp.create_for_tests(
+        allowed_user_id=uid,
+        ui=ui,
+        mqtt=mqtt,
+        monitoring=monitoring,
+        active_stealth_card=None,
+    )
 
     # Test stealth_on callback
     handled = route_power_callback(app, "stealth_on", uid, 50, "cb_id_1")
@@ -966,52 +974,64 @@ def test_stealth_guard_declares_setwindowpos_and_clipcursor_signatures():
 
 
 def test_system_telemetry_without_stealth_field_does_not_trigger_telemetry_diff(tmp_path):
+    from types import SimpleNamespace
+
     from vds_bot.monitoring import MonitoringManager
-    from vds_bot.mqtt_dispatcher import MqttDispatcherMixin
+    from vds_bot.mqtt_dispatcher import MqttDispatcher
 
-    dispatcher = MqttDispatcherMixin()
-    dispatcher.ui = MagicMock()
-    dispatcher.allowed_user_id = 12345
-    dispatcher.active_stealth_card = (12345, 777)
-    dispatcher.last_stealth_exit_ts = 0.0
-    dispatcher._is_user_in_telegram_on_pc = MagicMock(return_value=False)
-
-    monitoring = MonitoringManager(dispatcher.ui, MagicMock(), history_db_path=tmp_path / "telemetry.db")
-    dispatcher.monitoring = monitoring
+    ui = MagicMock()
+    monitoring = MonitoringManager(ui, MagicMock(), history_db_path=tmp_path / "telemetry.db")
+    scheduler = MagicMock()
+    scheduler.is_user_in_telegram_on_pc.return_value = False
+    app = SimpleNamespace(
+        ui=ui,
+        allowed_user_id=12345,
+        active_stealth_card=(12345, 777),
+        last_stealth_exit_ts=0.0,
+        monitoring=monitoring,
+        scheduler=scheduler,
+    )
+    dispatcher = MqttDispatcher(app)
 
     # Desktop telemetry sets stealth_mode=True
-    dispatcher._on_mqtt_event("telemetry", {"agent_mode": "desktop", "stealth_mode": True})
+    dispatcher.on_mqtt_event("telemetry", {"agent_mode": "desktop", "stealth_mode": True})
     assert monitoring.latest_telemetry["stealth_mode"] is True
-    assert dispatcher.active_stealth_card == (12345, 777)
-    dispatcher.ui.send_message.assert_not_called()
+    assert app.active_stealth_card == (12345, 777)
+    app.ui.send_message.assert_not_called()
 
     # System telemetry lacks stealth_mode and must NOT fire telemetry_diff exit
-    dispatcher._on_mqtt_event("telemetry", {"agent_mode": "system", "uptime_seconds": 100})
-    assert dispatcher.active_stealth_card == (12345, 777)
+    dispatcher.on_mqtt_event("telemetry", {"agent_mode": "system", "uptime_seconds": 100})
+    assert app.active_stealth_card == (12345, 777)
     assert monitoring.latest_telemetry["stealth_mode"] is True
-    dispatcher.ui.send_message.assert_not_called()
+    app.ui.send_message.assert_not_called()
 
 
 def test_desktop_telemetry_stealth_false_still_triggers_telemetry_diff(tmp_path):
+    from types import SimpleNamespace
+
     from vds_bot.monitoring import MonitoringManager
-    from vds_bot.mqtt_dispatcher import MqttDispatcherMixin
+    from vds_bot.mqtt_dispatcher import MqttDispatcher
 
-    dispatcher = MqttDispatcherMixin()
-    dispatcher.ui = MagicMock()
-    dispatcher.allowed_user_id = 12345
-    dispatcher.active_stealth_card = (12345, 777)
-    dispatcher.last_stealth_exit_ts = 0.0
-    dispatcher._is_user_in_telegram_on_pc = MagicMock(return_value=False)
+    ui = MagicMock()
+    monitoring = MonitoringManager(ui, MagicMock(), history_db_path=tmp_path / "telemetry.db")
+    scheduler = MagicMock()
+    scheduler.is_user_in_telegram_on_pc.return_value = False
+    app = SimpleNamespace(
+        ui=ui,
+        allowed_user_id=12345,
+        active_stealth_card=(12345, 777),
+        last_stealth_exit_ts=0.0,
+        monitoring=monitoring,
+        scheduler=scheduler,
+    )
+    dispatcher = MqttDispatcher(app)
 
-    monitoring = MonitoringManager(dispatcher.ui, MagicMock(), history_db_path=tmp_path / "telemetry.db")
-    dispatcher.monitoring = monitoring
+    dispatcher.on_mqtt_event("telemetry", {"agent_mode": "desktop", "stealth_mode": True})
+    dispatcher.on_mqtt_event("telemetry", {"agent_mode": "desktop", "stealth_mode": False})
 
-    dispatcher._on_mqtt_event("telemetry", {"agent_mode": "desktop", "stealth_mode": True})
-    dispatcher._on_mqtt_event("telemetry", {"agent_mode": "desktop", "stealth_mode": False})
-
-    assert dispatcher.active_stealth_card is None
+    assert app.active_stealth_card is None
     assert monitoring.latest_telemetry["stealth_mode"] is False
-    assert dispatcher.ui.send_message.call_count == 2
-    assert "telemetry_diff" in dispatcher.ui.send_message.call_args_list[0][0][1]
+    assert app.ui.send_message.call_count == 2
+    assert "telemetry_diff" in app.ui.send_message.call_args_list[0][0][1]
 
 

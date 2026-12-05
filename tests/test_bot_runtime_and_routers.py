@@ -31,13 +31,13 @@ def test_bot_single_instance_lock_creates_and_releases_file(tmp_path, monkeypatc
     lock_file = tmp_path / "bot.lock"
     monkeypatch.setattr(bot_mod, "LOCK_PATH", lock_file)
 
-    app = PcControlBotApp.__new__(PcControlBotApp)
+    app = PcControlBotApp.create_for_tests()
     app._acquire_lock()
     assert lock_file.exists()
     assert lock_file.read_text(encoding="utf-8").strip() == str(os.getpid())
 
     app._release_lock()
-    app2 = PcControlBotApp.__new__(PcControlBotApp)
+    app2 = PcControlBotApp.create_for_tests()
     app2._acquire_lock()
     assert lock_file.read_text(encoding="utf-8").strip() == str(os.getpid())
     app2._release_lock()
@@ -48,7 +48,7 @@ def test_bot_acquire_lock_overwrites_pid_owned_by_unrelated_process(tmp_path, mo
     lock_file.write_text("99999", encoding="utf-8")
     monkeypatch.setattr(bot_mod, "LOCK_PATH", lock_file)
 
-    bot = PcControlBotApp.__new__(PcControlBotApp)
+    bot = PcControlBotApp.create_for_tests()
     mock_proc = MagicMock()
     mock_proc.name.return_value = "redis-server"
     mock_proc.cmdline.return_value = ["/usr/bin/redis-server"]
@@ -66,7 +66,7 @@ def test_bot_acquire_lock_recovers_when_stale_pid_disappears(tmp_path, monkeypat
     lock_file.write_text("999999", encoding="utf-8")
     monkeypatch.setattr(bot_mod, "LOCK_PATH", lock_file)
 
-    app = PcControlBotApp.__new__(PcControlBotApp)
+    app = PcControlBotApp.create_for_tests()
     with patch("psutil.pid_exists", return_value=True), \
          patch("psutil.Process", side_effect=psutil.NoSuchProcess(999999)):
         app._acquire_lock()
@@ -74,8 +74,7 @@ def test_bot_acquire_lock_recovers_when_stale_pid_disappears(tmp_path, monkeypat
 
 
 def test_bot_register_commands_registers_all_slash_commands():
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = MagicMock()
+    app = PcControlBotApp.create_for_tests(ui=MagicMock())
 
     app.register_commands()
     assert app.ui.call.called
@@ -92,11 +91,10 @@ def test_bot_uses_dedicated_polling_session_without_unused_base64():
     import vds_bot.bot as bot_mod
 
     assert not hasattr(bot_mod, "base64")
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = MagicMock()
-    app.ui.session = requests.Session()
+    ui_mock = MagicMock()
+    ui_mock.session = requests.Session()
+    app = PcControlBotApp.create_for_tests(ui=ui_mock)
     app.polling_session = requests.Session()
-    app.offset = 0
     app.save_state = MagicMock()
     app.handle_update = MagicMock()
     try:
@@ -113,9 +111,8 @@ def test_bot_uses_dedicated_polling_session_without_unused_base64():
 
 
 def test_poll_updates_continues_remaining_updates_after_exception():
-    app = PcControlBotApp.__new__(PcControlBotApp)
+    app = PcControlBotApp.create_for_tests(offset=100)
     app.polling_session = MagicMock()
-    app.offset = 100
     app.save_state = MagicMock()
 
     fake_updates = [
@@ -141,26 +138,20 @@ def test_poll_updates_continues_remaining_updates_after_exception():
 
 
 def test_bot_ignores_group_commands_from_unauthorized_users():
-    bot = PcControlBotApp.__new__(PcControlBotApp)
-    bot.ui = MagicMock()
-    bot.mqtt = MagicMock()
-    bot.latest_media_state = None
-    bot._send_player_card = MagicMock()
+    bot = PcControlBotApp.create_for_tests(ui=MagicMock(), mqtt=MagicMock(), latest_media_state=None)
+    bot.player.send_player_card = MagicMock()
 
     bot.handle_message({
         "chat": {"id": -100999999, "type": "supergroup"},
         "from": {"id": 9999999},
         "text": "/player",
     })
-    bot._send_player_card.assert_not_called()
+    bot.player.send_player_card.assert_not_called()
 
 
 def test_bot_action_callback_does_not_overwrite_current_menu_view(monkeypatch):
     monkeypatch.setattr(bot_mod, "ALLOWED_USER_ID", 12345)
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.current_menu_view = "main"
-    app.allowed_user_id = 12345
-    app.ui = MagicMock()
+    app = PcControlBotApp.create_for_tests(ui=MagicMock(), allowed_user_id=12345, current_menu_view="main")
 
     callback = {
         "id": "cb1",
@@ -176,11 +167,12 @@ def test_bot_action_callback_does_not_overwrite_current_menu_view(monkeypatch):
 
 def test_bot_handle_callback_tolerates_none_message(monkeypatch):
     monkeypatch.setattr(bot_mod, "ALLOWED_USER_ID", 12345)
-    bot = PcControlBotApp.__new__(PcControlBotApp)
-    bot.allowed_user_id = 12345
-    bot.ui = MagicMock()
-    bot.current_menu_view = "menu"
-    bot.monitoring = MagicMock()
+    bot = PcControlBotApp.create_for_tests(
+        ui=MagicMock(),
+        monitoring=MagicMock(),
+        allowed_user_id=12345,
+        current_menu_view="menu",
+    )
     bot.save_state = MagicMock()
     bot._main_menu_markup = MagicMock(return_value={})
 
@@ -194,24 +186,23 @@ def test_bot_handle_callback_tolerates_none_message(monkeypatch):
 
 
 def test_scheduler_tick_discards_stale_scheduled_shutdown():
-    bot = PcControlBotApp.__new__(PcControlBotApp)
-    bot.ui = MagicMock()
-    bot.mqtt = MagicMock()
-    bot.monitoring = MagicMock()
-    bot.monitoring.telemetry_age.return_value = 100.0
-    bot.pending_screenshots = {}
-    bot.pending_shutdown_cmd_id = None
-    bot.scheduled_shutdown_ts = time.time() - 700.0
-    bot.last_schedule_attempt_at = 0.0
-    bot.last_dashboard_refresh_at = time.time()
-    bot.dashboard_refresh_interval = 60.0
+    monitoring = MagicMock()
+    monitoring.telemetry_age.return_value = 100.0
+    bot = PcControlBotApp.create_for_tests(
+        ui=MagicMock(),
+        mqtt=MagicMock(),
+        monitoring=monitoring,
+        scheduled_shutdown_ts=time.time() - 700.0,
+        last_dashboard_refresh_at=time.time(),
+        dashboard_refresh_interval=60.0,
+    )
     bot.save_state = MagicMock()
-    bot._request_shutdown = MagicMock()
+    bot.scheduler.request_shutdown = MagicMock()
 
-    bot.scheduler_tick()
+    bot.scheduler.scheduler_tick()
     assert bot.scheduled_shutdown_ts is None
     bot.save_state.assert_called_once()
-    bot._request_shutdown.assert_not_called()
+    bot.scheduler.request_shutdown.assert_not_called()
 
 
 def test_telegram_ui_configures_http_adapter_and_thread_local_sessions():
@@ -248,10 +239,7 @@ def test_telegram_ui_configures_http_adapter_and_thread_local_sessions():
 
 
 def test_bot_stop_closes_mqtt_and_telegram_sessions():
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.running = True
-    app.mqtt = MagicMock()
-    app.ui = MagicMock()
+    app = PcControlBotApp.create_for_tests(ui=MagicMock(), mqtt=MagicMock(), running=True)
     app._release_lock = MagicMock()
 
     app.stop()
@@ -591,8 +579,8 @@ def test_command_router_scheduled_shutdown_preempts_console_input():
     app.console_shell = "powershell"
 
     route_message(app, {"chat": {"id": 12345}, "from": {"id": 12345}, "text": "23:45", "message_id": 99})
-    assert app._show_shutdown_schedule_confirmation.called
-    assert not app.execute_console_command.called
+    assert app.scheduler.show_shutdown_schedule_confirmation.called
+    assert not app.console.execute_console_command.called
 
 
 def test_command_router_plain_shutdown_opens_shutdown_menu():
@@ -725,9 +713,7 @@ def test_poll_updates_sanitizes_telegram_token_in_error_log(caplog, monkeypatch)
 
     secret_token = "99887766:AAFF_SECRET_TOKEN_XYZ"
     monkeypatch.setattr(bot_mod, "TELEGRAM_TOKEN", secret_token)
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.offset = 0
-    app.ui = TelegramBotApi(secret_token)
+    app = PcControlBotApp.create_for_tests(ui=TelegramBotApi(secret_token))
     app.polling_session = MagicMock()
     app.polling_session.post.side_effect = RuntimeError(
         f"HTTPSConnectionPool(url='https://api.telegram.org/bot{secret_token}/getUpdates')"
@@ -741,15 +727,16 @@ def test_poll_updates_sanitizes_telegram_token_in_error_log(caplog, monkeypatch)
 
 
 def test_bot_stop_closes_polling_session_and_cancels_player_timer():
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.running = True
-    app.mqtt = MagicMock()
-    app._executor = MagicMock()
-    app.ui = MagicMock()
-    app.polling_session = MagicMock()
     mock_timer = MagicMock()
-    app._player_timer = mock_timer
-    app._player_timer_running = True
+    app = PcControlBotApp.create_for_tests(
+        ui=MagicMock(),
+        mqtt=MagicMock(),
+        executor=MagicMock(),
+        running=True,
+        _player_timer=mock_timer,
+        _player_timer_running=True,
+    )
+    app.polling_session = MagicMock()
 
     with patch.object(app, "_release_lock"):
         app.stop()

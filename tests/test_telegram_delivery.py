@@ -17,21 +17,20 @@ def test_slow_telegram_does_not_delay_next_mqtt_ack():
     ack_received = threading.Event()
     ui = TelegramBotApi("test")
     ui._send_message = MagicMock(side_effect=lambda *args: (started.set(), release.wait(3)))
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = ui
-    app.allowed_user_id = 123
-    app.monitoring = MagicMock()
-    app.monitoring.latest_telemetry = {}
-    app.monitoring.process_telemetry.return_value = ["alert"]
-    app._is_user_in_telegram_on_pc = lambda: False
-    app.power_flow = MagicMock()
-    app.power_flow.handle_ack.side_effect = lambda data: ack_received.set()
-    app.physical_btn = MagicMock()
-    app.state_lock = threading.RLock()
-    app.pending_console_cmds = {}
-    app.pending_telemetry_cmd_ids = {}
-    app.pending_antigravity_cmd_ids = {}
-    gateway = MqttGateway("offline", "offline", on_event_callback=app._on_mqtt_event_with_delivery)
+    monitoring = MagicMock()
+    monitoring.latest_telemetry = {}
+    monitoring.process_telemetry.return_value = ["alert"]
+    power_flow = MagicMock()
+    power_flow.handle_ack.side_effect = lambda data: ack_received.set()
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        allowed_user_id=123,
+        monitoring=monitoring,
+        power_flow=power_flow,
+        physical_btn=MagicMock(),
+    )
+    app.scheduler.is_user_in_telegram_on_pc = lambda: False
+    gateway = MqttGateway("offline", "offline", on_event_callback=app.mqtt_dispatcher.on_mqtt_event_with_delivery)
     app.mqtt = gateway
     gateway._dispatch_thread.start()
     try:
@@ -281,19 +280,17 @@ def test_slow_unlock_failure_message_does_not_block_next_ack(monkeypatch):
     flow.message_id = 55
     flow.pending_unlock_command_id = "first"
     flow.unlock_attempts = 1
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = ui
-    app.allowed_user_id = 123
-    app.mqtt = mqtt
-    app.power_flow = flow
-    app.physical_btn = MagicMock()
-    app.physical_btn.handle_ack.side_effect = lambda data, *args: next_ack.set() if data["id"] == "second" else None
-    app.state_lock = threading.RLock()
-    app.pending_console_cmds = {}
-    app.pending_telemetry_cmd_ids = {}
-    app.pending_antigravity_cmd_ids = {}
+    physical_btn = MagicMock()
+    physical_btn.handle_ack.side_effect = lambda data, *args: next_ack.set() if data["id"] == "second" else None
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        allowed_user_id=123,
+        mqtt=mqtt,
+        power_flow=flow,
+        physical_btn=physical_btn,
+    )
     app.save_state = MagicMock()
-    mqtt.on_event_callback = app._on_mqtt_event_with_delivery
+    mqtt.on_event_callback = app.mqtt_dispatcher.on_mqtt_event_with_delivery
     mqtt._dispatch_thread.start()
     try:
         mqtt._emit("ack", {"id": "first", "result": "failed", "data": {}})

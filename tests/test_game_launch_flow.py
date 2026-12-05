@@ -130,10 +130,7 @@ def test_bot_callback_flow_unlock_and_game():
     ui.send_message = MagicMock()
     ui.answer_callback = MagicMock()
     mqtt = MagicMock()
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = ui
-    app.mqtt = mqtt
-    app.power_flow = PowerFlowManager(ui, mqtt)
+    app = PcControlBotApp.create_for_tests(ui=ui, mqtt=mqtt, power_flow=PowerFlowManager(ui, mqtt), allowed_user_id=ALLOWED_USER_ID)
     app.save_state = MagicMock()
 
     call = {
@@ -169,10 +166,7 @@ def test_bot_callback_flow_game_choice():
     ui.send_message = MagicMock()
     ui.answer_callback = MagicMock()
     mqtt = MagicMock()
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = ui
-    app.mqtt = mqtt
-    app.power_flow = PowerFlowManager(ui, mqtt)
+    app = PcControlBotApp.create_for_tests(ui=ui, mqtt=mqtt, power_flow=PowerFlowManager(ui, mqtt), allowed_user_id=ALLOWED_USER_ID)
     app.save_state = MagicMock()
 
     call = {
@@ -196,10 +190,7 @@ def test_bot_callback_flow_game_vpn_sets_power_flow():
     ui = TelegramBotApi("token")
     ui.answer_callback = MagicMock()
     mqtt = MagicMock()
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = ui
-    app.mqtt = mqtt
-    app.power_flow = PowerFlowManager(ui, mqtt)
+    app = PcControlBotApp.create_for_tests(ui=ui, mqtt=mqtt, power_flow=PowerFlowManager(ui, mqtt), allowed_user_id=ALLOWED_USER_ID)
     app.save_state = MagicMock()
 
     with patch.object(app.power_flow, "set_auto_launch_game") as mock_set:
@@ -218,10 +209,7 @@ def test_bot_callback_press_esc():
     ui = TelegramBotApi("token")
     ui.answer_callback = MagicMock()
     mqtt = MagicMock()
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = ui
-    app.mqtt = mqtt
-    app.power_flow = PowerFlowManager(ui, mqtt)
+    app = PcControlBotApp.create_for_tests(ui=ui, mqtt=mqtt, power_flow=PowerFlowManager(ui, mqtt), allowed_user_id=ALLOWED_USER_ID)
     app.save_state = MagicMock()
 
     call = {
@@ -239,11 +227,13 @@ def test_bot_message_esc_command():
     ui = TelegramBotApi("token")
     ui.send_message = MagicMock()
     mqtt = MagicMock()
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.ui = ui
-    app.mqtt = mqtt
-    app.monitoring = MagicMock()
-    app.power_flow = PowerFlowManager(ui, mqtt)
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        monitoring=MagicMock(),
+        power_flow=PowerFlowManager(ui, mqtt),
+        allowed_user_id=ALLOWED_USER_ID,
+    )
     app.save_state = MagicMock()
 
     msg = {

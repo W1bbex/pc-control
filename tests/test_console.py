@@ -288,7 +288,7 @@ class TestConsoleApp(unittest.TestCase):
                 "stderr": "",
             },
         }
-        self.app._handle_console_ack(pending, ack_data)
+        self.app.console.handle_console_ack(pending, ack_data)
         # Should call send_message with message_id=100
         self.app.ui.send_message.assert_called()
         call_args = self.app.ui.send_message.call_args
@@ -317,7 +317,7 @@ class TestConsoleApp(unittest.TestCase):
                 "stderr": "",
             },
         }
-        self.app._handle_console_ack(pending, ack_data)
+        self.app.console.handle_console_ack(pending, ack_data)
         # Should call send_document because output > 3500 chars
         self.app.ui.send_document.assert_called_once()
         doc_args = self.app.ui.send_document.call_args
@@ -335,7 +335,7 @@ class TestConsoleApp(unittest.TestCase):
             "shell": "cmd",
             "started_at": time.time() - 60.0,
         }
-        self.app._on_mqtt_event("command_timeout", {"id": cmd_id})
+        self.app.mqtt_dispatcher.on_mqtt_event("command_timeout", {"id": cmd_id})
         self.assertNotIn(cmd_id, self.app.pending_console_cmds)
         args, _ = self.app.ui.send_message.call_args
         self.assertIn("Таймаут выполнения команды", args[1])
@@ -354,7 +354,7 @@ class TestConsoleApp(unittest.TestCase):
             "result": "failed",
             "data": "Process execution failed",
         }
-        self.app._handle_console_ack(pending, ack_data)
+        self.app.console.handle_console_ack(pending, ack_data)
         self.app.ui.send_message.assert_called()
         args, _ = self.app.ui.send_message.call_args
         self.assertIn("Process execution failed", args[1])

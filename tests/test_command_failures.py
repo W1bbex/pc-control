@@ -73,7 +73,7 @@ def test_invalid_led_preset_never_reaches_console():
     app = make_app()
     app.console_active_chat_id = 123
     route_message(app, {"chat": {"id": 123}, "from": {"id": 123}, "text": "подсветка неизвестная"})
-    app.execute_console_command.assert_not_called()
+    app.console.execute_console_command.assert_not_called()
     app.ui.send_message.assert_called_once()
 
 
@@ -96,16 +96,14 @@ def test_chart_send_failure_displays_error_with_history_navigation(monkeypatch):
 
 
 def test_heal_back_button_uses_view_from_normal_callback_entry():
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.allowed_user_id = 123
-    app.current_menu_view = "apps_menu"
-    app.ui = MagicMock()
-    app.ui.back_button.side_effect = lambda target: [{"text": "Назад", "callback_data": target}]
-    app.mqtt = MagicMock(desktop_status="online")
-    app.pending_antigravity_cmd_ids = {}
-    app.pending_cmd_timestamps = {}
-    app.state_lock = threading.RLock()
-    app.physical_btn = None
+    ui = MagicMock()
+    ui.back_button.side_effect = lambda target: [{"text": "Назад", "callback_data": target}]
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=MagicMock(desktop_status="online"),
+        allowed_user_id=123,
+        current_menu_view="apps_menu",
+    )
     app.handle_callback({"id": "cb", "data": "ag_heal", "from": {"id": 123}, "message": {"message_id": 42, "chat": {"id": 123}}})
     markup = app.ui.send_message.call_args.kwargs["reply_markup"]
     assert markup["inline_keyboard"][0][0]["callback_data"] == "apps_menu"

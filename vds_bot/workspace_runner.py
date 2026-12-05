@@ -187,43 +187,49 @@ def format_workspace_step_line(step, status_str):
 WORKSPACE_STEPS = get_workspace_steps("happ")
 
 
-class WorkspaceRunnerMixin:
-    """
-    Mixin for PcControlBotApp providing asynchronous workspace and gaming setup execution.
-    """
+class WorkspaceRunner:
+    """Service executing asynchronous workspace and gaming setup flows."""
 
-    def _stop_workspace_if_locked(self, chat_id, message_id):
-        if self.mqtt.system_status == "online" and self.mqtt.system_session == "unlocked":
+    def __init__(self, app):
+        self.app = app
+        self._workspace_start_lock = threading.Lock()
+        self._workspace_running = False
+
+    def stop_workspace_if_locked(self, chat_id, message_id):
+        app = self.app
+        if app.mqtt.system_status == "online" and app.mqtt.system_session == "unlocked":
             return False
         LOG.warning("Workspace cannot continue without a confirmed unlocked Windows session")
         button = {"text": "Разблокировать Windows", "style": "primary", "callback_data": "unlock_windows_manual"}
         if ICONS.get("lock"):
             button["icon_custom_emoji_id"] = ICONS["lock"]
-        self.ui.send_message(
+        app.ui.send_message(
             chat_id, "<b>Сетап не подтверждён</b>\n\nБот потерял подтверждение, что Windows разблокирована.",
             reply_markup={"inline_keyboard": [[button]]}, message_id=message_id,
         )
-        self.power_flow.reset_flow()
+        app.power_flow.reset_flow()
         return True
 
-    def _wait_event_or_cancel(self, event, timeout):
+    def wait_event_or_cancel(self, event, timeout):
+        app = self.app
         start = time.time()
         while time.time() - start < timeout:
-            if getattr(self, "workspace_cancel_event", threading.Event()).is_set():
+            if getattr(app, "workspace_cancel_event", threading.Event()).is_set():
                 return False
             if event.wait(timeout=0.5):
                 return True
         return False
 
-    def _update_workspace_card_ui(self):
-        msg_id = getattr(self, "workspace_card_msg_id", None)
+    def update_workspace_card_ui(self):
+        app = self.app
+        msg_id = getattr(app, "workspace_card_msg_id", None)
         if not msg_id:
             return
 
-        title = getattr(self, "current_scenario_title", None) or "Запуск рабочего сетапа..."
+        title = getattr(app, "current_scenario_title", None) or "Запуск рабочего сетапа..."
         lines = [
-            format_workspace_step_line(step, getattr(self, "app_statuses", {}).get(step["id"], "⏳ В очереди"))
-            for step in getattr(self, "current_workspace_steps", WORKSPACE_STEPS)
+            format_workspace_step_line(step, getattr(app, "app_statuses", {}).get(step["id"], "⏳ В очереди"))
+            for step in getattr(app, "current_workspace_steps", WORKSPACE_STEPS)
         ]
         text = f"<b>{title}</b>\n\n" + "\n".join(lines)
 
@@ -232,19 +238,18 @@ class WorkspaceRunnerMixin:
             cancel_btn["icon_custom_emoji_id"] = ICONS.get("cross")
         markup = {"inline_keyboard": [[cancel_btn]]}
 
-        target_user = getattr(self, "allowed_user_id", None)
-        self.ui.send_message(target_user, text, reply_markup=markup, message_id=msg_id)
+        target_user = getattr(app, "allowed_user_id", None)
+        app.ui.send_message(target_user, text, reply_markup=markup, message_id=msg_id)
 
     def start_async_workspace_setup(self, chat_id, card_message_id=None, workspace_id=None, vpn=None):
-        if not hasattr(self, "_workspace_start_lock"):
-            self._workspace_start_lock = threading.Lock()
+        app = self.app
         with self._workspace_start_lock:
-            if getattr(self, "_workspace_running", False):
+            if self._workspace_running:
                 LOG.warning("Workspace setup runner is already active, ignoring duplicate start request")
                 return
             self._workspace_running = True
 
-        selected_vpn = vpn or getattr(self, "chosen_vpn", None) or "incy"
+        selected_vpn = vpn or getattr(app, "chosen_vpn", None) or "incy"
 
         def _runner():
             try:
@@ -255,13 +260,14 @@ class WorkspaceRunnerMixin:
                     self.run_workspace_setup_steps(chat_id, card_message_id, workspace_id)
             except Exception:
                 LOG.exception("Workspace setup runner crashed unexpectedly")
-                if hasattr(self, "power_flow") and self.power_flow:
+                if hasattr(app, "power_flow") and app.power_flow:
                     try:
-                        self.power_flow.reset_flow()
+                        app.power_flow.reset_flow()
                     except Exception:
                         pass
             finally:
-                self._workspace_running = False
+                with self._workspace_start_lock:
+                    self._workspace_running = False
 
         threading.Thread(
             target=_runner,
@@ -279,36 +285,37 @@ class WorkspaceRunnerMixin:
         - Strict verification check: every step must be verified (no queued/unverified checkmarks).
         - Strict minimize_all ACK check: verifies minimize_all executed ACK before rendering final success!
         """
-        active_vpn = vpn or getattr(self, "chosen_vpn", None)
+        app = self.app
+        active_vpn = vpn or getattr(app, "chosen_vpn", None)
         if not active_vpn:
-            if hasattr(self, "happ_ready_event") and not hasattr(self, "vpn_ready_event"):
+            if hasattr(app, "happ_ready_event") and not hasattr(app, "vpn_ready_event"):
                 active_vpn = "happ"
             else:
                 active_vpn = "incy"
-        self.chosen_vpn = active_vpn
+        app.chosen_vpn = active_vpn
         steps = get_workspace_steps(active_vpn)
-        self.current_workspace_steps = steps
-        self.app_statuses = {step["id"]: "⏳ В очереди" for step in steps}
-        self.workspace_cancel_event.clear()
+        app.current_workspace_steps = steps
+        app.app_statuses = {step["id"]: "⏳ В очереди" for step in steps}
+        app.workspace_cancel_event.clear()
 
-        vpn_ev = getattr(self, "vpn_ready_event", None)
+        vpn_ev = getattr(app, "vpn_ready_event", None)
         if vpn_ev:
             vpn_ev.clear()
-        happ_ev = getattr(self, "happ_ready_event", None)
+        happ_ev = getattr(app, "happ_ready_event", None)
         if happ_ev:
             happ_ev.clear()
 
-        self.workspace_executed_event.clear()
-        self.minimize_ack_event.clear()
-        self.workspace_execution_result = None
-        self.workspace_execution_data = {}
-        self.minimize_ack_result = None
-        self.current_scenario_title = "Запуск рабочего сетапа..."
+        app.workspace_executed_event.clear()
+        app.minimize_ack_event.clear()
+        app.workspace_execution_result = None
+        app.workspace_execution_data = {}
+        app.minimize_ack_result = None
+        app.current_scenario_title = "Запуск рабочего сетапа..."
 
         def render_checklist():
             lines = [
-                format_workspace_step_line(step, self.app_statuses.get(step["id"], "⏳ В очереди"))
-                for step in self.current_workspace_steps
+                format_workspace_step_line(step, app.app_statuses.get(step["id"], "⏳ В очереди"))
+                for step in app.current_workspace_steps
             ]
             return "<b>Запуск рабочего сетапа...</b>\n\n" + "\n".join(lines)
 
@@ -317,28 +324,27 @@ class WorkspaceRunnerMixin:
             cancel_btn["icon_custom_emoji_id"] = ICONS.get("cross")
         markup = {"inline_keyboard": [[cancel_btn]]}
 
-        res = self.ui.send_message(chat_id, render_checklist(), reply_markup=markup, message_id=card_message_id)
+        res = app.ui.send_message(chat_id, render_checklist(), reply_markup=markup, message_id=card_message_id)
         msg_id = res["message_id"] if res and res.get("message_id") else card_message_id
-        self.workspace_card_msg_id = msg_id
-        if hasattr(self, "power_flow") and self.power_flow:
-            with getattr(self.power_flow, "_lock", threading.Lock()):
-                if not getattr(self.power_flow, "message_id", None):
-                    self.power_flow.message_id = msg_id
-            self.power_flow.workspace_card_msg_id = msg_id
+        app.workspace_card_msg_id = msg_id
+        if hasattr(app, "power_flow") and app.power_flow:
+            with getattr(app.power_flow, "_lock", threading.Lock()):
+                if not getattr(app.power_flow, "message_id", None):
+                    app.power_flow.message_id = msg_id
+            app.power_flow.workspace_card_msg_id = msg_id
 
         try:
-            # 0. Wait up to 15s for desktop agent to be online if needed
-            if self.mqtt.desktop_status != "online":
+            if app.mqtt.desktop_status != "online":
                 LOG.info("Desktop agent not online yet, waiting up to 15s...")
                 for _ in range(30):
-                    if self.workspace_cancel_event.is_set():
-                        self.power_flow.reset_flow()
+                    if app.workspace_cancel_event.is_set():
+                        app.power_flow.reset_flow()
                         return
-                    if self.mqtt.desktop_status == "online":
+                    if app.mqtt.desktop_status == "online":
                         break
                     time.sleep(0.5)
 
-            if self.mqtt.desktop_status != "online":
+            if app.mqtt.desktop_status != "online":
                 LOG.warning("Desktop agent still not online after 15s wait.")
                 error_text = render_checklist() + "\n\n<b>Desktop-агент не в сети.</b>\nWindows загружается или desktop-агент ещё не подключился к брокеру."
                 error_markup = {
@@ -347,18 +353,17 @@ class WorkspaceRunnerMixin:
                         [{"text": "Отмена", "style": "danger", "icon_custom_emoji_id": ICONS.get("cross"), "callback_data": "menu"}],
                     ]
                 }
-                self.ui.send_message(chat_id, error_text, reply_markup=error_markup, message_id=msg_id)
-                self.power_flow.reset_flow()
+                app.ui.send_message(chat_id, error_text, reply_markup=error_markup, message_id=msg_id)
+                app.power_flow.reset_flow()
                 return
 
-            if self._stop_workspace_if_locked(chat_id, msg_id):
+            if self.stop_workspace_if_locked(chat_id, msg_id):
                 return
 
-            # Issue launch_app command to agent.py
             ws_id = workspace_id or f"desk-ws-{int(time.time())}"
             cmd_id = f"desk-{uuid.uuid4().hex}"
-            self.active_workspace_cmd_id = cmd_id
-            sent_id = self.mqtt.publish_desktop_action(
+            app.active_workspace_cmd_id = cmd_id
+            sent_id = app.mqtt.publish_desktop_action(
                 "launch_app",
                 {"app": "Рабочий сетап", "workspace_id": ws_id, "vpn": active_vpn},
                 timeout=120,
@@ -373,27 +378,26 @@ class WorkspaceRunnerMixin:
                         [{"text": "Отмена", "style": "danger", "icon_custom_emoji_id": ICONS.get("cross"), "callback_data": "menu"}],
                     ]
                 }
-                self.ui.send_message(chat_id, error_text, reply_markup=error_markup, message_id=msg_id)
-                self.power_flow.reset_flow()
+                app.ui.send_message(chat_id, error_text, reply_markup=error_markup, message_id=msg_id)
+                app.power_flow.reset_flow()
                 return
 
-            # 1. Wait for Happ / INCY VPN readiness (up to 55 seconds)
-            vpn_event = getattr(self, "vpn_ready_event", None) or getattr(self, "happ_ready_event", None)
-            vpn_ready = self._wait_event_or_cancel(vpn_event, 55.0) if vpn_event else True
+            vpn_event = getattr(app, "vpn_ready_event", None) or getattr(app, "happ_ready_event", None)
+            vpn_ready = self.wait_event_or_cancel(vpn_event, 55.0) if vpn_event else True
 
-            if self.workspace_cancel_event.is_set():
+            if app.workspace_cancel_event.is_set():
                 LOG.info("Runner thread detected cancellation during VPN wait. Halting.")
-                self.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
-                self.power_flow.reset_flow()
+                app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
+                app.power_flow.reset_flow()
                 return
 
             vpn_step_id = "incy_vpn" if active_vpn == "incy" else "happ_vpn"
             vpn_name = "INCY" if active_vpn == "incy" else "Happ"
 
-            terminal_failure = self.workspace_execution_result not in (None, "executed")
-            if not terminal_failure and ((not vpn_ready and (vpn_event and not vpn_event.is_set())) or self.app_statuses.get(vpn_step_id) in ("❌", "❌ Ошибка VPN")):
-                self.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
-                self.app_statuses[vpn_step_id] = "❌ Ошибка VPN"
+            terminal_failure = app.workspace_execution_result not in (None, "executed")
+            if not terminal_failure and ((not vpn_ready and (vpn_event and not vpn_event.is_set())) or app.app_statuses.get(vpn_step_id) in ("❌", "❌ Ошибка VPN")):
+                app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
+                app.app_statuses[vpn_step_id] = "❌ Ошибка VPN"
                 error_text = render_checklist() + f"\n\n<b>Не удалось подтвердить подключение {vpn_name} (VPN).</b>\nЗапуск зависимых приложений отменён в целях безопасности."
                 error_markup = {
                     "inline_keyboard": [
@@ -404,20 +408,19 @@ class WorkspaceRunnerMixin:
                         ],
                     ]
                 }
-                self.ui.send_message(chat_id, error_text, reply_markup=error_markup, message_id=msg_id)
-                self.power_flow.reset_flow()
+                app.ui.send_message(chat_id, error_text, reply_markup=error_markup, message_id=msg_id)
+                app.power_flow.reset_flow()
                 return
 
-            # 2. Wait for full workspace scenario execution ACK from agent.py (up to 65 seconds)
-            ws_executed = self._wait_event_or_cancel(self.workspace_executed_event, 65.0)
+            ws_executed = self.wait_event_or_cancel(app.workspace_executed_event, 65.0)
 
-            if self.workspace_cancel_event.is_set():
+            if app.workspace_cancel_event.is_set():
                 LOG.info("Runner thread detected cancellation during workspace execution wait. Halting.")
-                self.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
-                self.power_flow.reset_flow()
+                app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
+                app.power_flow.reset_flow()
                 return
 
-            if getattr(self, "workspace_execution_result", None) == "cancelled":
+            if getattr(app, "workspace_execution_result", None) == "cancelled":
                 LOG.info("Desktop agent reported workspace execution cancelled.")
                 cancel_text = render_checklist() + "\n\n<b>Запуск рабочего сетапа отменён.</b>"
                 cancel_markup = {
@@ -426,15 +429,15 @@ class WorkspaceRunnerMixin:
                         [{"text": "Главное меню", "style": "primary", "icon_custom_emoji_id": ICONS.get("back"), "callback_data": "menu"}],
                     ]
                 }
-                self.ui.send_message(chat_id, cancel_text, reply_markup=cancel_markup, message_id=msg_id)
-                self.power_flow.reset_flow()
+                app.ui.send_message(chat_id, cancel_text, reply_markup=cancel_markup, message_id=msg_id)
+                app.power_flow.reset_flow()
                 return
 
-            if not ws_executed or self.workspace_execution_result != "executed":
-                self.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
+            if not ws_executed or app.workspace_execution_result != "executed":
+                app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
                 error_text = render_checklist() + "\n\n<b>Ошибка выполнения рабочего сетапа.</b>\nDesktop-агент сообщил о сбое или запуск превысил таймаут."
-                if self.workspace_execution_result:
-                    reason = self.workspace_execution_data.get("error") or self.workspace_execution_result
+                if app.workspace_execution_result:
+                    reason = app.workspace_execution_data.get("error") or app.workspace_execution_result
                     error_text += f"\nПричина: {html.escape(str(reason))}"
                 error_markup = {
                     "inline_keyboard": [
@@ -445,12 +448,11 @@ class WorkspaceRunnerMixin:
                         ],
                     ]
                 }
-                self.ui.send_message(chat_id, error_text, reply_markup=error_markup, message_id=msg_id)
-                self.power_flow.reset_flow()
+                app.ui.send_message(chat_id, error_text, reply_markup=error_markup, message_id=msg_id)
+                app.power_flow.reset_flow()
                 return
 
-            # 3. Strict verification check: every step must be strictly verified
-            unverified = [s["label"] for s in self.current_workspace_steps if self.app_statuses.get(s["id"]) != "✅"]
+            unverified = [s["label"] for s in app.current_workspace_steps if app.app_statuses.get(s["id"]) != "✅"]
             if unverified:
                 notice_text = render_checklist() + f"\n\n<b>Рабочий сетап завершён с неполным подтверждением.</b>\nНе подтверждены: {', '.join(unverified)}"
                 notice_markup = {
@@ -462,28 +464,26 @@ class WorkspaceRunnerMixin:
                         ],
                     ]
                 }
-                self.ui.send_message(chat_id, notice_text, reply_markup=notice_markup, message_id=msg_id)
-                self.power_flow.reset_flow()
+                app.ui.send_message(chat_id, notice_text, reply_markup=notice_markup, message_id=msg_id)
+                app.power_flow.reset_flow()
                 return
 
-            if self._stop_workspace_if_locked(chat_id, msg_id):
+            if self.stop_workspace_if_locked(chat_id, msg_id):
                 return
 
-            # 4. Standalone minimize_all and wait for ACK (only if not already minimized by agent)
-            already_minimized = self.workspace_execution_data.get("desktop_minimized") is True
+            already_minimized = app.workspace_execution_data.get("desktop_minimized") is True
             if not already_minimized:
                 min_cmd_id = f"desk-{uuid.uuid4().hex}"
-                self.pending_minimize_cmd_id = min_cmd_id
-                sent_id = self.mqtt.publish_desktop_action("minimize_all", {"verify_codex": True}, command_id=min_cmd_id)
-                min_ack_received = self._wait_event_or_cancel(self.minimize_ack_event, 10.0) if sent_id else False
+                app.pending_minimize_cmd_id = min_cmd_id
+                sent_id = app.mqtt.publish_desktop_action("minimize_all", {"verify_codex": True}, command_id=min_cmd_id)
+                min_ack_received = self.wait_event_or_cancel(app.minimize_ack_event, 10.0) if sent_id else False
 
-                if self.workspace_cancel_event.is_set():
+                if app.workspace_cancel_event.is_set():
                     LOG.info("Runner thread detected cancellation during minimize_all wait. Halting.")
-                    self.power_flow.reset_flow()
+                    app.power_flow.reset_flow()
                     return
 
-                # Check min_ack_received and minimize_ack_result strictly
-                if not min_ack_received or self.minimize_ack_result != "executed":
+                if not min_ack_received or app.minimize_ack_result != "executed":
                     notice_text = render_checklist() + "\n\n<b>Рабочий сетап запущен, но не удалось свернуть окна.</b>"
                     notice_markup = {
                         "inline_keyboard": [
@@ -494,14 +494,13 @@ class WorkspaceRunnerMixin:
                             ],
                         ]
                     }
-                    self.ui.send_message(chat_id, notice_text, reply_markup=notice_markup, message_id=msg_id)
-                    self.power_flow.reset_flow()
+                    app.ui.send_message(chat_id, notice_text, reply_markup=notice_markup, message_id=msg_id)
+                    app.power_flow.reset_flow()
                     return
 
-            if self._stop_workspace_if_locked(chat_id, msg_id):
+            if self.stop_workspace_if_locked(chat_id, msg_id):
                 return
 
-            # 5. Final Success (Only when minimize_all ACK executed!)
             final_text = render_checklist() + "\n\n<b>✅ Рабочий сетап успешно запущен!</b>\nВсе приложения открыты, VPN активен, окна свернуты."
             final_markup = {
                 "inline_keyboard": [
@@ -511,35 +510,35 @@ class WorkspaceRunnerMixin:
                     ],
                 ]
             }
-            self.ui.send_message(chat_id, final_text, reply_markup=final_markup, message_id=msg_id)
-            self.power_flow.reset_flow()
+            app.ui.send_message(chat_id, final_text, reply_markup=final_markup, message_id=msg_id)
+            app.power_flow.reset_flow()
         finally:
-            self.active_workspace_cmd_id = None
-            self.pending_minimize_cmd_id = None
+            app.active_workspace_cmd_id = None
+            app.pending_minimize_cmd_id = None
 
     def start_async_game_setup(self, chat_id, card_message_id=None, game="gta5", vpn=None, workspace_id=None):
-        if not hasattr(self, "_workspace_start_lock"):
-            self._workspace_start_lock = threading.Lock()
+        app = self.app
         with self._workspace_start_lock:
-            if getattr(self, "_workspace_running", False):
+            if self._workspace_running:
                 LOG.warning("Setup runner is already active, ignoring duplicate start request")
                 return
             self._workspace_running = True
 
-        selected_vpn = vpn or getattr(self, "chosen_vpn", None) or "incy"
+        selected_vpn = vpn or getattr(app, "chosen_vpn", None) or "incy"
 
         def _runner():
             try:
                 self.run_game_setup_steps(chat_id, card_message_id, game=game, vpn=selected_vpn, workspace_id=workspace_id)
             except Exception:
                 LOG.exception("Game setup runner crashed unexpectedly")
-                if hasattr(self, "power_flow") and self.power_flow:
+                if hasattr(app, "power_flow") and app.power_flow:
                     try:
-                        self.power_flow.reset_flow()
+                        app.power_flow.reset_flow()
                     except Exception:
                         pass
             finally:
-                self._workspace_running = False
+                with self._workspace_start_lock:
+                    self._workspace_running = False
 
         threading.Thread(
             target=_runner,
@@ -548,33 +547,34 @@ class WorkspaceRunnerMixin:
         ).start()
 
     def run_game_setup_steps(self, chat_id, card_message_id=None, game="gta5", vpn=None, workspace_id=None):
-        active_vpn = vpn or getattr(self, "chosen_vpn", None) or "incy"
-        self.chosen_vpn = active_vpn
+        app = self.app
+        active_vpn = vpn or getattr(app, "chosen_vpn", None) or "incy"
+        app.chosen_vpn = active_vpn
         g_info = GAME_INFO.get(game, GAME_INFO["gta5"])
         game_name = g_info["name"]
         scenario_name = g_info["scenario"]
 
         steps = get_game_steps(game, active_vpn)
-        self.current_workspace_steps = steps
-        self.app_statuses = {step["id"]: "⏳ В очереди" for step in steps}
-        self.workspace_cancel_event.clear()
+        app.current_workspace_steps = steps
+        app.app_statuses = {step["id"]: "⏳ В очереди" for step in steps}
+        app.workspace_cancel_event.clear()
 
-        vpn_ev = getattr(self, "vpn_ready_event", None)
+        vpn_ev = getattr(app, "vpn_ready_event", None)
         if vpn_ev:
             vpn_ev.clear()
-        happ_ev = getattr(self, "happ_ready_event", None)
+        happ_ev = getattr(app, "happ_ready_event", None)
         if happ_ev:
             happ_ev.clear()
 
-        self.workspace_executed_event.clear()
-        self.workspace_execution_result = None
-        self.workspace_execution_data = {}
-        self.current_scenario_title = f"{scenario_name}..."
+        app.workspace_executed_event.clear()
+        app.workspace_execution_result = None
+        app.workspace_execution_data = {}
+        app.current_scenario_title = f"{scenario_name}..."
 
         def render_checklist():
             lines = [
-                format_workspace_step_line(step, self.app_statuses.get(step["id"], "⏳ В очереди"))
-                for step in self.current_workspace_steps
+                format_workspace_step_line(step, app.app_statuses.get(step["id"], "⏳ В очереди"))
+                for step in app.current_workspace_steps
             ]
             return f"<b>{scenario_name}...</b>\n\n" + "\n".join(lines)
 
@@ -583,28 +583,27 @@ class WorkspaceRunnerMixin:
             cancel_btn["icon_custom_emoji_id"] = ICONS.get("cross")
         markup = {"inline_keyboard": [[cancel_btn]]}
 
-        res = self.ui.send_message(chat_id, render_checklist(), reply_markup=markup, message_id=card_message_id)
+        res = app.ui.send_message(chat_id, render_checklist(), reply_markup=markup, message_id=card_message_id)
         msg_id = res["message_id"] if res and res.get("message_id") else card_message_id
-        self.workspace_card_msg_id = msg_id
-        if hasattr(self, "power_flow") and self.power_flow:
-            with getattr(self.power_flow, "_lock", threading.Lock()):
-                if not getattr(self.power_flow, "message_id", None):
-                    self.power_flow.message_id = msg_id
-            self.power_flow.workspace_card_msg_id = msg_id
+        app.workspace_card_msg_id = msg_id
+        if hasattr(app, "power_flow") and app.power_flow:
+            with getattr(app.power_flow, "_lock", threading.Lock()):
+                if not getattr(app.power_flow, "message_id", None):
+                    app.power_flow.message_id = msg_id
+            app.power_flow.workspace_card_msg_id = msg_id
 
         try:
-            # 0. Wait up to 15s for desktop agent to be online
-            if self.mqtt.desktop_status != "online":
+            if app.mqtt.desktop_status != "online":
                 LOG.info("Desktop agent not online yet, waiting up to 15s...")
                 for _ in range(30):
-                    if self.workspace_cancel_event.is_set():
-                        self.power_flow.reset_flow()
+                    if app.workspace_cancel_event.is_set():
+                        app.power_flow.reset_flow()
                         return
-                    if self.mqtt.desktop_status == "online":
+                    if app.mqtt.desktop_status == "online":
                         break
                     time.sleep(0.5)
 
-            if self.mqtt.desktop_status != "online":
+            if app.mqtt.desktop_status != "online":
                 LOG.warning("Desktop agent still not online after 15s wait.")
                 error_text = render_checklist() + "\n\n<b>Desktop-агент не в сети.</b>\nWindows загружается или desktop-агент ещё не подключился к брокеру."
                 error_markup = {
@@ -613,18 +612,17 @@ class WorkspaceRunnerMixin:
                         [{"text": "Отмена", "style": "danger", "icon_custom_emoji_id": ICONS.get("cross"), "callback_data": "menu"}],
                     ]
                 }
-                self.ui.send_message(chat_id, error_text, reply_markup=error_markup, message_id=msg_id)
-                self.power_flow.reset_flow()
+                app.ui.send_message(chat_id, error_text, reply_markup=error_markup, message_id=msg_id)
+                app.power_flow.reset_flow()
                 return
 
-            if self._stop_workspace_if_locked(chat_id, msg_id):
+            if self.stop_workspace_if_locked(chat_id, msg_id):
                 return
 
-            # 1. Issue launch_app command to agent.py
             ws_id = workspace_id or f"game-ws-{int(time.time())}"
             cmd_id = f"desk-{uuid.uuid4().hex}"
-            self.active_workspace_cmd_id = cmd_id
-            sent_id = self.mqtt.publish_desktop_action(
+            app.active_workspace_cmd_id = cmd_id
+            sent_id = app.mqtt.publish_desktop_action(
                 "launch_app",
                 {"app": scenario_name, "workspace_id": ws_id, "vpn": active_vpn},
                 timeout=120,
@@ -639,27 +637,26 @@ class WorkspaceRunnerMixin:
                         [{"text": "Отмена", "style": "danger", "icon_custom_emoji_id": ICONS.get("cross"), "callback_data": "menu"}],
                     ]
                 }
-                self.ui.send_message(chat_id, error_text, reply_markup=error_markup, message_id=msg_id)
-                self.power_flow.reset_flow()
+                app.ui.send_message(chat_id, error_text, reply_markup=error_markup, message_id=msg_id)
+                app.power_flow.reset_flow()
                 return
 
-            # 2. Wait for Happ / INCY VPN readiness
-            vpn_event = getattr(self, "vpn_ready_event", None) or getattr(self, "happ_ready_event", None)
-            vpn_ready = self._wait_event_or_cancel(vpn_event, 55.0) if vpn_event else True
+            vpn_event = getattr(app, "vpn_ready_event", None) or getattr(app, "happ_ready_event", None)
+            vpn_ready = self.wait_event_or_cancel(vpn_event, 55.0) if vpn_event else True
 
-            if self.workspace_cancel_event.is_set():
+            if app.workspace_cancel_event.is_set():
                 LOG.info("Runner thread detected cancellation during VPN wait. Halting.")
-                self.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
-                self.power_flow.reset_flow()
+                app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
+                app.power_flow.reset_flow()
                 return
 
             vpn_step_id = "incy_vpn" if active_vpn == "incy" else "happ_vpn"
             vpn_name = "INCY" if active_vpn == "incy" else "Happ"
 
-            terminal_failure = self.workspace_execution_result not in (None, "executed")
-            if not terminal_failure and ((not vpn_ready and (vpn_event and not vpn_event.is_set())) or self.app_statuses.get(vpn_step_id) in ("❌", "❌ Ошибка VPN")):
-                self.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
-                self.app_statuses[vpn_step_id] = "❌ Ошибка VPN"
+            terminal_failure = app.workspace_execution_result not in (None, "executed")
+            if not terminal_failure and ((not vpn_ready and (vpn_event and not vpn_event.is_set())) or app.app_statuses.get(vpn_step_id) in ("❌", "❌ Ошибка VPN")):
+                app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
+                app.app_statuses[vpn_step_id] = "❌ Ошибка VPN"
                 error_text = render_checklist() + f"\n\n<b>Не удалось подтвердить подключение {vpn_name} (VPN).</b>\nЗапуск игры отменён в целях безопасности."
                 error_markup = {
                     "inline_keyboard": [
@@ -670,20 +667,19 @@ class WorkspaceRunnerMixin:
                         ],
                     ]
                 }
-                self.ui.send_message(chat_id, error_text, reply_markup=error_markup, message_id=msg_id)
-                self.power_flow.reset_flow()
+                app.ui.send_message(chat_id, error_text, reply_markup=error_markup, message_id=msg_id)
+                app.power_flow.reset_flow()
                 return
 
-            # 3. Wait for full execution ACK from agent.py (up to 65 seconds)
-            ws_executed = self._wait_event_or_cancel(self.workspace_executed_event, 65.0)
+            ws_executed = self.wait_event_or_cancel(app.workspace_executed_event, 65.0)
 
-            if self.workspace_cancel_event.is_set():
+            if app.workspace_cancel_event.is_set():
                 LOG.info("Runner thread detected cancellation during game execution wait. Halting.")
-                self.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
-                self.power_flow.reset_flow()
+                app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
+                app.power_flow.reset_flow()
                 return
 
-            if getattr(self, "workspace_execution_result", None) == "cancelled":
+            if getattr(app, "workspace_execution_result", None) == "cancelled":
                 LOG.info("Desktop agent reported game execution cancelled.")
                 cancel_text = render_checklist() + f"\n\n<b>Запуск {game_name} отменён.</b>"
                 cancel_markup = {
@@ -692,15 +688,15 @@ class WorkspaceRunnerMixin:
                         [{"text": "Главное меню", "style": "primary", "icon_custom_emoji_id": ICONS.get("back"), "callback_data": "menu"}],
                     ]
                 }
-                self.ui.send_message(chat_id, cancel_text, reply_markup=cancel_markup, message_id=msg_id)
-                self.power_flow.reset_flow()
+                app.ui.send_message(chat_id, cancel_text, reply_markup=cancel_markup, message_id=msg_id)
+                app.power_flow.reset_flow()
                 return
 
-            if not ws_executed or self.workspace_execution_result != "executed":
-                self.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
+            if not ws_executed or app.workspace_execution_result != "executed":
+                app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
                 error_text = render_checklist() + f"\n\n<b>Ошибка запуска {game_name}.</b>\nDesktop-агент сообщил о сбое или запуск превысил таймаут."
-                if self.workspace_execution_result:
-                    reason = self.workspace_execution_data.get("error") or self.workspace_execution_result
+                if app.workspace_execution_result:
+                    reason = app.workspace_execution_data.get("error") or app.workspace_execution_result
                     error_text += f"\nПричина: {html.escape(str(reason))}"
                 error_markup = {
                     "inline_keyboard": [
@@ -711,12 +707,11 @@ class WorkspaceRunnerMixin:
                         ],
                     ]
                 }
-                self.ui.send_message(chat_id, error_text, reply_markup=error_markup, message_id=msg_id)
-                self.power_flow.reset_flow()
+                app.ui.send_message(chat_id, error_text, reply_markup=error_markup, message_id=msg_id)
+                app.power_flow.reset_flow()
                 return
 
-            # 4. Strict verification check: every step must be strictly verified
-            unverified = [s["label"] for s in self.current_workspace_steps if self.app_statuses.get(s["id"]) != "✅"]
+            unverified = [s["label"] for s in app.current_workspace_steps if app.app_statuses.get(s["id"]) != "✅"]
             if unverified:
                 notice_text = render_checklist() + f"\n\n<b>Игровой сетап завершён с неполным подтверждением.</b>\nНе подтверждены: {', '.join(unverified)}"
                 notice_markup = {
@@ -728,14 +723,13 @@ class WorkspaceRunnerMixin:
                         ],
                     ]
                 }
-                self.ui.send_message(chat_id, notice_text, reply_markup=notice_markup, message_id=msg_id)
-                self.power_flow.reset_flow()
+                app.ui.send_message(chat_id, notice_text, reply_markup=notice_markup, message_id=msg_id)
+                app.power_flow.reset_flow()
                 return
 
-            if self._stop_workspace_if_locked(chat_id, msg_id):
+            if self.stop_workspace_if_locked(chat_id, msg_id):
                 return
 
-            # 5. Final Success!
             final_text = (
                 render_checklist()
                 + f"\n\n<b>✅ Игровой сетап успешно запущен!</b>\n"
@@ -752,8 +746,8 @@ class WorkspaceRunnerMixin:
                     ],
                 ]
             }
-            self.ui.send_message(chat_id, final_text, reply_markup=final_markup, message_id=msg_id)
-            self.power_flow.reset_flow()
+            app.ui.send_message(chat_id, final_text, reply_markup=final_markup, message_id=msg_id)
+            app.power_flow.reset_flow()
         finally:
-            self.active_workspace_cmd_id = None
-            self.pending_minimize_cmd_id = None
+            app.active_workspace_cmd_id = None
+            app.pending_minimize_cmd_id = None

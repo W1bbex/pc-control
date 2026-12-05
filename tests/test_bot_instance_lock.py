@@ -36,7 +36,7 @@ def _acquire_in_process(path, start, release, results, reads=None, first=None, s
             return real_path.unlink(**kwargs)
 
     bot_mod.LOCK_PATH = CoordinatedPath()
-    app = bot_mod.PcControlBotApp.__new__(bot_mod.PcControlBotApp)
+    app = bot_mod.PcControlBotApp.create_for_tests()
     assert start.wait(timeout=10)
     try:
         app._acquire_lock()

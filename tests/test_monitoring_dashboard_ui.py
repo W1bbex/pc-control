@@ -192,9 +192,7 @@ def test_settings_menu_markup_contains_submenus():
 
 
 def test_is_user_in_telegram_on_pc():
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.mqtt = MagicMock()
-    app.monitoring = MagicMock()
+    app = PcControlBotApp.create_for_tests(mqtt=MagicMock(), monitoring=MagicMock())
 
     app.mqtt.system_session = "unlocked"
     app.monitoring.telemetry_age.return_value = 5.0
@@ -202,61 +200,59 @@ def test_is_user_in_telegram_on_pc():
         "active_application": "AyuGram.exe",
         "idle_seconds": 10,
     }
-    assert app._is_user_in_telegram_on_pc() is True
+    assert app.scheduler.is_user_in_telegram_on_pc() is True
 
     app.monitoring.latest_telemetry["active_application"] = "telegram.exe"
-    assert app._is_user_in_telegram_on_pc() is True
+    assert app.scheduler.is_user_in_telegram_on_pc() is True
 
     app.monitoring.latest_telemetry["active_application"] = "chrome.exe"
-    assert app._is_user_in_telegram_on_pc() is False
+    assert app.scheduler.is_user_in_telegram_on_pc() is False
 
     app.monitoring.latest_telemetry["active_application"] = "AyuGram.exe"
     app.mqtt.system_session = "locked"
-    assert app._is_user_in_telegram_on_pc() is False
+    assert app.scheduler.is_user_in_telegram_on_pc() is False
 
     app.mqtt.system_session = "unlocked"
     app.monitoring.latest_telemetry["idle_seconds"] = 600
-    assert app._is_user_in_telegram_on_pc() is False
+    assert app.scheduler.is_user_in_telegram_on_pc() is False
 
     app.monitoring.latest_telemetry["idle_seconds"] = 10
     app.monitoring.telemetry_age.return_value = 45.0
-    assert app._is_user_in_telegram_on_pc() is False
+    assert app.scheduler.is_user_in_telegram_on_pc() is False
 
     app.mqtt.system_session = "unknown"
     app.mqtt.desktop_status = "online"
     app.monitoring.telemetry_age.return_value = 5.0
-    assert app._is_user_in_telegram_on_pc() is True
+    assert app.scheduler.is_user_in_telegram_on_pc() is True
 
 
 def test_dashboard_auto_refresh_every_10s():
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.mqtt = MagicMock()
-    app.monitoring = MagicMock()
-    app.ui = MagicMock()
+    app = PcControlBotApp.create_for_tests(
+        mqtt=MagicMock(),
+        monitoring=MagicMock(),
+        ui=MagicMock(),
+        active_main_menu_message_id=999,
+        current_menu_view="main",
+        last_dashboard_auto_refresh=100.0,
+    )
     app._main_menu_markup = MagicMock(return_value={"inline_keyboard": []})
-    app.latest_media_state = {}
-
-    app.active_main_menu_message_id = 999
-    app.current_menu_view = "main"
-    app.last_dashboard_auto_refresh = 100.0
-
-    app._is_user_in_telegram_on_pc = MagicMock(return_value=True)
+    app.scheduler.is_user_in_telegram_on_pc = MagicMock(return_value=True)
     app.monitoring.dashboard_text.return_value = "Dashboard Updated"
 
-    app._check_dashboard_auto_refresh(105.0)
+    app.scheduler.check_dashboard_auto_refresh(105.0)
     assert app.ui.send_message.call_count == 0
 
-    app._check_dashboard_auto_refresh(110.1)
+    app.scheduler.check_dashboard_auto_refresh(110.1)
     assert app.ui.send_message.call_count == 1
     assert app.last_dashboard_auto_refresh == 110.1
 
-    app._is_user_in_telegram_on_pc.return_value = False
-    app._check_dashboard_auto_refresh(125.0)
+    app.scheduler.is_user_in_telegram_on_pc.return_value = False
+    app.scheduler.check_dashboard_auto_refresh(125.0)
     assert app.ui.send_message.call_count == 1
 
-    app._is_user_in_telegram_on_pc.return_value = True
+    app.scheduler.is_user_in_telegram_on_pc.return_value = True
     app.current_menu_view = "settings_menu"
-    app._check_dashboard_auto_refresh(135.0)
+    app.scheduler.check_dashboard_auto_refresh(135.0)
     assert app.ui.send_message.call_count == 1
 
 
@@ -333,25 +329,23 @@ def test_dashboard_uses_telegram_icon_until_ayugram_icon_syncs(tmp_path):
 
 
 def test_dashboard_auto_refresh_every_5s_in_pc_control_chat():
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.mqtt = MagicMock()
-    app.monitoring = MagicMock()
-    app.ui = MagicMock()
+    app = PcControlBotApp.create_for_tests(
+        mqtt=MagicMock(),
+        monitoring=MagicMock(),
+        ui=MagicMock(),
+        active_main_menu_message_id=999,
+        current_menu_view="main",
+        last_dashboard_auto_refresh=100.0,
+    )
     app._main_menu_markup = MagicMock(return_value={"inline_keyboard": []})
-    app.latest_media_state = {}
-
-    app.active_main_menu_message_id = 999
-    app.current_menu_view = "main"
-    app.last_dashboard_auto_refresh = 100.0
-
-    app._is_user_in_telegram_on_pc = MagicMock(return_value=True)
+    app.scheduler.is_user_in_telegram_on_pc = MagicMock(return_value=True)
     app.monitoring.latest_telemetry = {"in_pc_control_chat": True}
     app.monitoring.dashboard_text.return_value = "Dashboard Fast"
 
-    app._check_dashboard_auto_refresh(104.0)
+    app.scheduler.check_dashboard_auto_refresh(104.0)
     assert app.ui.send_message.call_count == 0
 
-    app._check_dashboard_auto_refresh(105.1)
+    app.scheduler.check_dashboard_auto_refresh(105.1)
     assert app.ui.send_message.call_count == 1
     assert app.last_dashboard_auto_refresh == 105.1
 
@@ -543,18 +537,18 @@ def test_apps_menu_navigation_prevents_dashboard_auto_refresh(monkeypatch):
     import vds_bot.bot as bot_mod
 
     monkeypatch.setattr(bot_mod, "ALLOWED_USER_ID", 12345)
-    app = PcControlBotApp.__new__(PcControlBotApp)
-    app.allowed_user_id = 12345
-    app.ui = MagicMock()
-    app.monitoring = MagicMock()
-    app.power_flow = MagicMock()
-    app.mqtt = MagicMock()
-    app.workspace_cancel_event = MagicMock()
-    app.active_main_menu_message_id = 999
-    app.current_menu_view = "main"
-    app.last_dashboard_auto_refresh = 100.0
+    app = PcControlBotApp.create_for_tests(
+        allowed_user_id=12345,
+        ui=MagicMock(),
+        monitoring=MagicMock(),
+        power_flow=MagicMock(),
+        mqtt=MagicMock(),
+        active_main_menu_message_id=999,
+        current_menu_view="main",
+        last_dashboard_auto_refresh=100.0,
+    )
     app._main_menu_markup = MagicMock(return_value={"inline_keyboard": []})
-    app._is_user_in_telegram_on_pc = MagicMock(return_value=True)
+    app.scheduler.is_user_in_telegram_on_pc = MagicMock(return_value=True)
     app.monitoring.latest_telemetry = {"in_pc_control_chat": True}
 
     call = {
@@ -567,7 +561,7 @@ def test_apps_menu_navigation_prevents_dashboard_auto_refresh(monkeypatch):
     assert app.current_menu_view == "apps_menu"
 
     app.ui.send_message.reset_mock()
-    app._check_dashboard_auto_refresh(115.0)
+    app.scheduler.check_dashboard_auto_refresh(115.0)
     assert app.ui.send_message.call_count == 0
 
     call_launch = {
@@ -580,7 +574,7 @@ def test_apps_menu_navigation_prevents_dashboard_auto_refresh(monkeypatch):
     app.handle_callback(call_launch)
     assert app.current_menu_view == "apps_menu"
 
-    app._check_dashboard_auto_refresh(130.0)
+    app.scheduler.check_dashboard_auto_refresh(130.0)
     assert app.ui.send_message.call_count == 0
 
     call_back = {
