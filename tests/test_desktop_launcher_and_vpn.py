@@ -697,3 +697,246 @@ def test_chatgpt_configured_in_apps_and_workspace_steps():
     assert chatgpt_step is not None
     assert "ChatGPT" in chatgpt_step.get("label", "")
     assert "chatgpt.exe" in [t.lower() for t in chatgpt_step.get("verification", {}).get("targets", [])]
+
+
+def test_launcher_respects_connect_vpn_false_for_incy():
+    """Verify launcher does not invoke INCY VPN when connect_vpn=False."""
+    class DummyLauncher(LauncherMixin):
+        def __init__(self):
+            self.config = {
+                "apps": {"INCY": "C:\\Program Files\\INCY\\incy.exe"},
+                "scenarios": {},
+            }
+            self.connect_incy_vpn = MagicMock()
+
+    dl = DummyLauncher()
+    with patch("shutil.which", return_value="C:\\Program Files\\INCY\\incy.exe"), patch(
+        "pathlib.Path.exists", return_value=True
+    ), patch("subprocess.Popen") as mock_popen, patch("psutil.process_iter", return_value=[]):
+        mock_proc = MagicMock()
+        mock_proc.poll.return_value = None
+        mock_popen.return_value = mock_proc
+
+        dl.launch_app("INCY", connect_vpn=False)
+        dl.connect_incy_vpn.assert_not_called()
+
+def test_vpn_manager_switch_server_returns_immediately_when_exe_missing():
+    """Verify switch_next_incy_server returns error immediately without 25s polling when exe missing."""
+    mgr = VpnManagerMixin()
+    mgr._get_incy_lock = lambda: threading.Lock()
+    mgr.get_incy_servers = MagicMock(return_value=[{"id": "101", "name": "NL-1", "latency": 50}])
+    mgr._stop_incy_processes = MagicMock()
+    mgr._load_incy_preferences = MagicMock(return_value={"selectedServerId": "101"})
+    mgr._write_incy_preferences_atomic = MagicMock()
+    mgr.check_incy_vpn_active = MagicMock(return_value=False)
+    mgr.config = {"apps": {"INCY": "C:\\Missing\\incy.exe"}}
+
+    start = time.monotonic()
+    with patch("pathlib.Path.exists", return_value=False):
+        res = mgr.switch_next_incy_server(target_server_id="101")
+        elapsed = time.monotonic() - start
+        assert elapsed < 2.0
+        assert res["success"] is False
+        assert "not found" in res["error"]
+
+def test_launcher_verifies_configured_targets():
+    """Verify launcher verifies that configured target process names are present."""
+    class DummyLauncher(LauncherMixin):
+        def __init__(self):
+            self.config = {
+                "scenarios": {
+                    "test_scen": {
+                        "steps": [{
+                            "id": "test_app",
+                            "label": "Test App",
+                            "command": ["launch.exe"],
+                            "verification": {"type": "process_name", "targets": ["target_app.exe"], "timeout": 0.1},
+                        }]
+                    }
+                }
+            }
+
+    dl = DummyLauncher()
+    fake_proc = MagicMock()
+    fake_proc.poll.return_value = None  # Wrapper process is still alive
+
+    # But psutil process_iter does NOT have target app
+    with patch("psutil.process_iter", return_value=[]), patch("time.sleep"), patch(
+        "subprocess.Popen", return_value=fake_proc
+    ), patch("shutil.which", return_value="C:\\launch.exe"):
+        res = dl.launch_app("test_scen")
+        # Since target_app.exe is not in psutil, it must fail verification
+        assert res["success"] is False
+        assert "test_app" not in res.get("verified_steps", [])
+        assert res.get("failed_step") == "test_app"
+
+def test_launcher_registers_cancel_event_for_single_app():
+    """Verify launcher registers cancel_event in workspace_cancellations for single app launch."""
+    class DummyLauncher(LauncherMixin):
+        def __init__(self):
+            self.config = {"apps": {"TestApp": "C:\\test.exe"}}
+            self.workspace_lock = threading.Lock()
+            self.workspace_cancellations = {}
+
+    dl = DummyLauncher()
+    registered = []
+
+    with patch("shutil.which", return_value="C:\\test.exe"), patch("pathlib.Path.exists", return_value=True), patch(
+        "subprocess.Popen"
+    ) as mock_popen, patch("psutil.process_iter", return_value=[]):
+        def check_cancellation(*args, **kwargs):
+            registered.append(list(dl.workspace_cancellations.keys()))
+            m = MagicMock()
+            m.poll.return_value = 0
+            return m
+
+        mock_popen.side_effect = check_cancellation
+        dl.launch_app("TestApp", workspace_id="ws_single_99")
+
+    assert "ws_single_99" in registered[0]
+    # In finally block, it cleans up
+    assert "ws_single_99" not in dl.workspace_cancellations
+
+def test_vpn_and_hardware_locks_thread_safe_init():
+    """Verify _get_incy_lock and _get_net_state_lock return valid locks under concurrent access."""
+    from desktop.vpn_manager import VpnManagerMixin
+    from system.hardware_monitor import HardwareMonitorMixin
+
+    vpn_inst = VpnManagerMixin()
+    hw_inst = HardwareMonitorMixin()
+
+    incy_locks = []
+    net_locks = []
+
+    def _worker():
+        incy_locks.append(vpn_inst._get_incy_lock())
+        net_locks.append(hw_inst._get_net_state_lock())
+
+    threads = [threading.Thread(target=_worker) for _ in range(10)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert all(lock is incy_locks[0] for lock in incy_locks)
+    assert all(lock is net_locks[0] for lock in net_locks)
+
+def test_vpn_manager_connect_incy_does_not_hold_lock_during_network_probe():
+    """Verify connect_incy_vpn does not hold _get_incy_lock while performing network probe."""
+    from desktop.vpn_manager import VpnManagerMixin
+
+    vpn = VpnManagerMixin()
+    vpn.config = {"vpn_ready_delay_seconds": 1}
+
+    lock_held_during_probe = None
+
+    def probe_wrapper(*args, **kwargs):
+        nonlocal lock_held_during_probe
+        lock = vpn._get_incy_lock()
+        if hasattr(lock, "_is_owned"):
+            lock_held_during_probe = lock._is_owned()
+        else:
+            acquired = lock.acquire(blocking=False)
+            if acquired:
+                lock.release()
+                lock_held_during_probe = False
+            else:
+                lock_held_during_probe = True
+        return True
+
+    vpn.check_incy_vpn_active = probe_wrapper
+    res = vpn.connect_incy_vpn(verify_google=False)
+    assert res.get("verified") is True
+    assert lock_held_during_probe is False
+
+def test_vpn_manager_switch_next_server_superseded_by_newer_request():
+    """Verify an active switch_next_incy_server wait loop aborts if superseded by a newer server switch."""
+    from desktop.vpn_manager import VpnManagerMixin
+
+    vpn = VpnManagerMixin()
+    vpn.config = {}
+    servers = [{"id": "s1", "name": "Server 1", "latency": 50}, {"id": "s2", "name": "Server 2", "latency": 60}]
+    vpn.get_incy_servers = MagicMock(return_value=servers)
+    vpn._stop_incy_processes = MagicMock()
+    vpn._load_incy_preferences = MagicMock(return_value={"selectedServerId": "s1"})
+    vpn._write_incy_preferences_atomic = MagicMock()
+    vpn.check_incy_vpn_active = MagicMock(return_value=False)
+
+    with patch("subprocess.Popen"), patch("pathlib.Path.exists", return_value=True):
+        result_holder = []
+        def _run_switch():
+            res = vpn.switch_next_incy_server(target_server_id="s2")
+            result_holder.append(res)
+
+        t = threading.Thread(target=_run_switch)
+        t.start()
+        time.sleep(0.1)
+
+        # Trigger switch 2 which increments _incy_generation
+        vpn.switch_next_incy_server(target_server_id="s1")
+        t.join(timeout=2.0)
+
+        assert len(result_holder) == 1
+        assert result_holder[0]["success"] is False
+        assert "Superseded" in result_holder[0]["error"]
+
+def test_desktop_launcher_cancel_event_returns_cancelled_reason():
+    """Verify launch_app returns reason='cancelled' when cancel_event is triggered during step verification."""
+    from desktop.launcher import LauncherMixin
+
+    class DummyLauncher(LauncherMixin):
+        def __init__(self):
+            self.config = {
+                "apps": {
+                    "TestApp": [r"C:\Windows\notepad.exe"]
+                }
+            }
+            self.workspace_cancellations = {}
+            self.workspace_lock = threading.Lock()
+
+    launcher = DummyLauncher()
+    ws_id = "ws-cancel-1"
+
+    with patch("subprocess.Popen") as mock_popen, \
+         patch("pathlib.Path.exists", return_value=True), \
+         patch("psutil.process_iter") as mock_iter:
+        mock_proc = MagicMock()
+        mock_proc.poll.return_value = None
+        mock_popen.return_value = mock_proc
+
+        def _fake_process_iter(*args, **kwargs):
+            launcher.workspace_cancellations[ws_id].set()
+            return []
+
+        mock_iter.side_effect = _fake_process_iter
+
+        res = launcher.launch_app("TestApp", workspace_id=ws_id)
+        assert res.get("success") is False
+        assert res.get("reason") == "cancelled"
+
+def test_vpn_manager_get_incy_servers_filters_dead_servers(tmp_path):
+    """Verify get_incy_servers assigns fallback weight 9999 to dead servers with negative latency."""
+    from desktop.vpn_manager import VpnManagerMixin
+
+    db_path = tmp_path / "incy.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("CREATE TABLE servers (id TEXT, name TEXT, latency INTEGER)")
+    conn.execute("INSERT INTO servers VALUES ('s1', 'Germany', 45)")
+    conn.execute("INSERT INTO servers VALUES ('s2', 'Россия Москва', 10)")
+    conn.execute("INSERT INTO servers VALUES ('s3', 'Dead Server', -1)")
+    conn.execute("INSERT INTO servers VALUES ('s4', 'Unchecked Server', NULL)")
+    conn.commit()
+    conn.close()
+
+    with patch("pathlib.Path.exists", return_value=True), \
+         patch("sqlite3.connect", return_value=sqlite3.connect(str(db_path))):
+        servers = VpnManagerMixin.get_incy_servers()
+        ids = [s["id"] for s in servers]
+        assert "s1" in ids
+        assert "s4" in ids
+        assert "s3" in ids
+        assert "s2" not in ids
+        dead_srv = next(s for s in servers if s["id"] == "s3")
+        assert dead_srv["latency"] == 9999
+        # s1 (45ms) must come before s3 (9999ms)
+        assert ids.index("s1") < ids.index("s3")

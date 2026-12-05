@@ -1,6 +1,8 @@
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 from activity_db import ActivityDB
 
@@ -104,3 +106,34 @@ class TestActivityDB(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_activity_tracker_detects_same_name_pid_reuse(tmp_path):
+    from core.activity_logger import ActivityTracker, ProcessInfo
+
+    tracker = ActivityTracker(config={}, log_dir=tmp_path, stop_event=threading.Event())
+    previous = {
+        777: ProcessInfo(pid=777, ppid=10, name="chrome.exe", exe=None, create_time=1000.0),
+    }
+
+    fake_proc = MagicMock()
+    fake_proc.info = {"pid": 777, "name": "chrome.exe", "create_time": 2000.0}
+    fake_proc.as_dict.return_value = {"ppid": 20, "exe": None, "create_time": 2000.0}
+
+    with patch("core.activity_logger.psutil.process_iter", return_value=[fake_proc]):
+        current = tracker._processes(previous)
+
+    assert current[777].create_time == 2000.0
+    assert current[777].ppid == 20
+
+def test_activity_db_inserts_unknown_fallback_when_app_name_empty(tmp_path):
+    """Verify ActivityDB uses 'unknown' fallback to avoid NOT NULL constraint violations."""
+    from datetime import datetime
+    db_path = tmp_path / "test_activity.db"
+    db = ActivityDB(db_path=db_path)
+    now = 1700000000.0
+    db.record_session("", window_title="Some Window", exe_path="", started_at=now, ended_at=now + 10.0)
+
+    date_str = datetime.fromtimestamp(now).strftime("%Y-%m-%d")
+    summary = db.get_day_summary(date_str)
+    assert any(s["app_name"] == "unknown" for s in summary)

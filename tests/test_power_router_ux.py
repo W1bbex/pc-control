@@ -209,3 +209,45 @@ def test_sleep_pc_and_sleep_confirm_update_card_and_check_online():
     assert route_power_callback(app, "sleep_confirm", chat_id=101, message_id=89, callback_id="cb-s3")
     assert app.mqtt.publish_system_action.call_count == 1
     assert ui.callbacks[-1][2] is True
+
+
+def test_power_router_passes_message_id_to_start_power_on():
+    """Verify route_power_callback passes message_id to power_flow.start_power_on for in-place edit."""
+    app = SimpleNamespace()
+    app.monitoring = SimpleNamespace(telemetry_age=MagicMock(return_value=None))
+    app.mqtt = SimpleNamespace(
+        esp_status="online",
+        system_status="offline",
+        desktop_status="offline",
+        health=MagicMock(),
+    )
+    app.mqtt.health.evaluate_pc_state.return_value = MagicMock(state="SHUTDOWN_OBSERVED")
+    app.physical_btn = SimpleNamespace(revoke_morse_eligibility=MagicMock())
+    app.save_state = MagicMock()
+    app.ui = SimpleNamespace(answer_callback=MagicMock())
+    app.power_flow = SimpleNamespace(start_power_on=MagicMock())
+
+    handled = route_power_callback(app, data="power_start:plain", chat_id=123, message_id=777, callback_id="cb1")
+    assert handled is True
+    app.power_flow.start_power_on.assert_called_once_with(123, message_id=777)
+
+def test_power_router_publish_failure_answers_toast():
+    """Verify power router notifies user with alert toast when desktop/system actions fail to publish."""
+    from vds_bot.routers.power_router import route_power_callback
+
+    app = MagicMock()
+    app.mqtt.publish_desktop_action.return_value = None
+    app.mqtt.publish_system_action.return_value = None
+    app.mqtt.publish_esp_action.return_value = None
+    app.mqtt.esp_status = "online"
+    app.ui.answer_callback = MagicMock()
+
+    # Lock failure
+    handled = route_power_callback(app, "lock_windows", 123, 456, callback_id="cb-lock")
+    assert handled is True
+    app.ui.answer_callback.assert_called_with("cb-lock", "❌ Не удалось отправить команду блокировки: MQTT недоступен", alert=True)
+
+    # Emergency power off failure
+    handled = route_power_callback(app, "emergency_power_off_confirm", 123, 456, callback_id="cb-emerg")
+    assert handled is True
+    app.ui.answer_callback.assert_called_with("cb-emerg", "❌ Сбой отправки команды на ESP8266: MQTT недоступен", alert=True)

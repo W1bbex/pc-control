@@ -1,7 +1,8 @@
 import threading
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 from scripts.deploy_vds import compute_manifest
 from vds_bot.bot import PcControlBotApp
@@ -301,3 +302,57 @@ def test_slow_unlock_failure_message_does_not_block_next_ack(monkeypatch):
         release.set()
         mqtt.stop(timeout=3)
         ui.close_sessions()
+
+
+def test_telegram_ui_omits_reply_markup_when_none_on_edit():
+    api = TelegramBotApi("123:SECRET_TOKEN")
+    with patch.object(api, "call_raw", return_value={"ok": True, "result": {}}) as call_mock:
+        api.send_message(100, "hello", reply_markup=None, message_id=55)
+    method, payload = call_mock.call_args[0]
+    assert method == "editMessageText"
+    assert "reply_markup" not in payload
+    api.close_sessions()
+
+def test_telegram_ui_prunes_dead_thread_sessions_and_masks_tokens():
+    api = TelegramBotApi("98765:TOKEN_TO_MASK")
+
+    def worker():
+        _ = api.session
+
+    t = threading.Thread(target=worker)
+    t.start()
+    t.join()
+
+    # Main thread session access triggers dead-thread session pruning
+    _ = api.session
+    with api._sessions_lock:
+        assert len(api._thread_sessions) == 1
+        assert len(api._sessions) == 1
+        assert api._thread_sessions[0][0]() is threading.current_thread()
+
+    err_exc = requests.exceptions.ConnectionError("https://api.telegram.org/bot98765:TOKEN_TO_MASK/sendPhoto failed")
+    with patch.object(api.session, "post", side_effect=err_exc):
+        res = api.send_photo(100, b"img", caption="pic")
+    assert res is None
+
+    ok_resp = MagicMock(status_code=400)
+    ok_resp.json.return_value = {"ok": False, "description": "Bad Request: message is not modified"}
+    with patch.object(api.session, "post", return_value=ok_resp):
+        assert api.edit_message_media(100, 10, b"img", caption="pic") == {"message_id": 10, "not_modified": True}
+
+    api.close_sessions()
+
+def test_telegram_ui_answer_callback_truncates_long_toast():
+    """Verify TelegramBotApi.answer_callback truncates toast text exceeding 200 characters."""
+    from vds_bot.telegram_ui import TelegramBotApi
+
+    bot_api = TelegramBotApi("fake_token")
+    bot_api.call = MagicMock()
+
+    long_toast = "A" * 250
+    bot_api.answer_callback("cb123", text=long_toast)
+
+    bot_api.call.assert_called_once()
+    payload = bot_api.call.call_args[0][1]
+    assert len(payload["text"]) <= 200
+    assert payload["text"].endswith("...")

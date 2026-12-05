@@ -8,8 +8,10 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
+from core.media_manager import MediaManager
 from vds_bot.telegram_ui import TelegramBotApi
 
 
@@ -653,3 +655,172 @@ def test_media_manager_import_defers_config_and_env_loading(tmp_path):
 if __name__ == "__main__":
     unittest.main()
 
+
+def _regressions_media_manager():
+    manager = MediaManager.__new__(MediaManager)
+    manager._lock = threading.Lock()
+    manager.yandex_token = "test"
+    manager.yandex_uid = 12
+    manager.liked_track_ids = {"old"}
+    manager._last_liked_fetch = 0
+    manager.current_track_id = "track-a"
+    manager.current_is_liked = False
+    manager._last_title = "A"
+    manager._last_artist = "artist"
+    manager._last_duration = 100
+    manager.last_state = {"title": "A", "is_liked": False}
+    manager._resolve_cache = {}
+    manager.on_status_change = MagicMock()
+    return manager
+
+def test_empty_likes_clears_cache_but_missing_data_does_not():
+    manager = _regressions_media_manager()
+    manager._request_with_retry = MagicMock(return_value=SimpleNamespace(status_code=200, json=lambda: {"result": {"library": {"tracks": []}}}))
+    manager._sync_likes_if_needed(force=True)
+    assert manager.liked_track_ids == set()
+    assert manager._last_liked_fetch > 0
+    manager._sync_likes_if_needed()
+    assert manager._request_with_retry.call_count == 1
+    manager.liked_track_ids = {"keep"}
+    manager._request_with_retry.return_value = SimpleNamespace(status_code=200, json=lambda: {"result": {}})
+    manager._sync_likes_if_needed(force=True)
+    assert manager.liked_track_ids == {"keep"}
+
+def test_like_reply_does_not_overwrite_new_track():
+    manager = _regressions_media_manager()
+
+    def request(*args, **kwargs):
+        with manager._lock:
+            manager.current_track_id = "track-b"
+            manager.current_is_liked = False
+            manager._last_title = "B"
+            manager.last_state = {"title": "B", "is_liked": False}
+        return SimpleNamespace(status_code=200)
+
+    manager._request_with_retry = request
+    assert manager._toggle_like()
+    assert "track-a" in manager.liked_track_ids
+    assert manager.current_track_id == "track-b"
+    assert manager.current_is_liked is False
+    assert manager.last_state["is_liked"] is False
+    manager.on_status_change.assert_not_called()
+
+def test_invalid_media_identifiers_are_reported_at_initialization():
+    env = os.environ.copy()
+    env["YANDEX_MUSIC_UID"] = "invalid"
+    env["TELEGRAM_USER_ID"] = "123"
+    script = (
+        "from core.media_manager import MediaManager; "
+        "\ntry: MediaManager()"
+        "\nexcept ValueError as error: print(str(error))"
+        "\nelse: raise SystemExit(1)"
+    )
+    result = subprocess.run([sys.executable, "-u", "-c", script], env=env, capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stderr
+    assert "YANDEX_MUSIC_UID" in result.stdout
+
+def test_media_manager_current_state_updates_under_lock():
+    """Verify get_current_state updates track title atomically after resolution."""
+    mm = MediaManager.__new__(MediaManager)
+    mm._lock = threading.Lock()
+    mm._get_lock = lambda: mm._lock
+    mm._last_title = "Old Song"
+    mm._last_artist = "Old Artist"
+    mm._last_duration = 180
+    mm._last_playing = True
+    mm._last_raw_position = 10.0
+    mm._anchor_time = time.time()
+    mm._anchor_pos = 10.0
+    mm.liked_track_ids = set()
+
+    mm._get_manager = AsyncMock(return_value=MagicMock())
+    mock_session = MagicMock()
+    mock_props = MagicMock()
+    mock_props.title = "New Song"
+    mock_props.artist = "New Artist"
+    mock_props.album_title = ""
+    mock_session.try_get_media_properties_async = AsyncMock(return_value=mock_props)
+    mock_session.source_app_user_model_id = "test.app"
+    mock_session.get_playback_info.return_value = MagicMock(playback_status=4)
+    mock_session.get_timeline_properties.return_value = MagicMock(position=None, end_time=None)
+    mm._get_target_session = MagicMock(return_value=mock_session)
+
+    mm._resolve_track = MagicMock(return_value=("Resolved New", "Resolved Artist", 999, False, None))
+
+    state = asyncio.run(mm.get_current_state())
+    assert state["title"] == "Resolved New"
+    assert mm._last_title == "New Song"
+
+def test_media_manager_sync_likes_skipped_when_credentials_missing():
+    """Verify _sync_likes_if_needed returns early when yandex_token or yandex_uid are missing."""
+    mm = MediaManager.__new__(MediaManager)
+    mm.yandex_token = ""
+    mm.yandex_uid = 0
+    mm._get_lock = lambda: threading.Lock()
+    mm._request_with_retry = MagicMock()
+
+    mm._sync_likes_if_needed(force=True)
+    mm._request_with_retry.assert_not_called()
+
+def test_media_manager_resolve_cache_bounded_fifo():
+    """Verify MediaManager._store_resolve_cache evicts oldest entries when reaching maxsize."""
+    import core.media_manager as mm
+    from core.media_manager import MediaManager
+
+    manager = MediaManager.__new__(MediaManager)
+    manager._resolve_cache = {}
+
+    with patch.object(mm, "MAX_RESOLVE_CACHE_SIZE", 3):
+        manager._store_resolve_cache(("t1", "a1", 100), ("T1", "A1", "1", False, None))
+        manager._store_resolve_cache(("t2", "a2", 100), ("T2", "A2", "2", False, None))
+        manager._store_resolve_cache(("t3", "a3", 100), ("T3", "A3", "3", False, None))
+        assert len(manager._resolve_cache) == 3
+        assert ("t1", "a1", 100) in manager._resolve_cache
+
+        # Adding 4th item must evict 1st item (t1)
+        manager._store_resolve_cache(("t4", "a4", 100), ("T4", "A4", "4", False, None))
+        assert len(manager._resolve_cache) == 3
+        assert ("t1", "a1", 100) not in manager._resolve_cache
+        assert ("t4", "a4", 100) in manager._resolve_cache
+
+def test_media_manager_poll_step_drops_concurrent_calls():
+    """Verify _poll_step drops redundant calls when a poll step is already in flight."""
+    import asyncio
+
+    from core.media_manager import MediaManager
+
+    async def _test():
+        mgr = MediaManager(token="fake", user_id=1)
+        call_count = 0
+
+        async def slow_get_state():
+            nonlocal call_count
+            call_count += 1
+            await asyncio.sleep(0.05)
+            return {"active": False}
+
+        mgr.get_current_state = slow_get_state
+
+        # Run two polls concurrently
+        t1 = asyncio.create_task(mgr._poll_step(force=True))
+        await asyncio.sleep(0.005)  # ensure t1 acquires the lock
+        t2 = asyncio.create_task(mgr._poll_step(force=True))
+
+        await asyncio.gather(t1, t2)
+        # The second poll should have dropped without calling get_current_state
+        assert call_count == 1
+
+    asyncio.run(_test())
+
+def test_media_manager_toggle_like_missing_track_id_returns_false():
+    """Verify MediaManager._toggle_like returns False when track ID cannot be resolved."""
+    from core.media_manager import MediaManager
+    mm = MediaManager.__new__(MediaManager)
+    mm.current_track_id = None
+    mm.current_is_liked = True
+    mm._resolve_track = MagicMock(return_value=(None, None, None, False))
+    mm._sync_lock = threading.RLock()
+    mm._state_lock = threading.RLock()
+
+    result = mm._toggle_like()
+    assert result is False

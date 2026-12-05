@@ -10,6 +10,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import boot_agent
+from scripts.type_password import _switch_layout_us_english
+from system import session_manager
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 
@@ -356,3 +358,95 @@ def test_system_action_dispatcher_lock_targets_interactive_session(make_system_d
         assert detail["session_id"] == 2
         assert detail["method"] in ("psexec", "tsdiscon")
         assert mock_popen.called
+
+
+def test_type_password_switch_layout_toggles_when_not_english(monkeypatch):
+    """Verify _switch_layout_us_english sends Alt+Shift if foreground window has Russian layout."""
+    mock_user32 = MagicMock()
+    mock_user32.LoadKeyboardLayoutW.return_value = 0x04090409
+    mock_user32.GetForegroundWindow.return_value = 9999
+    mock_user32.GetWindowThreadProcessId.return_value = 8888
+    # Russian layout: 0x04190419
+    mock_user32.GetKeyboardLayout.return_value = 0x04190419
+
+    key_events = []
+    mock_user32.keybd_event = lambda vk, scan, flags, extra: key_events.append((vk, flags))
+
+    monkeypatch.setattr("scripts.type_password.user32", mock_user32)
+
+    _switch_layout_us_english()
+    # Should have sent Alt (0x12) and Shift (0x10) keybd_events
+    vks = [ev[0] for ev in key_events]
+    assert 0x12 in vks
+    assert 0x10 in vks
+
+def test_session_manager_logonui_failure_continues_search():
+    """Verify active_console_session does not set logonui_found when ProcessIdToSessionId fails."""
+    import ctypes
+
+    mock_kernel32 = MagicMock()
+    mock_kernel32.WTSGetActiveConsoleSessionId.return_value = 1
+    mock_kernel32.ProcessIdToSessionId.return_value = 0
+    mock_kernel32.GetLastError.return_value = 5  # AccessDenied
+
+    user_buf = ctypes.create_unicode_buffer("TestUser\x00")
+
+    def fake_wts_query(h_server, sess_id, info_class, p_buf, p_bytes):
+        if info_class == 5:  # WTSUserName
+            ctypes.cast(p_buf, ctypes.POINTER(ctypes.c_void_p)).contents.value = ctypes.addressof(user_buf)
+            return 1
+        return 0
+
+    mock_wtsapi32 = MagicMock()
+    mock_wtsapi32.WTSQuerySessionInformationW.side_effect = fake_wts_query
+
+    mock_user32 = MagicMock()
+    mock_user32.OpenInputDesktop.return_value = 0
+
+    mock_proc = MagicMock()
+    mock_proc.info = {"name": "logonui.exe", "pid": 4321}
+
+    with patch("ctypes.windll.kernel32", mock_kernel32), patch("ctypes.windll.wtsapi32", mock_wtsapi32), patch(
+        "ctypes.windll.user32", mock_user32
+    ), patch("psutil.process_iter", return_value=[mock_proc]):
+        res = session_manager.active_console_session(ttl=0)
+        assert res["session"] == "unlocked"
+        assert res["source"] == "logonui_not_running"
+
+def test_type_password_win32_ctypes_signatures_configured():
+    """Verify scripts.type_password registers safe 64-bit ctypes argtypes and restypes."""
+    import sys
+    if sys.platform != "win32":
+        pytest.skip("Win32 ctypes test applies only to Windows platform")
+
+    import ctypes
+    from ctypes import wintypes
+
+    import scripts.type_password as tp
+
+    assert tp.user32.GetWindowThreadProcessId.argtypes == [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    assert tp.user32.GetWindowThreadProcessId.restype == wintypes.DWORD
+    assert tp.user32.GetKeyboardLayout.argtypes == [wintypes.DWORD]
+    assert tp.user32.GetKeyboardLayout.restype == wintypes.HKL
+
+def test_type_password_character_typing_ascii_digits_only():
+    """Verify type_character treats only ASCII 0..9 as direct number keys and rejects non-ASCII digits."""
+    from scripts.type_password import type_character
+
+    with patch("scripts.type_password._send_vk_with_modifiers") as mock_send, \
+         patch("scripts.type_password.user32.VkKeyScanW", return_value=-1):
+        type_character("5")
+        mock_send.assert_called_once_with(0x35, 0)
+
+        with pytest.raises(ValueError):
+            type_character("²")
+
+def test_send_key_esc_reports_false_when_both_methods_fail():
+    """Verify send_key_esc returns success=False when both Win32 keybd_event and fallback fail."""
+    from desktop.launcher import LauncherMixin
+
+    with patch("ctypes.windll.user32.keybd_event", side_effect=OSError("Access denied")), \
+         patch.dict("sys.modules", {"pyautogui": None}):
+        res = LauncherMixin.send_key_esc(count=1)
+        assert res["success"] is False
+        assert res["sent"] == 0

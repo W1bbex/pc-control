@@ -3,6 +3,8 @@
 import json
 import threading
 import time
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import vds_bot.bot as bot_mod
 import vds_bot.power_flow as power_flow_mod
@@ -13,6 +15,7 @@ from vds_bot.history import TelemetryHistory
 from vds_bot.monitoring import MonitoringManager
 from vds_bot.physical_button import PhysicalButtonManager
 from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
+from vds_bot.routers.workspace_router import route_workspace_callback
 from vds_bot.telegram_ui import TelegramBotApi
 
 
@@ -618,3 +621,122 @@ def test_workspace_cancelled_and_unknown_action_acks_unblock_runner():
     app.workspace.run_workspace_setup_steps(12345, card_message_id=889, workspace_id="ws-unknown", vpn="incy")
     assert time.monotonic() - t1 < 2.0
     assert "Ошибка выполнения рабочего сетапа" in ui.edited_messages[-1]["text"]
+
+
+def test_workspace_router_blocks_when_status_is_none():
+    """Verify workspace router rejects launch when session status is None or locked."""
+    app = MagicMock()
+    app.mqtt.desktop_status = None
+    app.mqtt.system_session = None
+
+    handled = route_workspace_callback(app, "workspace_vpn:incy", chat_id=1, message_id=10, callback_id="cb1")
+    assert handled is True
+    assert app.ui.answer_callback.called
+    toast_msg = app.ui.answer_callback.call_args[0][1]
+    assert "заблокирована" in toast_msg
+
+    app.mqtt.desktop_status = "online"
+    app.mqtt.system_session = "locked"
+    handled_locked = route_workspace_callback(app, "workspace_vpn:incy", chat_id=1, message_id=10, callback_id="cb2")
+    assert handled_locked is True
+    toast_locked = app.ui.answer_callback.call_args[0][1]
+    assert "заблокирована" in toast_locked
+
+def test_workspace_router_enforces_online_unlocked_and_escapes_html():
+    app = MagicMock()
+    app.allowed_user_id = 123
+    app.mqtt.desktop_status = "offline"
+    app.mqtt.system_session = "locked"
+    app.power_flow.stage = PowerFlowStage.IDLE
+
+    route_workspace_callback(app, "direct_game_vpn:custom:happ", 123, 44, "cb1")
+    assert "заблокирована" in app.ui.answer_callback.call_args[0][1].lower()
+
+    app.mqtt.desktop_status = "online"
+    route_workspace_callback(app, "workspace_vpn:incy", 123, 44, "cb2")
+    assert "заблокирована" in app.ui.answer_callback.call_args[0][1].lower()
+
+    route_workspace_callback(app, "direct_game:<Bad&Game>", 123, 44, "cb3")
+    sent_text = app.ui.send_message.call_args[0][1]
+    assert "<Bad&Game>" not in sent_text
+    assert "&lt;Bad&amp;Game&gt;" in sent_text
+
+def test_workspace_runner_resets_cmd_ids_on_publish_failure():
+    """Verify workspace and game runners reset active_workspace_cmd_id in finally block when publish fails."""
+    from vds_bot.workspace_runner import WorkspaceRunner
+
+    app = SimpleNamespace(
+        ui=MagicMock(),
+        mqtt=SimpleNamespace(
+            desktop_status="online",
+            system_status="online",
+            system_session="unlocked",
+            publish_desktop_action=MagicMock(return_value=None),
+        ),
+        power_flow=SimpleNamespace(reset_flow=MagicMock()),
+        workspace_cancel_event=threading.Event(),
+        workspace_executed_event=threading.Event(),
+        minimize_ack_event=threading.Event(),
+        current_workspace_steps=[],
+        app_statuses={},
+        active_workspace_cmd_id=None,
+        pending_minimize_cmd_id=None,
+    )
+    runner = WorkspaceRunner(app)
+    runner.run_workspace_setup_steps(12345)
+    assert app.active_workspace_cmd_id is None
+    assert app.pending_minimize_cmd_id is None
+    app.power_flow.reset_flow.assert_called_once()
+
+    app.power_flow.reset_flow.reset_mock()
+    runner.run_game_setup_steps(12345, game="gta5")
+    assert app.active_workspace_cmd_id is None
+    assert app.pending_minimize_cmd_id is None
+    app.power_flow.reset_flow.assert_called_once()
+
+def test_workspace_runner_card_ui_uses_scenario_title():
+    """Verify update_workspace_card_ui renders the current scenario title in card header."""
+    from vds_bot.workspace_runner import WorkspaceRunner
+
+    app = SimpleNamespace(
+        workspace_card_msg_id=888,
+        current_scenario_title="Запуск игры GTA V...",
+        current_workspace_steps=[{"id": "step1", "label": "Launcher", "emoji_id": None}],
+        app_statuses={"step1": "✅"},
+        allowed_user_id=777,
+        ui=MagicMock(),
+    )
+    WorkspaceRunner(app).update_workspace_card_ui()
+
+    app.ui.send_message.assert_called_once()
+    args, kwargs = app.ui.send_message.call_args
+    assert args[0] == 777
+    assert "<b>Запуск игры GTA V...</b>" in args[1]
+    assert kwargs.get("message_id") == 888
+
+def test_workspace_router_app_launch_publish_failure_alerts_user():
+    """Verify workspace router alerts user when publish_desktop_action fails to return a command ID."""
+    from vds_bot.routers.workspace_router import route_workspace_callback
+
+    app = MagicMock()
+    app.mqtt.desktop_status = "online"
+    app.mqtt.publish_desktop_action.return_value = None
+    app.ui.answer_callback = MagicMock()
+
+    handled = route_workspace_callback(app, "happ_launch:connect", 123, 456, callback_id="cb-happ")
+    assert handled is True
+    app.ui.answer_callback.assert_called_with("cb-happ", "❌ Не удалось отправить команду: сбой MQTT", alert=True)
+
+def test_flow_workspace_cancel_signals_cancel_event():
+    """Verify flow_workspace_cancel callback sets workspace_cancel_event before calling cancel_workspace."""
+    from vds_bot.routers.workspace_router import route_workspace_callback
+
+    app = MagicMock()
+    app.workspace_cancel_event = threading.Event()
+    app.power_flow = MagicMock()
+    app.ui.answer_callback = MagicMock()
+
+    handled = route_workspace_callback(app, "flow_workspace_cancel", 123, 456, callback_id="cb-cancel")
+    assert handled is True
+    assert app.workspace_cancel_event.is_set()
+    app.power_flow.cancel_workspace.assert_called_once_with(123)

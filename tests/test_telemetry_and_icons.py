@@ -10,6 +10,7 @@ import time
 from collections import namedtuple
 from ctypes import wintypes
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import psutil
@@ -20,10 +21,12 @@ from core import icon_extractor
 from core.activity_db import ActivityDB, get_activity_db
 from core.activity_logger import ActivityTracker
 from core.app_emoji_manager import AppEmojiManager
+from core.hardware_utils import query_nvidia_gpu
 from core.icon_extractor import extract_app_icon_png
 from core.premium_checker import PremiumChecker
 from core.process_utils import get_top_processes
 from desktop.sensors import SensorHelper
+from desktop.telemetry import TelemetryMixin
 from desktop.telemetry import TelemetryMixin as DesktopTelemetry
 from system.hardware_monitor import HardwareMonitorMixin as SystemHardwareMonitor
 from vds_bot.monitoring import MonitoringManager
@@ -684,3 +687,122 @@ def test_telemetry_concurrent_publish_and_active_app_update_without_deadlock():
     for call in ag.mqtt.publish.call_args_list:
         payload = json.loads(call.kwargs["payload"])
         assert "timestamp" in payload
+
+
+def test_gpu_unavailable_sensor_keeps_other_metrics():
+    output = "GPU, 50, 40, 100, 200, [Not Supported], 65, 900, 800\n"
+    with patch("core.hardware_utils.subprocess.run", return_value=SimpleNamespace(stdout=output)):
+        result = query_nvidia_gpu()
+    assert result["temp_c"] == 50
+    assert result["fan_percent"] is None
+    assert result["power_w"] == 65
+
+def test_telemetry_get_idle_seconds_tick_count_handling(monkeypatch):
+    """Verify get_idle_seconds uses unsigned 64-bit ticks without integer overflow."""
+    mixin = TelemetryMixin()
+    mock_user32 = MagicMock()
+    # Simulate GetLastInputInfo returning dwTime = 10000
+    def fake_get_last_input(info_ptr):
+        info_ptr._obj.dwTime = 10000
+        return 1
+
+    mock_user32.GetLastInputInfo = fake_get_last_input
+    mock_kernel32 = MagicMock()
+    # 25 days uptime in ms: ~2,160,000,000 ms (> 2^31 - 1)
+    mock_kernel32.GetTickCount64.return_value = 2160000000
+    mock_kernel32.GetTickCount.return_value = -2134967296  # overflowed signed 32-bit
+
+    monkeypatch.setattr("ctypes.windll.user32", mock_user32)
+    monkeypatch.setattr("ctypes.windll.kernel32", mock_kernel32)
+
+    idle = mixin.get_idle_seconds()
+    assert idle is not None
+    assert idle > 0
+
+def test_app_emoji_manager_returns_none_when_token_or_user_id_missing():
+    """Verify get_or_create_emoji_id returns None immediately without network calls when credentials omitted."""
+    mgr = AppEmojiManager(token="", user_id=0)
+    mgr.cache = {}
+    with patch("requests.post") as mock_post:
+        result = mgr.get_or_create_emoji_id("C:\\Tools\\app_unique.exe", "app_unique.exe")
+        assert result is None
+        mock_post.assert_not_called()
+
+def test_app_emoji_manager_locks_sticker_set_operations(tmp_path, monkeypatch):
+    """Verify sticker upload and getStickerSet execute under _sticker_set_lock."""
+    monkeypatch.setattr("core.app_emoji_manager.CACHE_FILE", tmp_path / "app_icon_cache.json")
+    mgr = AppEmojiManager(token="fake_token", user_id=12345, pack_name="pc_apps_pack_by_test_bot")
+    mgr.cache = {}
+    lock_used = []
+
+    with patch("os.path.exists", return_value=True), patch(
+        "core.app_emoji_manager.extract_app_icon_png", return_value=b"fake_png_data"
+    ), patch("requests.post") as mock_post, patch("requests.get") as mock_get:
+        def verify_lock(*args, **kwargs):
+            lock_used.append(mgr._get_sticker_set_lock().locked())
+            return MagicMock(json=lambda: {"ok": True})
+
+        mock_post.side_effect = verify_lock
+        mock_get.return_value = MagicMock(json=lambda: {"ok": True, "result": {"stickers": [{"custom_emoji_id": "999"}]}})
+
+        emoji_id = mgr.get_or_create_emoji_id("C:\\Tools\\unique_test_proc.exe", "unique_test_proc.exe")
+        assert emoji_id == "999"
+        assert lock_used == [True]
+        mock_get.assert_called_once_with(
+            "https://api.telegram.org/botfake_token/getStickerSet",
+            params={"name": "pc_apps_pack_by_test_bot"}, timeout=5,
+        )
+
+def test_telemetry_bg_notify_uses_current_session_title():
+    """Verify telemetry background notification publishes fresh current_session_title under state_lock."""
+    from desktop.telemetry import TelemetryMixin
+
+    telem = TelemetryMixin()
+    telem.current_session_app = "old_app.exe"
+    telem.current_session_title = "Old Title"
+    telem.current_session_exe = r"C:\test.exe"
+    telem.current_session_emoji_id = None
+    telem.current_session_start = time.time()
+    telem.emoji_manager = MagicMock()
+    telem.emoji_manager.notify_app_opened.return_value = "emoji-123"
+    telem.publish_active_app_update = MagicMock()
+
+    def _fake_notify(exe_path, exe_name, title):
+        telem.current_session_title = "Updated Window Title"
+        return "emoji-123"
+
+    telem.emoji_manager.notify_app_opened.side_effect = _fake_notify
+
+    with patch("threading.Thread") as mock_thread:
+        def fake_start():
+            worker_fn = mock_thread.call_args[1]["target"]
+            worker_fn()
+        mock_thread_inst = MagicMock()
+        mock_thread_inst.start = fake_start
+        mock_thread.return_value = mock_thread_inst
+
+        telem._handle_active_app_change(r"C:\test.exe", "test.exe", "Initial Title")
+
+    telem.publish_active_app_update.assert_called_with("test.exe", "emoji-123", "Updated Window Title")
+
+def test_sensors_read_streams_survives_closure():
+    """Verify _read_stdout and _read_stderr handle stream ValueError/OSError without throwing exceptions."""
+    from desktop.sensors import SensorHelper
+
+    sh = SensorHelper.__new__(SensorHelper)
+    sh.lock = threading.Lock()
+    sh.latest = []
+    sh.process = MagicMock()
+
+    class FailingStream:
+        def __iter__(self):
+            return self
+        def __next__(self):
+            raise ValueError("I/O operation on closed file")
+
+    sh.process.stdout = FailingStream()
+    sh.process.stderr = FailingStream()
+
+    sh._read_stdout()
+    sh._read_stderr()
+    assert sh.latest == []

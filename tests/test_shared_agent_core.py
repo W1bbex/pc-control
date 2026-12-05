@@ -4,11 +4,14 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+import agent
+import boot_agent
 from core.hardware_utils import compute_network_rates, query_nvidia_gpu
 from core.process_utils import (
     kill_process_by_name,
@@ -147,3 +150,178 @@ def test_runtime_config_import_has_no_env_or_boot_time_side_effects(tmp_path):
     assert payload["before"] is False
     assert payload["env"] == "loaded_on_demand"
     assert len(payload["after_calls"]) >= 1
+
+
+def test_boot_agent_mqtt_auth_optional():
+    """Verify boot_agent initializes MQTT client safely when username/password are omitted."""
+    fake_config = {
+        "mqtt": {"host": "localhost", "port": 8883},
+    }
+    sys_agent = boot_agent.SystemAgent.__new__(boot_agent.SystemAgent)
+    sys_agent.config = fake_config
+    with patch("paho.mqtt.client.Client.tls_set"):
+        sys_agent.setup_mqtt_client()
+        assert sys_agent.mqtt is not None
+
+def test_agent_fail_fast_on_missing_mqtt():
+    """Verify agent fails fast with sys.exit(1) on invalid or missing mqtt configuration."""
+    with patch("agent.load_agent_config", return_value={"mqtt": {}}), pytest.raises(SystemExit):
+        agent.PCControlAgent()
+
+def test_process_manager_rejects_invalid_hosts_ip(tmp_path, monkeypatch):
+    from system.process_manager import ProcessManagerMixin
+
+    hosts_dir = tmp_path / "System32" / "drivers" / "etc"
+    hosts_dir.mkdir(parents=True)
+    hosts_file = hosts_dir / "hosts"
+    hosts_file.write_text("127.0.0.1 localhost\n", encoding="utf-8")
+
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    monkeypatch.setenv("API_HOSTS_IP", "127.0.0.1\nevil.com")
+    monkeypatch.setenv("API_HOSTS_DOMAIN", "mqtt.myhost.test")
+
+    pm = ProcessManagerMixin()
+    pm.config = {}
+    pm._ensure_hosts_mapping()
+    assert hosts_file.read_text(encoding="utf-8") == "127.0.0.1 localhost\n"
+
+def test_boot_agent_acknowledge_catches_publish_error():
+    """Verify boot_agent.acknowledge safely catches MQTT publish errors without raising."""
+    agent = boot_agent.SystemAgent.__new__(boot_agent.SystemAgent)
+    agent.mqtt = MagicMock()
+    agent.mqtt.publish.side_effect = RuntimeError("Broker disconnected")
+
+    # Must not raise
+    agent.acknowledge("cmd-99", "failed", {"error": "test"})
+    agent.mqtt.publish.assert_called_once()
+
+def test_action_dispatcher_rejects_empty_or_oversized_command_id():
+    """Verify action dispatcher drops commands with empty or oversized id."""
+    from desktop.action_dispatcher import ActionDispatcherMixin
+
+    class DummyDispatcher(ActionDispatcherMixin):
+        def __init__(self):
+            self.processed_ids = []
+            self.acknowledge = MagicMock()
+
+    dispatcher = DummyDispatcher()
+    # Empty ID
+    dispatcher.process_command({"id": "", "action": "test", "expires": int(time.time()) + 10})
+    assert "" not in dispatcher.processed_ids
+    dispatcher.acknowledge.assert_not_called()
+
+    # Oversized ID (> 80 chars)
+    huge_id = "x" * 100
+    dispatcher.process_command({"id": huge_id, "action": "test", "expires": int(time.time()) + 10})
+    assert huge_id not in dispatcher.processed_ids
+    dispatcher.acknowledge.assert_not_called()
+
+def test_core_module_import_resilience_without_native_windows_binaries():
+    """Verify core package can be imported safely even if platform icon extractor / media modules fail."""
+    import importlib
+    import sys
+
+    with patch.dict(sys.modules, {"core.icon_extractor": None, "core.media_manager": None}):
+        core_mod = importlib.import_module("core")
+        assert hasattr(core_mod, "ActivityTracker")
+        assert hasattr(core_mod, "AntigravityCrypto")
+
+def test_system_process_manager_restart_desktop_agent_stderr_priority():
+    """Verify restart_desktop_agent surfaces stderr text when schtasks execution fails."""
+    from system.process_manager import ProcessManagerMixin
+
+    with patch("subprocess.run") as mock_run:
+        mock_run.return_value = SimpleNamespace(returncode=1, stdout="   \n", stderr="Access is denied.\r\n")
+        with pytest.raises(RuntimeError) as exc_info:
+            ProcessManagerMixin.restart_desktop_agent()
+        assert "Access is denied." in str(exc_info.value)
+
+def test_desktop_and_system_power_ack_only_after_launch_succeeds(make_system_dispatcher):
+    """Verify shutdown, restart, and lock acknowledge failed rather than executed when launch fails."""
+    from desktop.action_dispatcher import ActionDispatcherMixin as DesktopDispatcher
+
+
+    d = DesktopDispatcher()
+    d.mqtt = MagicMock()
+    d.acknowledge = MagicMock()
+
+    with patch("desktop.action_dispatcher.subprocess.Popen", side_effect=OSError("missing shutdown.exe")):
+        d.execute_action("cmd-shut", "shutdown", {})
+    assert d.acknowledge.call_args[0][1] == "failed"
+
+    d.acknowledge.reset_mock()
+    with patch("desktop.action_dispatcher.ctypes.windll.user32.LockWorkStation", return_value=0):
+        d.execute_action("cmd-lock", "lock", {})
+    assert d.acknowledge.call_args[0][1] == "failed"
+
+    d.acknowledge.reset_mock()
+    call_order = []
+
+    def fake_popen(*args, **kwargs):
+        call_order.append("popen")
+        return MagicMock()
+
+    def fake_ack(*args, **kwargs):
+        call_order.append(("ack", args[1]))
+
+    d.acknowledge = fake_ack
+    with patch("desktop.action_dispatcher.subprocess.Popen", side_effect=fake_popen):
+        d.execute_action("cmd-rst-ok", "restart", {})
+    assert call_order == ["popen", ("ack", "executed")]
+
+    s = make_system_dispatcher()
+    s.config = {}
+    s.acknowledge = MagicMock()
+    s._turn_off_led_esp = MagicMock()
+    with patch("system.action_dispatcher.subprocess.Popen", side_effect=OSError("spawn failed")):
+        s.execute_action("sys-shut", "shutdown", {})
+    assert s.acknowledge.call_args[0][1] == "failed"
+    s._turn_off_led_esp.assert_not_called()
+
+def test_agent_command_dispatch_uses_bounded_executors_and_queues():
+    """Verify desktop and system agents use bounded ThreadPoolExecutors and handle full queues."""
+    import concurrent.futures
+    import queue as py_queue
+
+    import agent as desktop_agent_mod
+    import boot_agent
+
+    d = desktop_agent_mod.PCControlAgent.__new__(desktop_agent_mod.PCControlAgent)
+    d.command_queue = py_queue.Queue(maxsize=1)
+    d.remember_command = MagicMock(return_value=True)
+    d.acknowledge = MagicMock()
+    d.execute_action = MagicMock()
+    d.media_manager = MagicMock()
+    d.mqtt = MagicMock()
+
+    fut_expire = int(time.time()) + 60
+    d.process_command({"id": "c1", "action": "telemetry", "expires": fut_expire, "args": {}})
+    d.process_command({"id": "c2", "action": "telemetry", "expires": fut_expire, "args": {}})
+    exec_desktop = d._get_action_executor()
+    assert isinstance(exec_desktop, concurrent.futures.ThreadPoolExecutor)
+    d._shutdown_action_executor()
+    assert d._action_executor is None
+
+    msg_cmd_1 = MagicMock(topic=desktop_agent_mod.TOPIC_COMMAND, payload=b'{"id":"q1"}')
+    msg_cmd_2 = MagicMock(topic=desktop_agent_mod.TOPIC_COMMAND, payload=b'{"id":"q2"}')
+    d.on_message(None, None, msg_cmd_1)
+    d.on_message(None, None, msg_cmd_2)
+    assert d.command_queue.qsize() == 1
+
+    msg_media = MagicMock(topic=desktop_agent_mod.TOPIC_MEDIA_COMMAND, payload=b'{"action":"play_pause"}')
+    d.on_message(None, None, msg_media)
+    assert isinstance(d._get_aux_executor(), concurrent.futures.ThreadPoolExecutor)
+    d._shutdown_aux_executor()
+
+    sa = boot_agent.SystemAgent.__new__(boot_agent.SystemAgent)
+    sa.command_queue = py_queue.Queue(maxsize=1)
+    sa.remember_command = MagicMock(return_value=True)
+    sa.acknowledge = MagicMock()
+    sa.execute_action = MagicMock()
+    sa.process_command({"id": "s1", "action": "telemetry", "expires": fut_expire, "args": {}})
+    assert isinstance(sa._get_action_executor(), concurrent.futures.ThreadPoolExecutor)
+    sa._shutdown_action_executor()
+
+    sa.on_message(None, None, MagicMock(payload=b'{"id":"sq1"}'))
+    sa.on_message(None, None, MagicMock(payload=b'{"id":"sq2"}'))
+    assert sa.command_queue.qsize() == 1

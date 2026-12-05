@@ -132,6 +132,7 @@ jobs:
             tests/test_codex_button.py \
             tests/test_command_failures.py \
             tests/test_console.py \
+            tests/test_deploy_vds.py \
             tests/test_emergency_and_launch_redesign.py \
             tests/test_esp_diagnostics.py \
             tests/test_esp_timeout_linter.py \

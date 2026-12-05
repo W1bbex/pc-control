@@ -16,6 +16,7 @@ from vds_bot.health_engine import ComponentState, HealthEngine, PCState
 from vds_bot.mqtt_dispatcher import MqttDispatcher
 from vds_bot.mqtt_gateway import (
     TOPIC_DESKTOP_ACK,
+    TOPIC_MEDIA_STATUS,
     TOPIC_PHYSICAL_INPUT,
     TOPIC_SCREENSHOT,
     TOPIC_SYSTEM_STATUS,
@@ -692,3 +693,91 @@ def test_desktop_agent_ensure_mqtt_connection_clears_online_and_bounds_connect()
         mock_setup.assert_called_once()
         mock_conn.assert_called_once_with(max_attempts=1, timeout_per_attempt=5)
 
+
+def test_invalid_media_status_preserves_last_valid_object():
+    gateway = MqttGateway("test", "test")
+    gateway.last_media_state = {"title": "valid"}
+    gateway._emit = MagicMock()
+    gateway._on_message(None, None, SimpleNamespace(topic=TOPIC_MEDIA_STATUS, payload=b'["invalid"]'))
+    assert gateway.last_media_state == {"title": "valid"}
+    gateway._emit.assert_not_called()
+
+def test_health_engine_preserves_graceful_shutdown_when_state_is_shutdown():
+    """Verify evaluate_pc_state treats shutdown/graceful_shutdown as offline without clearing graceful flag."""
+    from vds_bot.health_engine import HealthEngine, PCState
+
+    engine = HealthEngine()
+    engine.components["telegram"].update("online")
+    engine.components["mqtt_broker"].update("online")
+    engine.components["esp"].update("online")
+
+    now = time.time()
+    engine.set_graceful_shutdown(ts=now, ttl=3600.0, reason="windows_shutdown")
+    engine.components["windows_system"].update("shutdown", ts=now)
+    engine.components["windows_session"].update("unknown", ts=now)
+
+    pc_state = engine.evaluate_pc_state()
+    assert pc_state.state == PCState.SHUTDOWN_OBSERVED
+    assert "штатно" in pc_state.label
+    assert engine.graceful_shutdown_until > 0.0
+
+def test_health_engine_stale_detection_includes_login_screen():
+    """Verify check_stale marks login_screen session as stale when threshold is exceeded."""
+    from vds_bot.health_engine import HealthEngine
+
+    engine = HealthEngine()
+    engine.components["windows_session"].status = "login_screen"
+    engine.components["windows_session"].local_updated_at = time.time() - 100.0
+    engine.components["windows_session"].stale_threshold = 45.0
+
+    stale = engine.components["windows_session"].check_stale()
+    assert stale is True
+    assert engine.components["windows_session"].status == "stale"
+
+def test_vds_bot_mqtt_gateway_relative_import():
+    """Verify vds_bot.mqtt_gateway is importable as a module from project root."""
+    import importlib
+    mod = importlib.import_module("vds_bot.mqtt_gateway")
+    assert hasattr(mod, "HealthEngine")
+    assert hasattr(mod, "TOPIC_SYSTEM_COMMAND")
+
+def test_health_engine_ignores_heartbeat_older_than_shutdown():
+    """Verify health engine rejects pre-shutdown packets without clearing shutdown flags or setting online."""
+    from vds_bot.health_engine import HealthEngine
+
+    engine = HealthEngine()
+    now = time.time()
+    shutdown_time = now - 15.0
+    engine.set_graceful_shutdown(ts=shutdown_time)
+
+    assert engine.graceful_shutdown_at == shutdown_time
+    assert engine.get_status("windows_desktop") == "offline"
+
+    # Packet dated before graceful_shutdown
+    accepted = engine.update("windows_desktop", "online", boot_id=None, ts=shutdown_time - 5.0)
+    assert accepted is False
+    assert engine.get_status("windows_desktop") == "offline"
+    assert engine.graceful_shutdown_at == shutdown_time
+
+    # Fresh packet dated after shutdown from reboot clears graceful shutdown
+    accepted_new = engine.update("windows_desktop", "online", boot_id="boot-1", ts=now)
+    assert accepted_new is True
+    assert engine.get_status("windows_desktop") == "online"
+    assert engine.graceful_shutdown_at == 0.0
+
+def test_mqtt_gateway_publish_esp_action_allows_zero_value():
+    """Verify publish_esp_action serializes numeric 0 value into command payload."""
+    from vds_bot.mqtt_gateway import MqttGateway
+
+    gw = MqttGateway.__new__(MqttGateway)
+    gw.pending_lock = threading.Lock()
+    gw.pending_commands = {}
+    gw.publish = MagicMock(return_value=True)
+
+    gw.publish_esp_action("SET_BRIGHTNESS", 0)
+
+    gw.publish.assert_called_once()
+    topic, payload = gw.publish.call_args[0]
+    parts = payload.split("|")
+    assert parts[0] == "SET_BRIGHTNESS"
+    assert parts[-1] == "0"

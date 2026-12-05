@@ -1,9 +1,15 @@
 import os
 import sys
+import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
+
+from vds_bot.console_service import ConsoleService
+from vds_bot.routers.command_router import route_message
+from vds_bot.routers.console_router import route_console_callback
 
 # Ensure vds_bot is on sys.path
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -362,3 +368,238 @@ class TestConsoleApp(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_console_service_preview_escape_does_not_break_entities():
+    """Verify large console output preview does not cut HTML entities in half."""
+    ui = MagicMock()
+    service = ConsoleService(SimpleNamespace(ui=ui))
+    full_output = "<tag>&amp;special_chars&amp;</tag>\n" * 300
+    service.handle_console_ack(
+        pending_cmd={"chat_id": 123, "command": "test", "target": "desktop", "shell": "cmd"},
+        data={"data": {"stdout": full_output, "exit_code": 0}},
+    )
+
+    assert ui.send_message.called
+    sent_text = ui.send_message.call_args[0][1]
+    assert "<pre><code>" in sent_text
+    assert "&amp;" in sent_text
+    assert "&am " not in sent_text
+
+def test_command_and_console_router_clear_shutdown_prompt_and_track_menu_id():
+    app = MagicMock()
+    app.allowed_user_id = 123
+    app.awaiting_shutdown_time_chat_id = 123
+    app.latest_media_state = None
+    app.console_active_chat_id = None
+    app.active_main_menu_message_id = None
+    app._main_menu_markup.return_value = {}
+
+    route_message(app, {"chat": {"id": 123, "type": "private"}, "from": {"id": 123}, "text": "/console"})
+    assert app.awaiting_shutdown_time_chat_id is None
+
+    route_console_callback(app, "console_close", 123, 888, "cb1")
+    assert app.active_main_menu_message_id == 888
+    app.save_state.assert_called()
+
+    from vds_bot.bot import resolve_menu_view
+    assert resolve_menu_view("console_close") == "main"
+
+def test_console_service_respects_html_escaped_4096_limit():
+    svc = ConsoleService(MagicMock(ui=MagicMock()))
+    raw_output = "<&>" * 1500  # Escapes to > 6000 chars
+    pending = {"chat_id": 123, "command": "echo hi", "target": "desktop", "shell": "powershell", "started_at": time.time()}
+    svc.handle_console_ack(pending, {"result": "executed", "data": {"exit_code": 0, "stdout": raw_output}})
+    sent_text = svc.app.ui.send_message.call_args[0][1]
+    assert len(sent_text) <= 4096
+    svc.app.ui.send_document.assert_called_once()
+
+def test_power_scheduler_evicts_stale_console_commands():
+    """Verify scheduler_tick evicts pending_console_cmds older than 60s and notifies the user."""
+    from vds_bot.bot import PcControlBotApp
+
+    app = PcControlBotApp.create_for_tests(
+        ui=MagicMock(),
+        mqtt=MagicMock(),
+        state_lock=threading.Lock(),
+        pending_console_cmds={
+            "cmd-stale": {
+                "chat_id": 111,
+                "message_id": 222,
+                "command": "dir /s",
+                "started_at": time.time() - 90.0,
+            },
+            "cmd-fresh": {
+                "chat_id": 111,
+                "message_id": 333,
+                "command": "echo 1",
+                "started_at": time.time() - 10.0,
+            },
+        },
+        power_flow=MagicMock(),
+    )
+
+    app.scheduler.scheduler_tick(time.time())
+
+    assert "cmd-stale" not in app.pending_console_cmds
+    assert "cmd-fresh" in app.pending_console_cmds
+    app.ui.send_message.assert_called_once()
+    args, kwargs = app.ui.send_message.call_args
+    assert "Таймаут выполнения команды" in args[1]
+    assert kwargs.get("message_id") == 222
+
+def test_command_router_russian_commands_before_console_input():
+    """Verify Russian bot commands (плеер, активность) take precedence over console command execution."""
+    from vds_bot.routers.command_router import route_message
+
+    app = MagicMock()
+    app.allowed_user_id = 12345
+    app.console_active_chat_id = 12345
+    app.console_target = "desktop"
+    app.console_shell = "cmd"
+    app.mqtt.desktop_status = "online"
+    app.mqtt.query_activity.return_value = True
+
+    # User types "активность" while in console mode: should query activity, NOT execute shell command
+    msg = {"message_id": 99, "chat": {"id": 12345}, "text": "активность"}
+    route_message(app, msg)
+    app.console.execute_console_command.assert_not_called()
+    app.mqtt.query_activity.assert_called_once()
+
+def test_command_router_exit_updates_main_menu_message_id():
+    """Verify /exit updates active_main_menu_message_id and calls save_state."""
+    from vds_bot.routers.command_router import route_message
+
+    app = MagicMock()
+    app.allowed_user_id = 12345
+    app.console_active_chat_id = 12345
+    app.ui.send_message.return_value = {"message_id": 777}
+
+    msg = {"message_id": 100, "chat": {"id": 12345}, "text": "/exit"}
+    route_message(app, msg)
+
+    assert app.console_active_chat_id is None
+    assert app.active_main_menu_message_id == 777
+    app.save_state.assert_called_once()
+
+def test_power_scheduler_escapes_console_timeout_html():
+    """Verify power_scheduler escapes html in command timeout notifications."""
+    from vds_bot.power_scheduler import PowerScheduler
+
+    app = SimpleNamespace(
+        pending_console_cmds={
+            "cmd-1": {
+                "started_at": time.time() - 70.0,
+                "chat_id": 123,
+                "message_id": 456,
+                "command": "dir <test> & more",
+            }
+        },
+        ui=MagicMock(),
+        mqtt=MagicMock(),
+        _dashboard_refresh_in_flight=False,
+    )
+    PowerScheduler(app).scheduler_tick()
+
+    app.ui.send_message.assert_called_once()
+    args, kwargs = app.ui.send_message.call_args
+    sent_text = args[1]
+    assert "&lt;test&gt;" in sent_text
+    assert "&amp;" in sent_text
+    assert "<test>" not in sent_text
+
+def test_mqtt_dispatcher_pop_console_command_under_state_lock():
+    """Verify console command response handling safely pops from pending_console_cmds under state_lock."""
+    from vds_bot.mqtt_dispatcher import MqttDispatcher
+
+    app = SimpleNamespace(
+        state_lock=threading.RLock(),
+        pending_console_cmds={"cmd-1": {"chat_id": 123, "command": "dir", "target": "desktop"}},
+        ui=MagicMock(),
+        allowed_user_id=12345,
+        power_flow=MagicMock(),
+        physical_btn=MagicMock(),
+        console=MagicMock(),
+    )
+    dispatcher = MqttDispatcher(app)
+
+    dispatcher.on_mqtt_event("command_timeout", {"id": "cmd-1"})
+    assert "cmd-1" not in app.pending_console_cmds
+    app.ui.send_message.assert_called_once()
+
+    app.ui.send_message.reset_mock()
+    dispatcher.on_mqtt_event("command_timeout", {"id": "cmd-already-gone"})
+    app.ui.send_message.assert_not_called()
+
+def test_console_service_command_header_truncation():
+    """Verify ConsoleService safely truncates long command lines in Telegram header to prevent message overflow."""
+    from vds_bot.console_service import ConsoleService
+
+    console = ConsoleService(SimpleNamespace(ui=MagicMock(), state_lock=threading.Lock()))
+    pending = {
+        "chat_id": 123,
+        "message_id": 456,
+        "command": "powershell " + ("Get-Process -Name TestProcessVeryLongName " * 20),
+        "started_at": time.time() - 1.0,
+        "target": "desktop",
+        "shell": "powershell",
+    }
+    data = {"id": "cmd-long", "result": "executed", "data": {"exit_code": 0, "stdout": "Success output"}}
+    console.handle_console_ack(pending, data)
+
+    console.app.ui.send_message.assert_called_once()
+    sent_text = console.app.ui.send_message.call_args[0][1]
+    assert "..." in sent_text
+    assert len(sent_text) < 4096
+
+def test_console_command_resolves_fast_early_ack():
+    """Verify execute_console_command immediately processes an ACK that arrived early during dispatch."""
+    from vds_bot.console_service import ConsoleService
+
+    ui = MagicMock()
+    ui.send_message.return_value = {"message_id": 555}
+    mqtt = MagicMock()
+    mqtt.desktop_status = "online"
+    app = SimpleNamespace(
+        ui=ui,
+        mqtt=mqtt,
+        pending_console_cmds={},
+        early_console_acks={},
+        state_lock=threading.RLock(),
+    )
+    console = ConsoleService(app)
+    console.handle_console_ack = MagicMock()
+
+    def mock_publish(action, args=None, timeout=60):
+        # Simulate fast ACK arriving on MQTT thread during publish
+        app.early_console_acks["cmd-fast-1"] = {"result": "executed", "data": {"stdout": "Fast result"}}
+        return "cmd-fast-1"
+
+    app.mqtt.publish_desktop_action.side_effect = mock_publish
+
+    console.execute_console_command(chat_id=123, cmd_text="Get-Process", target="desktop", shell="powershell")
+
+    # The early ACK must have been processed immediately without waiting in pending_console_cmds
+    console.handle_console_ack.assert_called_once()
+    assert "cmd-fast-1" not in app.pending_console_cmds
+    assert "cmd-fast-1" not in app.early_console_acks
+
+def test_console_command_cleans_up_when_mqtt_publish_fails():
+    """Verify execute_console_command does not register pending_console_cmds entry when MQTT returns None."""
+    from vds_bot.console_service import ConsoleService
+
+    ui = MagicMock()
+    ui.send_message.return_value = {"message_id": 555}
+    mqtt = MagicMock()
+    mqtt.desktop_status = "online"
+    mqtt.publish_desktop_action.return_value = None
+    app = SimpleNamespace(
+        ui=ui,
+        mqtt=mqtt,
+        pending_console_cmds={},
+        early_console_acks={},
+        state_lock=threading.RLock(),
+    )
+    ConsoleService(app).execute_console_command(chat_id=123, cmd_text="dir", target="desktop")
+
+    assert len(app.pending_console_cmds) == 0

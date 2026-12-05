@@ -4,6 +4,7 @@ import multiprocessing
 import os
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -149,3 +150,97 @@ def test_process_instance_lock_posix_flock_contention_raises_already_running(tmp
     assert exc_info.value.pid == 43210
     assert flock_calls and flock_calls[0][1] == (FakeFcntl.LOCK_EX | FakeFcntl.LOCK_NB)
 
+
+def test_bot_state_and_pid_lock_resilience(tmp_path):
+    import vds_bot.bot as bot_mod
+    from vds_bot.bot import PcControlBotApp
+
+    lock_path = tmp_path / "bot.lock"
+    state_path = tmp_path / "state.json"
+    app = PcControlBotApp.create_for_tests(
+        offset=0,
+        last_alert_state="normal",
+        chosen_vpn="happ",
+        active_player_card=None,
+        active_main_menu_message_id=None,
+        awaiting_shutdown_time_chat_id=None,
+        last_stealth_prompt=None,
+        antigravity_accounts_cache=None,
+    )
+
+    with patch.object(bot_mod, "LOCK_PATH", lock_path), patch.object(bot_mod, "STATE_PATH", state_path):
+        # Stale/dead PID is replaced safely
+        lock_path.write_text("99999999", encoding="utf-8")
+        app._acquire_lock()
+        assert lock_path.read_text(encoding="utf-8") == str(os.getpid())
+        # Contending instance must exit cleanly while lock is held
+        contender = PcControlBotApp.create_for_tests()
+        with pytest.raises(SystemExit) as exc:
+            contender._acquire_lock()
+        assert exc.value.code == 0
+        # After release, lock can be acquired again
+        app._release_lock()
+        app._acquire_lock()
+        assert lock_path.read_text(encoding="utf-8") == str(os.getpid())
+        app._release_lock()
+
+        state_path.write_text(
+            '{"offset": "bad-int", "chosen_vpn": "incy", "active_main_menu_message_id": 777}',
+            encoding="utf-8",
+        )
+        app.load_state()
+        assert app.chosen_vpn == "incy"
+        assert app.active_main_menu_message_id == 777
+
+def test_bot_lock_access_denied_and_poll_updates_429_409(tmp_path, monkeypatch):
+    import vds_bot.bot as bot_mod
+    from vds_bot.bot import PcControlBotApp
+
+    lock_file = tmp_path / "bot.lock"
+    monkeypatch.setattr(bot_mod, "LOCK_PATH", lock_file)
+
+    holder = PcControlBotApp.create_for_tests()
+    holder._acquire_lock()
+    try:
+        app = PcControlBotApp.create_for_tests()
+        with pytest.raises(SystemExit):
+            app._acquire_lock()
+        assert lock_file.read_text(encoding="utf-8").strip() == str(os.getpid())
+    finally:
+        holder._release_lock()
+
+    app.offset = 0
+    app.ui = MagicMock()
+    app.ui.sanitize_error = str
+    app.polling_session = MagicMock()
+
+    resp_429 = MagicMock(status_code=429)
+    resp_429.json.return_value = {"parameters": {"retry_after": 7}}
+    app.polling_session.post.return_value = resp_429
+    sleeps = []
+    with patch("vds_bot.bot.time.sleep", side_effect=sleeps.append):
+        app.poll_updates()
+    assert sleeps == [7.0]
+
+    resp_409 = MagicMock(status_code=409)
+    app.polling_session.post.return_value = resp_409
+    sleeps.clear()
+    with patch("vds_bot.bot.time.sleep", side_effect=sleeps.append):
+        app.poll_updates()
+    assert sleeps == [5]
+
+def test_acquire_lock_fails_fast_on_permission_error(tmp_path, monkeypatch):
+    """Verify _acquire_lock exits with error code 1 instead of continuing on PermissionError."""
+    import vds_bot.bot as bot_mod
+    from vds_bot.bot import PcControlBotApp
+
+    lock_file = tmp_path / "bot.lock"
+    monkeypatch.setattr(bot_mod, "LOCK_PATH", lock_file)
+
+    app = PcControlBotApp.create_for_tests()
+
+    with patch("os.open", side_effect=PermissionError("Permission denied: bot.lock")), \
+         pytest.raises(SystemExit) as exc_info:
+        app._acquire_lock()
+
+    assert exc_info.value.code == 1

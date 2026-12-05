@@ -6,7 +6,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -14,6 +14,9 @@ from core.antigravity_crypto import AntigravityCrypto
 from core.antigravity_switcher import AntigravityAccountManager
 from desktop import action_dispatcher
 from vds_bot.bot import PcControlBotApp
+from vds_bot.routers.antigravity_router import route_antigravity_callback
+from vds_bot.routers.monitoring_router import route_monitoring_callback
+from vds_bot.telegram_ui import TelegramBotApi
 
 
 @pytest.fixture
@@ -92,3 +95,81 @@ def test_export_write_error_returns_failure_without_success_message(manager, tmp
     assert texts and any("экспорт" in text.lower() for text in texts)
     assert all("успешно" not in text.lower() for text in texts)
 
+
+def test_antigravity_router_ag_heal_includes_reply_markup():
+    """Verify ag_heal callback sends message with navigation reply markup attached."""
+    from vds_bot.routers.antigravity_router import route_antigravity_callback
+
+    app = MagicMock()
+    app.mqtt.desktop_status = "online"
+    app.mqtt.publish_desktop_action.return_value = "cmd-heal"
+    app.pending_antigravity_cmd_ids = {}
+
+    handled = route_antigravity_callback(app, "ag_heal", chat_id=123, message_id=456, callback_id="cb_heal")
+    assert handled is True
+    app.ui.send_message.assert_called_once()
+    args, kwargs = app.ui.send_message.call_args
+    assert "reply_markup" in kwargs
+    assert kwargs["reply_markup"] is not None
+    assert kwargs.get("message_id") == 456
+
+def test_antigravity_router_heal_back_button_and_settings_menu_entry():
+    """Verify heal_antigravity returns to apps_menu when launched from apps view, and settings menu has antigravity button."""
+    from vds_bot.routers.antigravity_router import route_antigravity_callback
+    from vds_bot.ui_markups import UiMarkupsMixin
+
+    markups = UiMarkupsMixin()
+    settings_kb = markups.settings_menu_markup()["inline_keyboard"]
+    callbacks = [btn.get("callback_data") for row in settings_kb for btn in row]
+    assert "antigravity_menu" in callbacks
+
+    app = MagicMock()
+    app.ui = markups
+    app.ui.send_message = MagicMock()
+    app.ui.answer_callback = MagicMock()
+    app.mqtt.desktop_status = "online"
+    app.mqtt.publish_desktop_action.return_value = "cmd-heal-1"
+    app.current_menu_view = "apps_menu"
+    app.pending_antigravity_cmd_ids = {}
+
+    handled = route_antigravity_callback(app, "ag_heal", 123, 456, "cb1")
+    assert handled is True
+    app.ui.send_message.assert_called_once()
+    call_kwargs = app.ui.send_message.call_args[1]
+    reply_markup = call_kwargs.get("reply_markup", {})
+    back_btn = reply_markup["inline_keyboard"][0][0]
+    assert back_btn["callback_data"] == "apps_menu"
+
+def test_monitoring_and_antigravity_offline_markups_and_led_brightness():
+    app = MagicMock()
+    app.allowed_user_id = 123
+    app.ui = TelegramBotApi("123:TOKEN")
+    app.mqtt.desktop_status = "offline"
+    app.mqtt.esp_status = "online"
+    app.latest_antigravity_data = None
+
+    with patch.object(app.ui, "send_message") as send_mock, patch.object(app.ui, "answer_callback"):
+        route_monitoring_callback(app, "menu_activity", 123, 55, "cb1")
+        assert send_mock.call_args.kwargs["reply_markup"]["inline_keyboard"] == [app.ui.back_button("menu")]
+
+        route_antigravity_callback(app, "antigravity_menu", 123, 56, "cb2")
+        assert send_mock.call_args.kwargs["reply_markup"]["inline_keyboard"] == [app.ui.back_button("menu")]
+
+    # LED invalid brightness & clamping percentage display
+    with patch.object(app.ui, "answer_callback") as ans_mock:
+        route_monitoring_callback(app, "led_action:bright:notanint", 123, 57, "cb3")
+        ans_mock.assert_called_with("cb3", "Некорректная яркость", alert=True)
+
+        app.mqtt.publish_esp_action.return_value = "cmd-led"
+        route_monitoring_callback(app, "led_action:bright:300", 123, 57, "cb4")
+        app.mqtt.publish_esp_action.assert_called_with("LED_BRIGHTNESS", value="255")
+        assert "100%" in ans_mock.call_args[0][1]
+
+    # Screenshot timeout is aligned to 35s
+    app.mqtt.desktop_status = "online"
+    app.mqtt.publish_desktop_action.return_value = "cmd-shot"
+    app.pending_screenshots = {}
+    with patch.object(app.ui, "send_message"), patch.object(app.ui, "answer_callback"):
+        route_monitoring_callback(app, "screenshot", 123, 58, "cb5")
+    app.mqtt.publish_desktop_action.assert_called_with("screenshot", timeout=35)
+    app.ui.close_sessions()

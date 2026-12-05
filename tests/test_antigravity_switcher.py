@@ -15,6 +15,9 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
+import time
+from unittest.mock import MagicMock, patch
+
 from core.antigravity_crypto import (
     AntigravityCrypto,
     ProtobufHelper,
@@ -664,3 +667,219 @@ def test_telegram_ui_disambiguates_duplicate_account_names_and_renders_groups():
     assert "W1bbex (w1bbex69) (58%)" in btn_texts
     assert "W1bbex (w1bbex52) (86%)" in btn_texts
 
+
+def test_windows_import_uses_destination_key_and_preserves_existing_accounts(tmp_path, monkeypatch):
+    target_crypto = AntigravityCrypto("11" * 32)
+    source_crypto = AntigravityCrypto("22" * 32)
+    database = tmp_path / "accounts.db"
+    manager = AntigravityAccountManager(crypto=target_crypto)
+    manager.get_cloud_db_path = lambda: database
+    monkeypatch.setattr("core.antigravity_switcher.sys.platform", "win32")
+    manager.import_accounts({"accounts": [{"id": "old", "email": "old@example.com", "token_decrypted": {"access_token": "old"}}]})
+    manager.import_accounts({"master_key_hex": "22" * 32, "accounts": [{"id": "new", "email": "new@example.com", "token_json": source_crypto.encrypt_payload({"access_token": "new"})}]})
+    with sqlite3.connect(database) as conn:
+        rows = dict(conn.execute("SELECT id, token_json FROM accounts"))
+    reopened = AntigravityAccountManager(crypto=AntigravityCrypto("11" * 32))
+    reopened.get_cloud_db_path = lambda: database
+    assert reopened.crypto.decrypt_payload(rows["old"])["access_token"] == "old"
+    assert reopened.crypto.decrypt_payload(rows["new"])["access_token"] == "new"
+
+def test_windows_import_rolls_back_when_source_cannot_be_decrypted(tmp_path, monkeypatch):
+    manager = AntigravityAccountManager(crypto=AntigravityCrypto("11" * 32))
+    database = tmp_path / "accounts.db"
+    manager.get_cloud_db_path = lambda: database
+    monkeypatch.setattr("core.antigravity_switcher.sys.platform", "win32")
+    manager.import_accounts({"accounts": [{"id": "old", "email": "old@example.com", "token_decrypted": {"access_token": "old"}}]})
+    invalid = AntigravityCrypto("33" * 32).encrypt_payload({"access_token": "bad"})
+    bundle = {"master_key_hex": "22" * 32, "accounts": [
+        {"id": "new", "email": "new@example.com", "token_decrypted": {"access_token": "new"}},
+        {"id": "bad", "email": "bad@example.com", "token_json": invalid},
+    ]}
+    with pytest.raises(ValueError, match="Cannot decrypt imported token"):
+        manager.import_accounts(bundle)
+    with sqlite3.connect(database) as conn:
+        assert [row[0] for row in conn.execute("SELECT id FROM accounts")] == ["old"]
+
+def test_antigravity_find_best_account_checks_primary_quota():
+    """Verify account with high quota on primary model is selected despite 0% on secondary model."""
+    mgr = AntigravityAccountManager.__new__(AntigravityAccountManager)
+    mgr.list_accounts = MagicMock(return_value=[
+        {
+            "id": 1,
+            "status": "active",
+            "has_valid_token": True,
+            "has_quota_data": True,
+            "min_quota": 0,  # min over all models is 0 because old flash model expired
+            "models_quota": {
+                "gemini-3.1-pro-high": {"percentage": 100},
+                "gemini-legacy": {"percentage": 0},
+            },
+            "is_active": False,
+            "last_used": 0,
+        }
+    ])
+
+    best = mgr.find_best_account(preferred_model="gemini-3.1-pro-high")
+    assert best is not None
+    assert best["id"] == 1
+
+def test_antigravity_refresh_token_refuses_expired_token_on_network_failure():
+    """Verify refresh_token_if_needed raises when token is expired and network call fails."""
+    mgr = AntigravityAccountManager.__new__(AntigravityAccountManager)
+    mgr.crypto = MagicMock()
+    # Token expired 10 seconds ago
+    expired_token = {
+        "access_token": "old_expired_tok",
+        "refresh_token": "valid_refresh_tok",
+        "expiry_timestamp": int(time.time()) - 10,
+    }
+    mgr.crypto.decrypt_payload.return_value = expired_token
+
+    with patch("urllib.request.urlopen", side_effect=OSError("Network unreachable")):
+        with pytest.raises(OSError):
+            mgr.refresh_token_if_needed({"email": "test@gmail.com", "token_json": "{}"})
+
+def test_antigravity_switcher_rollback_and_import_atomicity(tmp_path, monkeypatch):
+    import json
+
+    from core.antigravity_crypto import AntigravityCrypto
+    from core.antigravity_switcher import AntigravityAccountManager
+
+    original_crypto = AntigravityCrypto("00" * 32)
+    switcher = AntigravityAccountManager(crypto=original_crypto)
+
+    storage_path = tmp_path / "storage.json"
+    storage_path.write_text('{"telemetry.machineId": "old-id"}', encoding="utf-8")
+    vscdb_path = tmp_path / "state.vscdb"
+    conn = sqlite3.connect(str(vscdb_path))
+    conn.execute("CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT)")
+    conn.execute("INSERT INTO ItemTable (key, value) VALUES ('antigravityAuthStatus', 'old-auth')")
+    conn.commit()
+    conn.close()
+
+    cloud_db_path = tmp_path / "cloud_accounts.db"
+    c_conn = sqlite3.connect(str(cloud_db_path))
+    c_conn.execute("CREATE TABLE accounts (id TEXT PRIMARY KEY, email TEXT, name TEXT, token_json TEXT, device_profile_json TEXT, is_active INTEGER, last_used INTEGER)")
+    c_conn.execute(
+        "INSERT INTO accounts (id, email, name, token_json, device_profile_json, is_active, last_used) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ("acc-1", "user@example.com", "User", "{}", json.dumps({"profile": {"machineId": "new-id"}}), 0, 0),
+    )
+    c_conn.commit()
+    c_conn.close()
+
+    monkeypatch.setattr(switcher, "get_cloud_db_path", lambda: cloud_db_path)
+    monkeypatch.setattr(switcher, "get_ide_state_paths", lambda: (vscdb_path, storage_path))
+    monkeypatch.setattr(switcher, "refresh_token_if_needed", lambda row: {
+        "access_token": "tok",
+        "refresh_token": "ref",
+        "expiry_timestamp": int(time.time()) + 3600,
+    })
+    monkeypatch.setattr(switcher, "is_ide_running", lambda: False)
+
+    real_connect = sqlite3.connect
+    cloud_connects = [0]
+
+    def failing_connect(path, *args, **kwargs):
+        if Path(path) == cloud_db_path:
+            cloud_connects[0] += 1
+            if cloud_connects[0] >= 2:
+                raise sqlite3.OperationalError("simulated db failure")
+        return real_connect(path, *args, **kwargs)
+
+    with patch("core.antigravity_switcher.sqlite3.connect", side_effect=failing_connect):
+        with pytest.raises(sqlite3.OperationalError):
+            switcher.switch_account("acc-1")
+
+    assert json.loads(storage_path.read_text(encoding="utf-8"))["telemetry.machineId"] == "old-id"
+    check_conn = sqlite3.connect(str(vscdb_path))
+    val = check_conn.execute("SELECT value FROM ItemTable WHERE key = 'antigravityAuthStatus'").fetchone()[0]
+    check_conn.close()
+    assert val == "old-auth"
+
+    bad_bundle = {
+        "master_key_hex": AntigravityCrypto("11" * 32).get_master_key().hex(),
+        "accounts": [{"id": "a1", "email": "e@example.com"}],
+    }
+    with patch("core.antigravity_switcher.sqlite3.connect", side_effect=sqlite3.OperationalError("write failed")):
+        with pytest.raises(sqlite3.OperationalError):
+            switcher.import_accounts(bad_bundle)
+    assert switcher.crypto is original_crypto
+
+def test_antigravity_crypto_master_key_fallback_to_portable(tmp_path, monkeypatch):
+    """Verify AntigravityCrypto falls back to portable master_key.hex when Local State is absent."""
+    fake_home = tmp_path / "home"
+    portable_dir = fake_home / ".antigravity-agent"
+    portable_dir.mkdir(parents=True)
+    portable_key = portable_dir / "master_key.hex"
+    expected_hex = "0102030405060708090a0b0c0d0e0f10" * 2
+    portable_key.write_text(expected_hex, encoding="utf-8")
+
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata_empty"))
+
+    crypto = AntigravityCrypto()
+    key_bytes = crypto.get_master_key()
+    assert key_bytes == bytes.fromhex(expected_hex)
+
+def test_antigravity_manager_recognizes_ide_process_variant():
+    """Verify is_ide_running and kill_ide handle 'Antigravity IDE.exe' process name."""
+    mock_proc = MagicMock()
+    mock_proc.info = {"pid": 5555, "name": "Antigravity IDE.exe"}
+
+    with patch("psutil.process_iter", return_value=[mock_proc]):
+        assert AntigravityAccountManager.is_ide_running() is True
+
+def test_antigravity_manager_switch_account_raises_when_vscdb_missing(tmp_path):
+    """Verify switch_account raises FileNotFoundError when state.vscdb does not exist."""
+    db_path = tmp_path / "cloud_accounts.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        "CREATE TABLE accounts (id TEXT PRIMARY KEY, email TEXT, token_json TEXT, is_active INTEGER, last_used INTEGER)"
+    )
+    conn.execute(
+        "INSERT INTO accounts VALUES ('acc1', 'a@b.com', '{\"access_token\": \"abc\"}', 0, 0)"
+    )
+    conn.commit()
+    conn.close()
+
+    mgr = AntigravityAccountManager()
+    mgr.get_cloud_db_path = MagicMock(return_value=db_path)
+    mgr.refresh_token_if_needed = MagicMock(return_value={"access_token": "valid_token"})
+    mgr.get_ide_state_paths = MagicMock(return_value=(tmp_path / "missing.vscdb", tmp_path / "storage.json"))
+    mgr.kill_ide = MagicMock()
+    mgr.is_ide_running = MagicMock(return_value=False)
+
+    with pytest.raises(FileNotFoundError, match="state.vscdb"):
+        mgr.switch_account("acc1", restart_ide=False)
+    mgr.kill_ide.assert_not_called()
+
+def test_extracted_antigravity_crypto_and_protobuf_helpers():
+    from core.antigravity_crypto import ProtobufHelper
+    encoded = ProtobufHelper.encode_varint(300)
+    val, pos = ProtobufHelper.read_varint(encoded, 0)
+    assert val == 300
+    assert pos == len(encoded)
+
+    oauth_bytes = ProtobufHelper.create_oauth_info("token123", "refresh123", 1800000000)
+    assert b"token123" in oauth_bytes
+    assert b"Bearer" in oauth_bytes
+
+def test_extracted_antigravity_process_helpers():
+    from core.antigravity_process import is_ide_running, kill_ide
+    mock_proc = MagicMock()
+    mock_proc.info = {"pid": 9999, "name": "antigravity.exe"}
+
+    with patch("core.antigravity_process.psutil.process_iter", return_value=[mock_proc]):
+        assert is_ide_running() is True
+
+    with patch("core.antigravity_process.psutil.process_iter", return_value=[mock_proc]), \
+         patch("core.antigravity_process.psutil.wait_procs", return_value=([mock_proc], [])):
+        kill_ide(timeout_sec=0.1)
+        assert mock_proc.terminate.called
+
+def test_antigravity_crypto_topic_entry_buffer_bounds_check():
+    """Verify replace_unified_topic_entry handles malformed varint length without raising IndexError."""
+    from core.antigravity_crypto import ProtobufHelper
+    corrupted_entry = bytes([0x0A, 100, 0x01, 0x02])
+    res = ProtobufHelper.replace_unified_topic_entry(corrupted_entry, "test_sentinel", b"payload")
+    assert len(res) > 0

@@ -6,6 +6,7 @@ import re
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import psutil
@@ -16,8 +17,11 @@ import vds_bot.bot as bot_mod
 from vds_bot.bot import PcControlBotApp
 from vds_bot.health_engine import PCState
 from vds_bot.history import TelemetryHistory
+from vds_bot.physical_button import PhysicalButtonManager
+from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
 from vds_bot.routers.command_router import route_message
 from vds_bot.routers.monitoring_router import route_monitoring_callback
+from vds_bot.routers.player_router import route_player_callback
 from vds_bot.routers.power_router import route_power_callback
 from vds_bot.routers.workspace_router import route_workspace_callback
 from vds_bot.telegram_ui import EMOJI_PREFIX_RE, TelegramBotApi
@@ -785,3 +789,154 @@ def test_vds_imports_succeed_without_cryptography_or_wintypes():
         check=False,
     )
     assert res.returncode == 0, res.stderr
+
+
+def test_player_router_aborts_optimistic_update_when_mqtt_fails():
+    app = MagicMock()
+    app.allowed_user_id = 123
+    app.player_edit_lock = threading.Lock()
+    app.latest_media_state = {"active": True, "is_playing": True, "is_liked": False, "title": "Song", "artist": "Art"}
+    app.mqtt.send_media_command.return_value = None
+
+    with patch("vds_bot.routers.player_router.time.sleep"):
+        route_player_callback(app, "player_toggle_play", 123, 77, "cb1")
+    assert app.latest_media_state["is_playing"] is True
+    assert "не доставлена" in app.ui.send_message.call_args[0][1]
+
+    app.latest_media_state = {"active": False}
+    route_player_callback(app, "player_toggle_like", 123, 77, "cb2")
+    assert app.mqtt.send_media_command.call_count == 2
+    assert "MQTT недоступен" in app.ui.answer_callback.call_args.kwargs["text"]
+
+def test_duplicate_ignored_ack_preserves_pending_state(tmp_path):
+    from vds_bot.bot import PcControlBotApp
+    from vds_bot.mqtt_gateway import MqttGateway
+
+    gw = MqttGateway.__new__(MqttGateway)
+    gw.pending_lock = threading.Lock()
+    gw.pending_commands = {"cmd-dup": {"action": "shutdown", "expires": 9999999999}}
+    gw._handle_ack({"id": "cmd-dup", "result": "duplicate_ignored"})
+    assert "cmd-dup" in gw.pending_commands
+    gw._handle_ack({"id": "cmd-dup", "result": "executed"})
+    assert "cmd-dup" not in gw.pending_commands
+
+    ui = MagicMock()
+    mqtt = MagicMock()
+    app = PcControlBotApp.create_for_tests(
+        allowed_user_id=42,
+        ui=ui,
+        mqtt=mqtt,
+        monitoring=MagicMock(),
+        power_flow=PowerFlowManager(ui, mqtt),
+        physical_btn=PhysicalButtonManager(ui, mqtt),
+        pending_shutdown_cmd_id="cmd-shut",
+        pending_shutdown_started_at=time.time(),
+        shutdown_acknowledged=False,
+    )
+    app.save_state = MagicMock()
+    app.scheduler.clear_pending_shutdown = MagicMock()
+    app._power_menu_markup = lambda: None
+    app.power_flow.stage = PowerFlowStage.UNLOCKING
+    app.power_flow.pending_unlock_command_id = "cmd-unl"
+    app.physical_btn.pending_command_id = "cmd-esp"
+
+    app.mqtt_dispatcher.on_mqtt_event("ack", {"id": "cmd-shut", "result": "duplicate_ignored"})
+    assert app.pending_shutdown_cmd_id == "cmd-shut"
+    app.scheduler.clear_pending_shutdown.assert_not_called()
+    app.ui.send_message.assert_not_called()
+
+    app.power_flow.handle_ack({"id": "cmd-unl", "result": "duplicate_ignored"})
+    assert app.power_flow.pending_unlock_command_id == "cmd-unl"
+
+    app.physical_btn.handle_ack({"id": "cmd-esp", "result": "duplicate_ignored"}, 42)
+    assert app.physical_btn.pending_command_id == "cmd-esp"
+
+def test_bot_is_shutting_down_handles_malformed_timestamp_safely():
+    """Verify is_shutting_down safely returns False if pending_shutdown_started_at is malformed."""
+    import bot as bot_mod
+
+    with patch.object(bot_mod, "TELEGRAM_TOKEN", "test_tok"), \
+         patch.object(bot_mod, "ALLOWED_USER_ID", 123456), \
+         patch.object(bot_mod, "TelegramBotApi"), \
+         patch.object(bot_mod, "MqttGateway"):
+        app = bot_mod.PcControlBotApp()
+        app.pending_shutdown_cmd_id = "cmd-123"
+        app.pending_shutdown_started_at = "corrupted_timestamp"
+
+        assert app.monitoring.is_shutting_down() is False
+
+        app.pending_shutdown_started_at = time.time()
+        assert app.monitoring.is_shutting_down() is True
+
+def test_player_router_optimistic_update_and_business_id():
+    """Verify route_player_callback passes business_connection_id on failure and merges optimistic updates."""
+    from vds_bot.routers.player_router import route_player_callback
+
+    app = SimpleNamespace()
+    app.allowed_user_id = 99999
+    app.active_player_message_id = None
+    app.active_player_chat_id = None
+    app.active_player_business_connection_id = None
+    app.player_edit_lock = threading.Lock()
+    app.latest_media_state = {"active": True, "title": "Song", "is_playing": True}
+    app.last_player_edit_time = 0.0
+    app.player = SimpleNamespace(render_and_send_player=MagicMock())
+    app.ui = SimpleNamespace(answer_callback=MagicMock(), send_message=MagicMock())
+    app.mqtt = SimpleNamespace(
+        last_media_state={},
+        send_media_command=MagicMock(return_value=True),
+    )
+
+    # Success case: toggle_play updates is_playing optimistically while keeping title
+    res = route_player_callback(app, "player_toggle_play", chat_id=111, message_id=222, callback_id="cb_play", business_connection_id="biz_1")
+    assert res is True
+    assert app.latest_media_state["is_playing"] is False
+    assert app.latest_media_state["title"] == "Song"
+    assert app.active_player_business_connection_id == "biz_1"
+    app.player.render_and_send_player.assert_called_once()
+
+    # Failure case: publish fails -> sends message with business_connection_id
+    app.mqtt.send_media_command.return_value = False
+    route_player_callback(app, "player_toggle_play", chat_id=111, message_id=222, callback_id="cb_fail", business_connection_id="biz_2")
+    app.ui.send_message.assert_called_once()
+    assert app.ui.send_message.call_args[1].get("business_connection_id") == "biz_2"
+
+def test_apply_stealth_state_preserves_message_id_in_menu():
+    """Verify apply_stealth_state edits existing message in-place when message_id is provided."""
+    from vds_bot.action_helpers import apply_stealth_state
+
+    app = MagicMock()
+    app.ui.stealth_menu_markup.return_value = {"inline_keyboard": []}
+    app.ui.send_message.return_value = {"message_id": 999}
+
+    apply_stealth_state(app, chat_id=123, state="on", message_id=999)
+
+    app.mqtt.publish_desktop_action.assert_called_once_with("stealth_mode", {"state": "on"})
+    app.ui.send_message.assert_called_once()
+    assert app.ui.send_message.call_args[1].get("message_id") == 999
+    assert app.active_stealth_card == (123, 999)
+
+def test_bot_app_idempotent_stop_and_signal_handling():
+    """Verify bot app stop() is idempotent and avoids redundant teardown."""
+    from vds_bot.bot import PcControlBotApp
+
+    app = PcControlBotApp.create_for_tests(ui=MagicMock(), mqtt=MagicMock(), running=True)
+    app._release_lock = MagicMock()
+
+    app.stop()
+    assert app.running is False
+    assert getattr(app, "_stopped", False) is True
+    assert app.mqtt.stop.call_count == 1
+
+    # Second call must be a no-op
+    app.stop()
+    assert app.mqtt.stop.call_count == 1
+
+def test_import_vds_bot_package_clean_resolution():
+    """Verify vds_bot and monitoring modules resolve internal imports cleanly when imported as a package."""
+    import vds_bot
+    import vds_bot.bot
+    import vds_bot.monitoring
+
+    assert hasattr(vds_bot.monitoring, "MonitoringManager")
+    assert hasattr(vds_bot.bot, "PcControlBotApp")

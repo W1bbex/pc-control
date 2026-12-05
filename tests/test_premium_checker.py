@@ -1,5 +1,6 @@
 import json
 import time
+from unittest.mock import MagicMock
 
 from core.premium_checker import PremiumChecker
 
@@ -87,3 +88,17 @@ def test_premium_checker_record_user(tmp_path):
     assert checker.record_user(None) is False
     assert checker.record_user({}) is False
     assert checker.record_user("not-a-dict") is False
+
+
+def test_premium_checker_exported_and_attached_to_bot_app():
+    """Verify PremiumChecker is exported from core and hooked into bot update pipeline."""
+    import core
+    assert "PremiumChecker" in core.__all__
+    assert hasattr(core, "PremiumChecker")
+
+    from vds_bot.bot import PcControlBotApp
+    app = PcControlBotApp.create_for_tests(ui=MagicMock(), allowed_user_id=12345, premium_checker=MagicMock())
+    mock_checker = app.premium_checker
+
+    app.handle_callback({"id": "cb1", "from": {"id": 12345, "is_premium": True}, "data": "noop"})
+    mock_checker.record_user.assert_called_with({"id": 12345, "is_premium": True})

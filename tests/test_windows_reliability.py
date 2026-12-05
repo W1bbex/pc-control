@@ -1,5 +1,7 @@
+import itertools
 import json
 import os
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -9,6 +11,7 @@ import pytest
 
 import agent
 import boot_agent
+from core.process_utils import shell_execute_runas
 from core.stealth_guard import StealthOverlay
 from desktop.action_dispatcher import ActionDispatcherMixin
 from desktop.launcher import LauncherMixin
@@ -319,3 +322,119 @@ def test_overlay_cleans_up_if_tk_creation_fails():
         with pytest.raises(RuntimeError, match="window error"):
             overlay.run()
     overlay._cleanup.assert_called_once()
+
+
+def test_shell_execute_runas_success_and_failure(monkeypatch):
+    """Verify shell_execute_runas handles 64-bit HINSTANCE returns correctly."""
+    mock_shell32 = MagicMock()
+    # Success handle with high bit set in 32-bit (e.g. 0x80000040)
+    mock_shell32.ShellExecuteW.return_value = 0x80000040
+    monkeypatch.setattr("ctypes.windll.shell32", mock_shell32)
+
+    ret = shell_execute_runas("test.exe")
+    assert ret > 32
+
+    # Error code (e.g. 5 = Access Denied)
+    mock_shell32.ShellExecuteW.return_value = 5
+    ret_err = shell_execute_runas("test.exe")
+    assert ret_err <= 32
+
+def test_windows_helpers_newest_snapshot_codex_v3_boot_retry_and_activity_db(tmp_path, make_system_dispatcher):
+    from core.activity_db import ActivityDB
+    from desktop import codex_launch
+    from desktop.sensors import SensorHelper
+    from system import session_manager
+
+    # Newest admin-sensors.json wins by st_mtime
+    helper = SensorHelper(tmp_path / "bin" / "AdminSensorCollector.exe")
+    data_snap = tmp_path / "data" / "admin-sensors.json"
+    hw_snap = tmp_path / "bin" / "admin-sensors.json"
+    data_snap.parent.mkdir(parents=True)
+    hw_snap.parent.mkdir(parents=True)
+    data_snap.write_text('[{"name": "old"}]', encoding="utf-8")
+    hw_snap.write_text('[{"name": "fresh"}]', encoding="utf-8")
+    os.utime(data_snap, (1000, 1000))
+    os.utime(hw_snap, (time.time(), time.time()))
+    with patch("desktop.sensors.BASE_DIR", tmp_path):
+        assert helper._find_admin_snapshot() == hw_snap
+        assert helper.snapshot() == [{"name": "fresh"}]
+
+    # Codex variant 3 launches without local alias file
+    with patch.object(codex_launch, "_codex_processes", side_effect=itertools.chain([[]], itertools.repeat([555]))), \
+         patch.object(codex_launch.subprocess, "Popen", return_value=MagicMock()) as popen_mock, \
+         patch.object(codex_launch.time, "sleep"):
+        res = codex_launch.diagnose_codex_launch("3", "%LOCALAPPDATA%\\Missing\\Alias.exe", lambda _: True, timeout=3.0)
+    assert res["state"] == "window_visible"
+    assert popen_mock.called
+
+    # get_boot_info does not permanently latch unknown across retries
+    orig_info = session_manager._cached_boot_info
+    orig_time = session_manager._cached_boot_info_time
+    try:
+        session_manager._cached_boot_info = None
+        session_manager._cached_boot_info_time = 0.0
+        with patch.object(session_manager.subprocess, "run", side_effect=[
+            OSError("timeout"),
+            MagicMock(
+                returncode=0,
+                stdout='<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event"><EventData><Data Name="BootType">0</Data></EventData></Event>',
+            ),
+        ]):
+            info1 = session_manager.get_boot_info()
+            assert info1["boot_type"] == "unknown"
+            session_manager._cached_boot_info_time -= 65.0
+            info2 = session_manager.get_boot_info()
+            assert info2["boot_type"] == "cold_boot"
+    finally:
+        session_manager._cached_boot_info = orig_info
+        session_manager._cached_boot_info_time = orig_time
+
+    # System action dispatcher raises explicitly when no interactive session exists
+    disp = make_system_dispatcher()
+    disp.acknowledge = MagicMock()
+    disp.config = {}
+    with patch("system.action_dispatcher.find_active_interactive_session_id", return_value=None):
+        disp.execute_action("cmd-lock-fail", "lock", {})
+    assert disp.acknowledge.call_args[0][1] == "failed"
+
+    # ActivityDB propagates SQLite failure instead of returning None silently
+    db = ActivityDB(tmp_path / "act.db")
+    with patch.object(db, "_get_connection") as get_conn_mock:
+        mock_conn = MagicMock()
+        mock_conn.__enter__.return_value = mock_conn
+        mock_conn.execute.side_effect = sqlite3.OperationalError("readonly")
+        get_conn_mock.return_value = mock_conn
+        with pytest.raises(sqlite3.OperationalError):
+            db.record_session("app.exe", "title", "C:\\app.exe", 1_700_000_000.0, 1_700_000_100.0)
+    db.close()
+
+def test_extracted_desktop_os_events_helpers():
+    from desktop.os_events import is_telegram_control_chat
+    assert is_telegram_control_chat("telegram.exe", "pc control bot") is True
+    assert is_telegram_control_chat("Telegram.exe", "pc control bot") is True
+    assert is_telegram_control_chat(r"C:\Program Files\Telegram Desktop\Telegram.exe", "pc control") is True
+    assert is_telegram_control_chat("telegram.exe", "Family Chat") is False
+    assert is_telegram_control_chat("notepad.exe", "pc control") is False
+    assert is_telegram_control_chat(None, "pc control") is False
+    assert is_telegram_control_chat("telegram.exe", None) is False
+
+def test_os_events_win32_ctypes_signatures_configured():
+    """Verify desktop.os_events initializes 64-bit safe ctypes signatures for Win32 API calls."""
+    import sys
+    if sys.platform != "win32":
+        pytest.skip("Win32 ctypes test applies only to Windows platform")
+
+    import ctypes
+    from ctypes import wintypes
+
+    from desktop.os_events import _ensure_win32_signatures
+    _ensure_win32_signatures()
+
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+
+    assert user32.GetForegroundWindow.restype == wintypes.HWND
+    assert user32.GetWindowThreadProcessId.argtypes == [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    assert user32.GetWindowThreadProcessId.restype == wintypes.DWORD
+    assert kernel32.OpenProcess.restype == wintypes.HANDLE
+    assert kernel32.CloseHandle.argtypes == [wintypes.HANDLE]

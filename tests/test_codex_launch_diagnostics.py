@@ -1,3 +1,4 @@
+import subprocess
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -121,3 +122,38 @@ def test_bot_reports_failed_variant_and_exit_code():
     assert chat_id == 42
     assert "вариант 1" in text
     assert "15" in text
+
+
+def test_codex_launch_handles_bare_executable_without_dir(monkeypatch):
+    """Verify codex_launch passes cwd=None instead of empty string for bare executable names."""
+    from desktop import codex_launch
+
+    called_cwd = []
+
+    def fake_popen(cmd, cwd=None, **kwargs):
+        called_cwd.append(cwd)
+        mock_proc = MagicMock()
+        mock_proc.poll.return_value = 0
+        return mock_proc
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(codex_launch, "_codex_processes", lambda: [])
+
+    with patch("os.path.isfile", return_value=True):
+        res = codex_launch.diagnose_codex_launch(variant="1", alias="chatgpt.exe", has_visible_window=lambda names: True, timeout=0.1)
+        assert res.get("codex_diagnostic") is True
+        assert called_cwd == [None]
+
+def test_action_dispatcher_diagnose_codex_launch_safely_handles_non_string_chatgpt_config():
+    """Verify diagnose_codex_launch action safely extracts string from list or dict app configuration."""
+    from desktop.action_dispatcher import ActionDispatcherMixin
+
+    dispatcher = ActionDispatcherMixin()
+    dispatcher.config = {"apps": {"ChatGPT": [r"C:\Program Files\OpenAI\ChatGPT.exe"]}}
+    dispatcher.acknowledge = MagicMock()
+    dispatcher._has_visible_window = MagicMock(return_value=False)
+
+    with patch("desktop.action_dispatcher.diagnose_codex_launch", return_value={"state": "checked"}):
+        dispatcher.execute_action("cmd-1", "diagnose_codex_launch", {"variant": "1"})
+        dispatcher.acknowledge.assert_called_once()
+        assert dispatcher.acknowledge.call_args[0][1] == "executed"

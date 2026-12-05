@@ -261,3 +261,68 @@ def test_history_insert_same_second_merges_fields_without_overwriting_existing_v
             (ts_val,),
         ).fetchone()
     assert updated == ("workstation", 61.0, 0)
+
+
+def test_history_insert_sanitizes_string_float_ts_and_string_values(tmp_path):
+    """Verify history insert safely handles string float ts and non-dict payload structures without crashing."""
+    from vds_bot.history import TelemetryHistory
+
+    db_path = tmp_path / "telemetry_test.db"
+    hm = TelemetryHistory(str(db_path))
+
+    now_ts = int(time.time())
+    # String float timestamp, non-dict cpu, disks string
+    bad_payload = {
+        "ts": f"{now_ts}.5",
+        "host": "test-pc",
+        "cpu": "N/A",
+        "gpu": None,
+        "memory": "bad_memory",
+        "disks": "N/A",
+        "network": {},
+        "idle_seconds": 10,
+        "user_active": True,
+    }
+
+    # Should not raise ValueError or AttributeError
+    hm.insert(bad_payload)
+
+    with hm.lock, hm._connect() as conn:
+        row = conn.execute("SELECT ts, host, cpu_load FROM telemetry WHERE ts = ?", (now_ts,)).fetchone()
+        assert row is not None
+        assert row[0] == now_ts
+        assert row[1] == "test-pc"
+        assert row[2] is None
+
+def test_history_render_chart_handles_future_clock_skew(tmp_path):
+    """Verify render_chart expands bucket range properly even if DB timestamps are in future relative to VDS."""
+    from vds_bot.history import TelemetryHistory
+
+    db_path = tmp_path / "skew_test.db"
+    hm = TelemetryHistory(str(db_path))
+
+    # Insert two timestamps slightly in the future relative to VDS time.time()
+    future_now = int(time.time()) + 180
+    hm.insert({"ts": future_now - 60, "cpu": {"load_percent": 15}})
+    hm.insert({"ts": future_now, "cpu": {"load_percent": 25}})
+
+    mock_fig = MagicMock()
+    mock_axes = [MagicMock() for _ in range(4)]
+    mock_plt = MagicMock()
+    mock_plt.subplots.return_value = (mock_fig, mock_axes)
+
+    def fake_savefig(buf, *args, **kwargs):
+        buf.write(b"FAKE_PNG_BYTES")
+
+    mock_fig.savefig.side_effect = fake_savefig
+
+    with patch("vds_bot.history.HAS_MATPLOTLIB", True), \
+         patch("vds_bot.history.plt", mock_plt, create=True), \
+         patch("vds_bot.history.mdates", MagicMock(), create=True):
+        chart_png, points_count = hm.render_chart(3600, "Тест")
+        assert chart_png == b"FAKE_PNG_BYTES"
+        assert points_count >= 2
+        # Verify times array passed to plot was not empty
+        assert mock_axes[0].plot.called
+        plot_times = mock_axes[0].plot.call_args[0][0]
+        assert len(plot_times) >= 2

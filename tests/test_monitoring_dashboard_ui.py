@@ -2,6 +2,7 @@
 
 import json
 import time
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -12,6 +13,7 @@ from vds_bot.bot import PcControlBotApp, resolve_menu_view
 from vds_bot.health_engine import HealthEngine
 from vds_bot.monitoring import MonitoringManager
 from vds_bot.mqtt_gateway import TOPIC_TELEMETRY, MqttGateway
+from vds_bot.routers.antigravity_router import _resolve_account_id
 from vds_bot.telegram_ui import TelegramBotApi
 
 
@@ -158,27 +160,27 @@ def test_main_menu_markup_structure_and_custom_emojis():
     ui = TelegramBotApi("dummy_token")
     markup = ui.main_menu_markup()
     rows = markup["inline_keyboard"]
-    assert len(rows) == 4
+    assert all(1 <= len(row) <= 2 for row in rows)
+    buttons = {btn["callback_data"]: btn for row in rows for btn in row}
 
-    assert rows[0][0]["text"] == "Питание"
-    assert rows[0][0]["callback_data"] == "power_menu"
-    assert rows[0][0]["icon_custom_emoji_id"] == telegram_ui_mod.EMOJI_BTN_POWER
+    assert buttons["power_menu"]["text"] == "Питание"
+    assert buttons["power_menu"]["icon_custom_emoji_id"] == telegram_ui_mod.EMOJI_BTN_POWER
 
-    assert rows[1][0]["text"] == "Скриншот"
-    assert rows[1][0]["callback_data"] == "screenshot"
-    assert rows[1][0]["icon_custom_emoji_id"] == telegram_ui_mod.EMOJI_BTN_SCREENSHOT
-    assert rows[1][1]["text"] == "Программы"
-    assert rows[1][1]["callback_data"] == "apps_menu"
-    assert rows[1][1]["icon_custom_emoji_id"] == telegram_ui_mod.EMOJI_BTN_APPS
+    assert buttons["screenshot"]["text"] == "Скриншот"
+    assert buttons["screenshot"]["icon_custom_emoji_id"] == telegram_ui_mod.EMOJI_BTN_SCREENSHOT
 
-    assert rows[2][0]["text"] == "Звук"
-    assert rows[2][0]["callback_data"] == "sound_menu"
-    assert rows[2][0]["icon_custom_emoji_id"] == telegram_ui_mod.EMOJI_BTN_SOUND
-    assert rows[2][1]["text"] == "Настройки"
-    assert rows[2][1]["callback_data"] == "settings_menu"
-    assert rows[2][1]["icon_custom_emoji_id"] == telegram_ui_mod.EMOJI_BTN_SETTINGS
+    assert buttons["apps_menu"]["text"] == "Программы"
+    assert buttons["apps_menu"]["icon_custom_emoji_id"] == telegram_ui_mod.EMOJI_BTN_APPS
 
-    assert rows[3][0]["callback_data"] in ("shutdown_pc", "unlock_windows_manual", "power_on")
+    assert buttons["sound_menu"]["text"] == "Звук"
+    assert buttons["sound_menu"]["icon_custom_emoji_id"] == telegram_ui_mod.EMOJI_BTN_SOUND
+
+    assert buttons["settings_menu"]["text"] == "Настройки"
+    assert buttons["settings_menu"]["icon_custom_emoji_id"] == telegram_ui_mod.EMOJI_BTN_SETTINGS
+
+    assert any(
+        cb in buttons for cb in ("shutdown_pc", "unlock_windows_manual", "power_on")
+    )
 
 
 def test_settings_menu_markup_contains_submenus():
@@ -376,7 +378,7 @@ def test_session_lines_cover_active_idle_locked_and_offline_states():
     fake_mqtt.system_session = "locked"
     icon, dur = manager._session_lines({"user_active": True, "session_seconds": 120})
     assert "🔴" in icon
-    assert "5345825096160291312" in icon
+    assert monitoring_mod.EMOJI_STATUS_INACTIVE in icon
     assert dur == "н/д"
 
     fake_mqtt.system_session = "unknown"
@@ -384,7 +386,7 @@ def test_session_lines_cover_active_idle_locked_and_offline_states():
     manager.latest_received_at = 0.0
     icon, dur = manager._session_lines({})
     assert "🔴" in icon
-    assert "5345825096160291312" in icon
+    assert monitoring_mod.EMOJI_STATUS_INACTIVE in icon
     assert dur == "н/д"
 
 
@@ -435,7 +437,7 @@ def test_dashboard_renders_adaptive_os_emoji_for_windows_and_linux():
     })
     assert manager.get_os_type() == "windows"
     win_tag = manager.header_os_tag()
-    assert "5332280534540264957" in win_tag
+    assert monitoring_mod.EMOJI_OS_WINDOWS in win_tag
     assert "🪟" in win_tag
     win_dashboard = manager.dashboard_text()
     assert f"{win_tag} <b>PC Control</b>" in win_dashboard
@@ -448,7 +450,7 @@ def test_dashboard_renders_adaptive_os_emoji_for_windows_and_linux():
     })
     assert manager.get_os_type() == "linux"
     linux_tag = manager.header_os_tag()
-    assert "5332695978136874502" in linux_tag
+    assert monitoring_mod.EMOJI_OS_LINUX in linux_tag
     assert "🐧" in linux_tag
     linux_dashboard = manager.dashboard_text()
     assert f"{linux_tag} <b>PC Control</b>" in linux_dashboard
@@ -616,3 +618,306 @@ def test_sound_menu_text_formats_dict_volume_and_mute():
     text_muted = ui.sound_menu_text(volume={"percent": 30, "muted": True})
     assert "30%" in text_muted
     assert "без звука" in text_muted
+
+
+def test_monitoring_media_escape_does_not_break_entities():
+    """Verify truncating long track names does not break HTML entities like &amp;."""
+    mgr = MonitoringManager.__new__(MonitoringManager)
+    mgr.mqtt = MagicMock()
+    mgr.mqtt.health.evaluate_pc_state.return_value = MagicMock(state="READY", label="В сети")
+    mgr.latest_telemetry = {"cpu": {"load": 10}, "timestamp": int(time.time())}
+    mgr.latest_received_at = time.time()
+    mgr.is_shutting_down = lambda: False
+    mgr.get_os_type = lambda t=None: "windows"
+    mgr.header_os_tag = lambda t=None: "🪟"
+
+    long_title = "A & B & C & D & E & F & G & H & I & J & K & L & M & N & O & P & Q"
+    media_state = {
+        "active": True,
+        "title": long_title,
+        "artist": "Artist & Band <Rock>",
+        "is_playing": True,
+        "is_liked": True,
+    }
+    card = mgr.dashboard_text(media_state=media_state)
+    assert "&amp;" in card
+    # Should not contain severed entity fragments like &am or &a
+    assert "&am " not in card
+    assert "& " not in card
+
+def test_ui_templates_escape_html_clamp_limits_and_hash_long_callbacks():
+    api = TelegramBotApi("123:TOKEN")
+    cap = api.player_card_caption({
+        "active": True,
+        "title": "X" * 900,
+        "artist": "Y" * 400,
+        "position": -5,
+        "duration": -10,
+    })
+    assert len(cap) <= 1024
+    assert "-0" not in cap
+
+    ag_text = api.antigravity_card_text({
+        "accounts": [
+            {
+                "id": "a" * 80,
+                "email": "user@example.com",
+                "is_active": True,
+            }
+        ],
+        "active": {
+            "name": "Acc",
+            "email": "user@example.com",
+            "reset_time": "<soon>",
+            "models_quota": {
+                "custom-id": {"name": "<Model&Test>", "percentage": None},
+            },
+        },
+    })
+    assert "<Model&Test>" not in ag_text
+    assert "&lt;Model&amp;Test&gt;" in ag_text
+    assert "&lt;soon&gt;" in ag_text
+
+    long_id = "account-" + ("z" * 80)
+    markup = api.antigravity_card_markup({
+        "accounts": [{"id": long_id, "email": "user@example.com", "is_active": False}]
+    })
+    switch_cbs = [
+        btn["callback_data"]
+        for row in markup["inline_keyboard"]
+        for btn in row
+        if btn.get("callback_data", "").startswith("ag_switch:") and btn["callback_data"] != "ag_switch:auto"
+    ]
+    assert len(switch_cbs) == 1
+    assert len(switch_cbs[0].encode("utf-8")) <= 64
+    assert switch_cbs[0].startswith("ag_switch:#")
+
+    app = MagicMock()
+    app.latest_antigravity_data = {"accounts": [{"id": long_id, "email": "user@example.com"}]}
+    assert _resolve_account_id(app, switch_cbs[0].split(":", 1)[1]) == long_id
+    api.close_sessions()
+
+def test_ui_sound_menu_markup_has_two_by_two_grid():
+    """Verify sound menu organizes volume options into 2 rows of 2 buttons for mobile ergonomics."""
+    ui = TelegramBotApi("dummy_token")
+    markup = ui.sound_menu_markup()
+    keyboard = markup["inline_keyboard"]
+
+    # Row 0: Toggle
+    # Row 1: 25%, 50%
+    # Row 2: 75%, 100%
+    # Row 3: Back
+    assert len(keyboard) == 4
+    assert len(keyboard[1]) == 2
+    assert keyboard[1][0]["text"] == "25%"
+    assert keyboard[1][1]["text"] == "50%"
+    assert len(keyboard[2]) == 2
+    assert keyboard[2][0]["text"] == "75%"
+    assert keyboard[2][1]["text"] == "100%"
+
+def test_ui_antigravity_card_markup_caps_accounts():
+    """Verify antigravity_card_markup caps accounts grid at 25 buttons to prevent Telegram 400 Bad Request."""
+    ui = TelegramBotApi("dummy_token")
+    large_account_list = [{"id": f"acc_{i}", "email": f"acc{i}@test.com", "min_quota": 80} for i in range(50)]
+    markup = ui.antigravity_card_markup({"accounts": large_account_list})
+    rows = markup["inline_keyboard"]
+
+    # Filter switch rows for accounts (containing ag_switch:acc_)
+    switch_rows = [r for r in rows if any("ag_switch:acc_" in str(btn.get("callback_data", "")) for btn in r)]
+    assert len(switch_rows) == 25
+    assert any("Показаны 25 из 50" in str(btn.get("text", "")) for r in rows for btn in r)
+
+def test_monitoring_router_led_action_unknown_answers_callback():
+    """Verify unhandled led_action triggers callback answer instead of leaving Telegram spinner hanging."""
+    from vds_bot.routers.monitoring_router import route_monitoring_callback
+
+    app = MagicMock()
+    app.mqtt.esp_status = "online"
+    answered = []
+    app.ui.answer_callback.side_effect = lambda cid, text=None, alert=False: answered.append((cid, text, alert))
+
+    handled = route_monitoring_callback(app, "led_action:unsupported_subcommand", chat_id=123, message_id=456, callback_id="cb_456")
+    assert handled is True
+    assert len(answered) == 1
+    assert answered[0][0] == "cb_456"
+    assert "Неизвестное действие" in answered[0][1]
+
+def test_monitoring_router_menu_clears_console_and_activity_state():
+    """Verify pressing 'menu' clears console_active_chat_id and pending_activity_*."""
+    from vds_bot.routers.monitoring_router import route_monitoring_callback
+
+    app = MagicMock()
+    app.console_active_chat_id = 12345
+    app.pending_activity_chat_id = 12345
+    app.pending_activity_msg_id = 555
+    app.pending_activity_requested_at = time.time()
+    app.monitoring.dashboard_text.return_value = "Dashboard"
+    app._main_menu_markup.return_value = {}
+
+    handled = route_monitoring_callback(app, "menu", chat_id=12345, message_id=888, callback_id="cb_menu")
+    assert handled is True
+    assert app.console_active_chat_id is None
+    assert app.pending_activity_chat_id is None
+    assert app.pending_activity_msg_id is None
+    assert app.pending_activity_requested_at is None
+
+def test_ui_templates_antigravity_accounts_does_not_split_html_entities():
+    """Verify antigravity_card_text trims whole lines to fit in 4000 chars without slicing HTML tags."""
+    from vds_bot.ui_templates import UiTemplatesMixin
+
+    ui = UiTemplatesMixin()
+    # Create 80 dummy accounts with HTML names
+    accounts = [
+        {"id": f"acc_{i}", "email": f"user{i}@example.com", "name": f"<b>User {i}</b>", "min_quota": 80, "is_active": (i == 0)}
+        for i in range(80)
+    ]
+    active_acc = accounts[0]
+    active_acc["models_quota"] = {f"model_{j}": {"percentage": 90} for j in range(10)}
+
+    text = ui.antigravity_card_text({"accounts": accounts, "active": active_acc, "is_running": True})
+    assert len(text) <= 4000
+    assert text.rstrip().endswith("</i>")
+    assert "Выберите аккаунт" in text
+    # Verify no unclosed tags from slicing
+    assert text.count("<b>") == text.count("</b>")
+    assert text.count("<i>") == text.count("</i>")
+
+def test_activity_card_text_safe_truncation_without_broken_html_tags():
+    """Verify activity_card_text drops whole lines when character count exceeds Telegram limits instead of slicing tags."""
+    from vds_bot.ui_templates import UiTemplatesMixin
+
+    tmpl = UiTemplatesMixin()
+    # Create 12 items with long names that exceed 4000 characters combined
+    summary_data = [
+        {"app_name": "A" * 70 + f"_{i}", "total_duration": 3600.0, "emoji_id": f"emoji_{i}"}
+        for i in range(12)
+    ]
+    card_text = tmpl.activity_card_text(summary_data, "15.11.2026")
+    assert len(card_text) <= 4096
+    assert card_text.count("<b>") == card_text.count("</b>")
+    assert card_text.count("<tg-emoji") == card_text.count("</tg-emoji>")
+
+def test_monitoring_router_led_and_telemetry_publish_failure_toast():
+    """Verify monitoring router answers callback with error toast when MQTT publish returns None."""
+    from vds_bot.routers.monitoring_router import route_monitoring_callback
+
+    app = MagicMock()
+    app.mqtt.desktop_status = "online"
+    app.mqtt.esp_status = "online"
+    app.mqtt.publish_desktop_action.return_value = None
+    app.mqtt.publish_esp_action.return_value = None
+    app.ui.answer_callback = MagicMock()
+
+    # Telemetry failure
+    handled = route_monitoring_callback(app, "telemetry_now", 123, 456, callback_id="cb-telem")
+    assert handled is True
+    app.ui.answer_callback.assert_called_with("cb-telem", "❌ Не удалось запросить телеметрию: сбой MQTT", alert=True)
+
+    # LED Power failure
+    handled = route_monitoring_callback(app, "led_action:on", 123, 456, callback_id="cb-led")
+    assert handled is True
+    app.ui.answer_callback.assert_called_with("cb-led", "❌ Не удалось включить подсветку: сбой MQTT", alert=True)
+
+def test_ui_templates_power_menu_escapes_session_name():
+    """Verify power_menu_text properly escapes unknown session name in HTML."""
+    from vds_bot.ui_templates import UiTemplatesMixin
+
+    tmpl = UiTemplatesMixin()
+    text = tmpl.power_menu_text(SimpleNamespace(label="Готов к работе"), session="custom<session>_state")
+    assert "&lt;session&gt;" in text
+    assert "<session>" not in text
+
+def test_apps_menu_markup_two_buttons_per_row_ergonomics():
+    """Verify apps_menu_markup has at most 2 buttons per row to prevent text truncation on mobile screens."""
+    from vds_bot.ui_markups import UiMarkupsMixin
+
+    markups = UiMarkupsMixin()
+    kb = markups.apps_menu_markup()["inline_keyboard"]
+    for row_idx, row in enumerate(kb):
+        assert len(row) <= 2, f"Row {row_idx} exceeds 2 buttons: {[b.get('text') for b in row]}"
+
+def test_led_menu_and_palette_markup_structure():
+    """Verify led_menu_markup delegates full numbered grid to led_palette_markup."""
+    from vds_bot.ui_markups import UiMarkupsMixin
+
+    markups = UiMarkupsMixin()
+    led_kb = markups.led_menu_markup()["inline_keyboard"]
+    all_callbacks = [btn["callback_data"] for row in led_kb for btn in row]
+
+    # Main menu must have on/off, quick presets, brightness, palette link, back
+    assert "led_action:on" in all_callbacks
+    assert "led_action:off" in all_callbacks
+    assert "led_action:preset:eye" in all_callbacks
+    assert "led_action:preset:photo" in all_callbacks
+    assert "led_palette" in all_callbacks
+
+    # Numbered 1..12 buttons must NOT clutter the main led_menu
+    for i in range(1, 13):
+        assert f"led_action:preset:{i}" not in all_callbacks
+
+    # Palette markup must contain all 1..12 numbered buttons and back to led_menu
+    palette_kb = markups.led_palette_markup()["inline_keyboard"]
+    palette_callbacks = [btn["callback_data"] for row in palette_kb for btn in row]
+    for i in range(1, 13):
+        assert f"led_action:preset:{i}" in palette_callbacks
+    assert "led_menu" in palette_callbacks
+
+def test_monitoring_router_led_palette_callback():
+    """Verify monitoring router displays palette text and markup on led_palette callback."""
+    from vds_bot.routers.monitoring_router import route_monitoring_callback
+
+    mock_app = MagicMock()
+    mock_app.ui.led_palette_markup.return_value = {"inline_keyboard": []}
+
+    handled = route_monitoring_callback(mock_app, "led_palette", 12345, 99, "42")
+    assert handled is True
+    assert mock_app.current_menu_view == "led_palette"
+    mock_app.ui.answer_callback.assert_called_once_with("42")
+    mock_app.ui.send_message.assert_called_once()
+    msg_call = mock_app.ui.send_message.call_args
+    assert "Все оттенки белого (1..12)" in msg_call[0][1]
+    assert msg_call[1]["message_id"] == 99
+
+def test_extracted_power_ui_presentation():
+    from vds_bot.power_ui import (
+        build_flow_btn,
+        get_unlock_failed_markup,
+        get_unlock_success_markup,
+        get_unlocking_markup,
+        resolve_target_mode_info,
+    )
+    btn = build_flow_btn("Test", "primary", "cb_test", icon="123")
+    assert btn["text"] == "Test"
+    assert btn["style"] == "primary"
+    assert btn["icon_custom_emoji_id"] == "123"
+
+    mode, detail, label = resolve_target_mode_info(
+        auto_launch_workspace=True,
+        auto_launch_game=False,
+        target_workspace_vpn="happ",
+        target_game=None,
+        target_game_vpn=None,
+        stage="UNLOCKING",
+    )
+    assert mode == "workspace"
+    assert "Happ" in label
+
+    markup = get_unlocking_markup(auto_workspace=True)
+    assert len(markup["inline_keyboard"]) == 2
+
+    text, s_markup = get_unlock_success_markup(manual=True)
+    assert "вручную" in text
+    assert len(s_markup["inline_keyboard"]) == 2
+
+    f_text, f_markup = get_unlock_failed_markup("Password rejected")
+    assert "Password rejected" in f_text
+    assert len(f_markup["inline_keyboard"]) == 2
+
+def test_power_ui_get_unlock_failed_markup_escapes_html():
+    """Verify get_unlock_failed_markup escapes reason string to prevent unclosed HTML tags."""
+    from vds_bot.power_ui import get_unlock_failed_markup
+
+    text, markup = get_unlock_failed_markup("Failed due to <b>XSS</b> <script>")
+    assert "&lt;script&gt;" in text
+    assert "&lt;b&gt;XSS&lt;/b&gt;" in text
+    assert "<script>" not in text

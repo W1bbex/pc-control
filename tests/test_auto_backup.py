@@ -1,6 +1,9 @@
 import json
 import logging
+from unittest.mock import MagicMock, patch
 from zipfile import ZipFile
+
+import pytest
 
 from scripts import auto_backup
 
@@ -31,3 +34,30 @@ def test_backup_omits_private_config_and_keeps_example(tmp_path, monkeypatch):
     assert set(manifest["files"]) == {"local:agent.py", "local:config.example.json"}
     state = json.loads((backups / ".backup_state.json").read_text(encoding="utf-8"))
     assert state == manifest
+
+
+def test_auto_backup_rejects_tar_exit_2_and_cleans_temp_zip(tmp_path):
+    from scripts import auto_backup
+
+    logger = MagicMock()
+    bad_proc = MagicMock(returncode=2, stdout=b"corrupt", stderr=b"fatal tar err")
+    with patch.object(auto_backup.subprocess, "run", return_value=bad_proc), \
+         patch.object(auto_backup, "run_ssh_command", return_value=(1, "", "err")):
+        res = auto_backup.collect_vds_code_files(logger)
+    assert res == {}
+
+    archive_path = tmp_path / "out.zip"
+    temp_path = archive_path.with_suffix(".tmp.zip")
+    with patch.object(auto_backup.zipfile, "ZipFile", side_effect=OSError("disk full")):
+        with pytest.raises(OSError):
+            auto_backup.create_backup_archive(archive_path, [], {}, {}, tmp_path, logger)
+    assert not temp_path.exists()
+
+def test_auto_backup_refuses_partial_backup_on_vds_failure(tmp_path):
+    """Verify auto_backup refuses to overwrite full backup history when VDS files cannot be fetched."""
+    from scripts.auto_backup import run_backup
+
+    with patch("scripts.auto_backup.collect_vds_code_files", side_effect=RuntimeError("VDS SSH down")), \
+         patch("scripts.auto_backup.collect_local_code_files", return_value={"test.py": b"print(1)"}):
+        exit_code = run_backup(force=False, dry_run=False, skip_vds=False, scheduled=False)
+        assert exit_code == 1

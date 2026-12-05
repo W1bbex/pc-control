@@ -1,10 +1,12 @@
 """Tests for PhysicalButtonManager Morse eligibility, unlock gestures, diagnostics mode, and ACK guards."""
 
+import threading
 import time
 import unittest
 from unittest.mock import MagicMock
 
 from vds_bot.physical_button import PhysicalButtonManager
+from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
 from vds_bot.routers.physical_router import route_physical_callback
 
 
@@ -212,3 +214,116 @@ class TestPhysicalButtonManager(unittest.TestCase):
 
         self.mgr.handle_event({"event": "press", "kind": "click", "duration_ms": 120}, 123456)
         self.assertEqual(len(self.mgr.input_entries), 0)
+
+
+def test_physical_button_none_attempts_and_delete_confirm():
+    ui = MagicMock()
+    mqtt = MagicMock()
+    mqtt.esp_status = "online"
+    mqtt.publish_esp_action.return_value = "cmd-esp-1"
+    pb = PhysicalButtonManager(telegram_ui=ui, mqtt_gateway=mqtt)
+
+    pb.handle_event({"event": "failed", "failed_attempts": None}, 123)
+    assert "попытка 1 из 3" in ui.send_message.call_args[0][1]
+
+    app = MagicMock()
+    app.physical_btn = pb
+    app.mqtt = mqtt
+    app.ui = ui
+    route_physical_callback(app, "physical_password_delete", 123, 55, "cb1")
+    assert "physical_password_delete_confirm" in str(ui.send_message.call_args.kwargs["reply_markup"])
+    mqtt.publish_esp_action.assert_not_called()
+
+    route_physical_callback(app, "physical_password_delete_confirm", 123, 55, "cb2")
+    mqtt.publish_esp_action.assert_called_once_with(
+        "DELETE_PHYSICAL_PASSWORD", value=None, command_id=pb.pending_command_id,
+    )
+
+def test_power_flow_and_physical_button_concurrency_and_timeout_helpers():
+    from vds_bot.physical_button import PhysicalButtonManager
+
+    ui = MagicMock()
+    mqtt = MagicMock()
+    pf = PowerFlowManager(ui, mqtt)
+    pf.stage = PowerFlowStage.UNLOCKING
+    pf.pending_unlock_command_id = "cmd-timeout"
+    pf.chat_id = 123
+
+    lock_held_during_callback = []
+    pf.on_unlock_failed = lambda cid, reason: lock_held_during_callback.append(pf._lock.locked())
+    pf.handle_unlock_timeout("cmd-timeout", 999)
+    assert pf.pending_unlock_command_id is None
+    assert lock_held_during_callback == [False]
+
+    btn = PhysicalButtonManager(MagicMock(), MagicMock())
+    btn.physical_morse_unlock_eligible = True
+    btn.last_physical_morse_success_at = time.time()
+    triggered = []
+    barrier = threading.Barrier(4)
+    btn.on_trigger_unlock_cb = lambda cid: triggered.append(cid)
+
+    def worker():
+        barrier.wait(timeout=5)
+        btn._handle_unlock_gesture_triggered(42)
+
+    threads = [threading.Thread(target=worker) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5)
+    assert len(triggered) == 1
+
+def test_physical_unlock_and_workspace_edits_existing_message_on_unlocked_session():
+    """Verify handle_physical_unlock_and_workspace_trigger edits existing message instead of sending duplicate."""
+    from vds_bot.bot import PcControlBotApp
+
+    ui = MagicMock()
+    ui.send_message.return_value = {"message_id": 777}
+    mqtt = MagicMock()
+    mqtt.system_session = "unlocked"
+    mqtt.system_status = "online"
+    power_flow = MagicMock()
+    power_flow.stage = "IDLE"
+    power_flow.start_direct_setup.return_value = "ws_test"
+    app = PcControlBotApp.create_for_tests(ui=ui, mqtt=mqtt, power_flow=power_flow)
+    app.workspace.start_async_workspace_setup = MagicMock()
+
+    # 1. Trigger unlock when unlocked -> sends "Windows уже разблокирована"
+    app.handle_physical_unlock_trigger(12345)
+    assert app.last_unlock_gesture_msg_id == 777
+    assert app.ui.send_message.call_count == 1
+
+    # 2. Trigger combo 1 second later -> must edit message 777 rather than sending a new one
+    app.handle_physical_unlock_and_workspace_trigger(12345)
+    assert app.ui.send_message.call_count == 2
+    args, kwargs = app.ui.send_message.call_args
+    assert kwargs.get("message_id") == 777
+    assert "запускаю рабочий сетап" in args[1]
+
+def test_physical_router_recording_guards_and_esp_offline():
+    """Verify physical router prevents starting recording if ESP is offline or publish fails, and cancel publishes to ESP."""
+    from vds_bot.routers.physical_router import route_physical_callback
+
+    app = MagicMock()
+    app.mqtt.esp_status = "offline"
+    app.physical_btn = MagicMock()
+    app.physical_btn._lock = threading.Lock()
+    app.ui.answer_callback = MagicMock()
+
+    # ESP offline guard
+    handled = route_physical_callback(app, "physical_record_begin", 123, 456, callback_id="cb-rec")
+    assert handled is True
+    app.ui.answer_callback.assert_called_with("cb-rec", "❌ Контроллер ESP8266 не в сети!", alert=True)
+
+    # Cancel recording notifies ESP
+    app.mqtt.esp_status = "online"
+    handled = route_physical_callback(app, "physical_cancel_record", 123, 456, callback_id="cb-cancel")
+    assert handled is True
+    app.mqtt.publish_esp_action.assert_called_with("CANCEL_PHYSICAL_RECORDING")
+
+def test_physical_button_dead_builder_methods_purged():
+    """Verify dead physical_builder methods have been removed from PhysicalButtonManager."""
+    from vds_bot.physical_button import PhysicalButtonManager
+    pbtn = PhysicalButtonManager(MagicMock(), MagicMock())
+    assert not hasattr(pbtn, "physical_builder_text")
+    assert not hasattr(pbtn, "physical_builder_markup")

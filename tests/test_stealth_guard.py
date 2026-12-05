@@ -13,8 +13,11 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
+import pytest
+
 import vds_bot.bot as bot_mod
 from core.stealth_guard import StealthManager, StealthOverlay, parse_hotkey
+from desktop.stealth import StealthMixin
 from vds_bot.bot import PcControlBotApp
 from vds_bot.telegram_ui import TelegramBotApi
 
@@ -1035,3 +1038,114 @@ def test_desktop_telemetry_stealth_false_still_triggers_telemetry_diff(tmp_path)
     assert "telemetry_diff" in app.ui.send_message.call_args_list[0][0][1]
 
 
+def test_stealth_overlay_raises_if_hooks_fail():
+    """Verify StealthOverlay aborts and raises RuntimeError when low-level hooks fail."""
+    overlay = StealthOverlay.__new__(StealthOverlay)
+    overlay._mouse_hook = None
+    overlay._keyboard_hook = None
+    overlay._cleanup = MagicMock()
+
+    with patch("ctypes.windll.user32.SetWindowsHookExW", return_value=None):
+        with pytest.raises(RuntimeError, match="Failed to install low-level"):
+            overlay.run()
+        overlay._cleanup.assert_called_once()
+
+def test_stealth_send_monitor_command_uses_lparam():
+    """Verify StealthMixin._send_monitor_command sends LPARAM correctly typed."""
+    with patch("ctypes.windll.user32.SendMessageTimeoutW", return_value=1) as mock_send:
+        res = StealthMixin._send_monitor_command(-1, 1000)
+        assert res is True
+        mock_send.assert_called_once()
+        # Verify lparam argument value
+        args = mock_send.call_args[0]
+        assert args[3].value == -1
+
+def test_stealth_guard_deactivate_releases_lock_before_process_wait():
+    """Verify StealthManager.deactivate releases internal lock before calling wait/terminate on process."""
+    from core.stealth_guard import StealthManager
+
+    sm = StealthManager()
+    mock_proc = MagicMock()
+    mock_proc.poll.return_value = None
+
+    lock_held_during_wait = []
+
+    def fake_wait(timeout=None):
+        lock_held_during_wait.append(sm._lock.acquire(blocking=False))
+        if lock_held_during_wait[-1]:
+            sm._lock.release()
+
+    mock_proc.wait.side_effect = fake_wait
+    sm._process = mock_proc
+
+    ok = sm.deactivate()
+    assert ok is True
+    assert sm._process is None
+    assert lock_held_during_wait == [True]  # Lock was free during wait!
+
+def test_stealth_mode_idempotent_volume_mute():
+    """Verify multiple stealth activations keep the original unmute state and restore it upon exit."""
+    class DummyAgent(StealthMixin):
+        def __init__(self):
+            self.config = {"stealth_mode": {"offline_timeout_minutes": 10}}
+            self.stealth_mgr = MagicMock()
+            self.stealth_mgr.mute_audio = True
+            self.stealth_mgr.turn_off_displays = False
+            self.stealth_mgr.activate.return_value = True
+            self.stealth_mgr.deactivate.return_value = True
+            self.vol_state = {"percent": 75, "muted": False}
+
+        def get_volume(self):
+            return dict(self.vol_state)
+
+        def set_volume(self, mute=None, percent=None, toggle=False):
+            if mute is not None:
+                self.vol_state["muted"] = bool(mute)
+            return dict(self.vol_state)
+
+    agent = DummyAgent()
+    # First activation: mutes audio and records original muted=False
+    res1 = agent.handle_stealth_action("on")
+    assert res1["active"] is True
+    assert agent.vol_state["muted"] is True
+    assert agent._prev_mute_state is False
+
+    # Second activation (duplicate "on" call): should preserve original False instead of overwriting with True
+    res2 = agent.handle_stealth_action("on")
+    assert res2["active"] is True
+    assert agent._prev_mute_state is False
+
+    # Exit stealth: restores unmuted state
+    agent.handle_stealth_action("off")
+    assert agent.vol_state["muted"] is False
+
+def test_stealth_offline_watchdog_zero_timeout_disabled():
+    """Verify offline_timeout_minutes: 0 disables emergency exit instead of forcing 60s exit."""
+    class DummyAgent(StealthMixin):
+        def __init__(self):
+            self.config = {"stealth_mode": {"offline_timeout_minutes": 0}}
+            self._stealth_is_active = True
+            self._stealth_activating = False
+            self.mqtt_online = False
+            self.stealth_mgr = MagicMock()
+
+    agent = DummyAgent()
+    agent.check_stealth_offline_watchdog()
+    # Watchdog should not start when timeout <= 0
+    assert getattr(agent, "_stealth_offline_since", None) is None
+    assert agent._stealth_is_active is True
+
+def test_stealth_guard_win32_ctypes_signatures_configured():
+    """Verify core.stealth_guard declares 64-bit safe ctypes signatures for foreground and cursor APIs."""
+    import sys
+    if sys.platform != "win32":
+        pytest.skip("Win32 ctypes test applies only to Windows platform")
+
+    from ctypes import wintypes
+
+    import core.stealth_guard as sg
+
+    assert sg.user32.GetForegroundWindow.restype == wintypes.HWND
+    assert sg.user32.IsWindow.argtypes == [wintypes.HWND]
+    assert sg.user32.SetForegroundWindow.restype == wintypes.BOOL
+    assert sg.user32.SetCursor.restype == wintypes.HANDLE
