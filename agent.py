@@ -9,6 +9,7 @@ import ctypes
 import json
 import logging
 import logging.handlers
+import math
 import os
 import queue
 import signal
@@ -418,8 +419,25 @@ class PCControlAgent(
             def _run_media_cmd():
                 try:
                     cmd = json.loads(payload_str)
+                    if not isinstance(cmd, dict):
+                        LOG.warning("Invalid media command payload type: %s", type(cmd).__name__)
+                        return
                     action = cmd.get("action")
-                    kwargs = {k: v for k, v in cmd.items() if k != "action"}
+                    command_id = cmd.get("id")
+                    expires = cmd.get("expires")
+                    if expires is not None:
+                        try:
+                            expires_ts = float(expires)
+                        except (TypeError, ValueError):
+                            LOG.warning("Ignoring media command %s with invalid expires=%r", action, expires)
+                            return
+                        if not math.isfinite(expires_ts) or time.time() > expires_ts:
+                            LOG.info("Ignoring expired media command %s (%s)", action, command_id)
+                            return
+                    if command_id and not self.remember_command(str(command_id)):
+                        LOG.info("Ignoring duplicate media command %s (%s)", action, command_id)
+                        return
+                    kwargs = {k: v for k, v in cmd.items() if k not in {"action", "id", "expires"}}
                     LOG.info("Received media command: %s (args: %s)", action, kwargs)
                     self.media_manager.execute_command(action, **kwargs)
                 except Exception:

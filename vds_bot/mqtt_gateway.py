@@ -498,7 +498,14 @@ class MqttGateway:
         return action_id
 
     def send_media_command(self, action: str, **kwargs):
-        payload = json.dumps({"action": action, **kwargs}, ensure_ascii=False)
+        command_id = kwargs.pop("id", None) or self.generate_command_id("media")
+        expires = kwargs.pop("expires", None)
+        if expires is None:
+            expires = int(time.time()) + 30
+        payload = json.dumps(
+            {"id": command_id, "action": action, "expires": expires, **kwargs},
+            ensure_ascii=False,
+        )
         return self.publish(TOPIC_MEDIA_COMMAND, payload, qos=1)
 
     def query_activity(self, qtype: str, val: str):

@@ -325,3 +325,34 @@ def test_agent_command_dispatch_uses_bounded_executors_and_queues():
     sa.on_message(None, None, MagicMock(payload=b'{"id":"sq1"}'))
     sa.on_message(None, None, MagicMock(payload=b'{"id":"sq2"}'))
     assert sa.command_queue.qsize() == 1
+
+
+def test_desktop_agent_media_command_dedup_and_ttl():
+    """Verify TOPIC_MEDIA_COMMAND skips duplicate command IDs and expired commands while forwarding args cleanly."""
+    import json
+
+    import agent as desktop_agent_mod
+
+    d = desktop_agent_mod.PCControlAgent.__new__(desktop_agent_mod.PCControlAgent)
+    seen: set[str] = set()
+    d.remember_command = MagicMock(side_effect=lambda cid: (cid not in seen) and (seen.add(cid) or True))
+    d.media_manager = MagicMock()
+
+    fut_expire = int(time.time()) + 60
+    payload = json.dumps({"id": "media-1", "action": "seek", "expires": fut_expire, "position_sec": 42}).encode("utf-8")
+    msg_first = MagicMock(topic=desktop_agent_mod.TOPIC_MEDIA_COMMAND, payload=payload)
+    msg_dup = MagicMock(topic=desktop_agent_mod.TOPIC_MEDIA_COMMAND, payload=payload)
+    msg_expired = MagicMock(
+        topic=desktop_agent_mod.TOPIC_MEDIA_COMMAND,
+        payload=json.dumps({"id": "media-old", "action": "next", "expires": int(time.time()) - 10}).encode("utf-8"),
+    )
+
+    try:
+        d.on_message(None, None, msg_first)
+        d.on_message(None, None, msg_dup)
+        d.on_message(None, None, msg_expired)
+        d._get_aux_executor().shutdown(wait=True)
+    finally:
+        d._shutdown_aux_executor()
+
+    d.media_manager.execute_command.assert_called_once_with("seek", position_sec=42)

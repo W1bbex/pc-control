@@ -781,3 +781,25 @@ def test_mqtt_gateway_publish_esp_action_allows_zero_value():
     parts = payload.split("|")
     assert parts[0] == "SET_BRIGHTNESS"
     assert parts[-1] == "0"
+
+
+def test_send_media_command_includes_id_and_expires():
+    """Verify send_media_command stamps unique id and expiry with QoS 1."""
+    from vds_bot.mqtt_gateway import TOPIC_MEDIA_COMMAND, MqttGateway
+
+    gw = MqttGateway.__new__(MqttGateway)
+    gw.publish = MagicMock(return_value=True)
+
+    before = int(time.time())
+    ok = gw.send_media_command("next", source="player")
+
+    assert ok is True
+    gw.publish.assert_called_once()
+    topic, payload_str = gw.publish.call_args[0]
+    assert topic == TOPIC_MEDIA_COMMAND
+    assert gw.publish.call_args.kwargs.get("qos") == 1
+    payload = json.loads(payload_str)
+    assert payload["action"] == "next"
+    assert payload["source"] == "player"
+    assert str(payload["id"]).startswith("media-")
+    assert int(payload["expires"]) >= before + 25
