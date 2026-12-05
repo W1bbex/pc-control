@@ -1,6 +1,7 @@
 # Development and testing requirements
 -r requirements-windows.txt
 pytest>=7.0.0
+pytest-cov>=5.0.0
 anyio>=4.0.0
 matplotlib>=3.7.0
 ruff>=0.11.0
