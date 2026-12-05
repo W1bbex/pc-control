@@ -1,9 +1,23 @@
 """PCControlAgent core modules."""
 from .activity_db import ActivityDB, get_activity_db
-from .activity_logger import ActivityTracker
-from .antigravity_crypto import AntigravityCrypto, ProtobufHelper
+
+try:
+    from .activity_logger import ActivityTracker
+except (ImportError, AttributeError, OSError):
+    ActivityTracker = None  # type: ignore[assignment,misc]
+
+try:
+    from .antigravity_crypto import AntigravityCrypto, ProtobufHelper
+except (ImportError, AttributeError, OSError):
+    AntigravityCrypto = None  # type: ignore[assignment,misc]
+    ProtobufHelper = None  # type: ignore[assignment,misc]
+
 from .antigravity_process import IDE_PROCESS_NAMES, is_ide_running, kill_ide, launch_ide
-from .antigravity_switcher import AntigravityAccountManager
+
+try:
+    from .antigravity_switcher import AntigravityAccountManager
+except (ImportError, AttributeError, OSError):
+    AntigravityAccountManager = None  # type: ignore[assignment,misc]
 
 try:
     from .app_emoji_manager import AppEmojiManager

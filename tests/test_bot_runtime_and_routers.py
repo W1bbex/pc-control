@@ -771,3 +771,30 @@ def test_player_manager_imports_with_empty_allowed_user_id_env(monkeypatch):
     assert reloaded.ALLOWED_USER_ID == 0
     monkeypatch.delenv("TELEGRAM_ALLOWED_USER_ID", raising=False)
     importlib.reload(pm)
+
+
+def test_vds_imports_succeed_without_cryptography_or_wintypes():
+    import subprocess
+    import sys
+
+    probe = (
+        "import sys; "
+        "sys.modules['cryptography'] = None; "
+        "sys.modules['cryptography.hazmat'] = None; "
+        "sys.modules['cryptography.hazmat.primitives'] = None; "
+        "sys.modules['cryptography.hazmat.primitives.ciphers'] = None; "
+        "sys.modules['cryptography.hazmat.primitives.ciphers.aead'] = None; "
+        "sys.modules['ctypes.wintypes'] = None; "
+        "from core.premium_checker import PremiumChecker; "
+        "import vds_bot.bot; "
+        "assert PremiumChecker is not None"
+    )
+    res = subprocess.run(
+        [sys.executable, "-c", probe],
+        cwd=str(ROOT_DIR),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
