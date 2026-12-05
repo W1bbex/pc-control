@@ -9,7 +9,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from vds_bot.history import TelemetryHistory
-from vds_bot.monitoring import MonitoringManager, _format_memory_gib, format_duration, format_number
+from vds_bot.monitoring import (
+    MonitoringManager,
+    _format_memory_gib,
+    format_duration,
+    format_number,
+)
 
 
 def test_history_insert_sanitizes_non_finite_metrics_and_invalid_idle_seconds(tmp_path):
@@ -115,6 +120,55 @@ def test_history_render_chart_ignores_corrupt_db_timestamps_and_uses_accurate_le
     )
     telemetry_series = telemetry_fill_call.args[2]
     assert telemetry_series.count(100) >= 2
+
+
+def test_history_render_chart_returns_valid_png_bytes(tmp_path):
+    pytest.importorskip("matplotlib")
+    history = TelemetryHistory(tmp_path / "telemetry.db")
+    now = int(time.time())
+    history.insert(
+        {
+            "ts": now - 240,
+            "host": "workstation",
+            "cpu": {"load_percent": 22.5, "temp_c": 48.0},
+            "gpu": {"load_percent": 15.0, "temp_c": 44.0, "power_w": 35.0},
+            "memory": {"used_percent": 41.2},
+            "disks": [{"drive": "C:", "used_percent": 55.0}],
+            "network": {"download_mbps": 12.4, "upload_mbps": 3.1},
+            "user_active": True,
+        }
+    )
+    history.insert(
+        {
+            "ts": now - 120,
+            "host": "workstation",
+            "cpu": {"load_percent": 37.0, "temp_c": 54.0},
+            "gpu": {"load_percent": 42.0, "temp_c": 52.0, "power_w": 85.0},
+            "memory": {"used_percent": 44.8},
+            "disks": [{"drive": "C:", "used_percent": 55.1}],
+            "network": {"download_mbps": 28.0, "upload_mbps": 6.2},
+            "user_active": True,
+        }
+    )
+    history.insert(
+        {
+            "ts": now - 60,
+            "host": "workstation",
+            "cpu": {"load_percent": 18.0, "temp_c": 45.0},
+            "gpu": {"load_percent": 10.0, "temp_c": 41.0, "power_w": 25.0},
+            "memory": {"used_percent": 40.0},
+            "disks": [{"drive": "C:", "used_percent": 55.1}],
+            "network": {"download_mbps": 5.5, "upload_mbps": 1.2},
+            "user_active": False,
+        }
+    )
+
+    chart_bytes, point_count = history.render_chart(3600, "1 час")
+
+    assert isinstance(chart_bytes, bytes)
+    assert len(chart_bytes) > 8
+    assert chart_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+    assert point_count >= 3
 
 
 def test_formatters_and_alerts_guard_against_non_finite_booleans_and_bad_timestamps():
