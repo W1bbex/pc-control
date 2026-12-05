@@ -31,7 +31,15 @@ function Get-Sha256Lower {
     if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
         throw "File not found for checksum verification: $FilePath"
     }
-    return (Get-FileHash -LiteralPath $FilePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $stream = [System.IO.File]::OpenRead($FilePath)
+    try {
+        $hashBytes = $sha.ComputeHash($stream)
+        return [System.BitConverter]::ToString($hashBytes).Replace("-", "").ToLowerInvariant()
+    } finally {
+        $stream.Dispose()
+        $sha.Dispose()
+    }
 }
 
 function Assert-FileSha256 {
