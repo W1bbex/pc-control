@@ -137,6 +137,9 @@ class TelemetryHistory:
             raw_ts = payload.get("timestamp")
         ts_val = self._sanitize_ts(raw_ts)
 
+        raw_user_active = payload.get("user_active") if isinstance(payload, dict) else None
+        user_active_explicit = None if raw_user_active is None else (1 if raw_user_active else 0)
+
         row = (
             ts_val,
             str((payload.get("host") if isinstance(payload, dict) else "") or ""),
@@ -150,7 +153,7 @@ class TelemetryHistory:
             self._number(network.get("download_mbps")),
             self._number(network.get("upload_mbps")),
             self._idle_seconds(payload.get("idle_seconds") if isinstance(payload, dict) else None),
-            1 if (isinstance(payload, dict) and payload.get("user_active")) else 0,
+            0 if user_active_explicit is None else user_active_explicit,
         )
 
         with self.lock:
@@ -159,13 +162,29 @@ class TelemetryHistory:
                 with conn:
                     conn.execute(
                         """
-                        INSERT OR REPLACE INTO telemetry (
+                        INSERT INTO telemetry (
                             ts, host, cpu_load, cpu_temp, gpu_load, gpu_temp,
                             gpu_power, ram_percent, disk_c_percent,
                             download_mbps, upload_mbps, idle_seconds, user_active
                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(ts) DO UPDATE SET
+                            host = CASE WHEN excluded.host != '' THEN excluded.host ELSE telemetry.host END,
+                            cpu_load = COALESCE(excluded.cpu_load, telemetry.cpu_load),
+                            cpu_temp = COALESCE(excluded.cpu_temp, telemetry.cpu_temp),
+                            gpu_load = COALESCE(excluded.gpu_load, telemetry.gpu_load),
+                            gpu_temp = COALESCE(excluded.gpu_temp, telemetry.gpu_temp),
+                            gpu_power = COALESCE(excluded.gpu_power, telemetry.gpu_power),
+                            ram_percent = COALESCE(excluded.ram_percent, telemetry.ram_percent),
+                            disk_c_percent = COALESCE(excluded.disk_c_percent, telemetry.disk_c_percent),
+                            download_mbps = COALESCE(excluded.download_mbps, telemetry.download_mbps),
+                            upload_mbps = COALESCE(excluded.upload_mbps, telemetry.upload_mbps),
+                            idle_seconds = COALESCE(excluded.idle_seconds, telemetry.idle_seconds),
+                            user_active = CASE
+                                WHEN ? IS NOT NULL THEN excluded.user_active
+                                ELSE telemetry.user_active
+                            END
                         """,
-                        row,
+                        (*row, user_active_explicit),
                     )
             finally:
                 conn.close()

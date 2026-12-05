@@ -215,3 +215,49 @@ def test_formatters_and_alerts_guard_against_non_finite_booleans_and_bad_timesta
     assert "Недоступен" in text
     assert "Последняя телеметрия получена" not in text
     assert math.isfinite(0.0)
+
+
+def test_history_insert_same_second_merges_fields_without_overwriting_existing_values(tmp_path):
+    history = TelemetryHistory(tmp_path / "telemetry.db")
+    ts_val = int(time.time()) - 10
+
+    history.insert(
+        {
+            "ts": ts_val,
+            "host": "desktop-agent",
+            "cpu": {"load_percent": 25.0, "temp_c": 52.0},
+            "gpu": {"load_percent": 40.0, "temp_c": 61.0, "power_w": 110.0},
+            "memory": {"used_percent": 48.5},
+            "idle_seconds": 12,
+            "user_active": True,
+        }
+    )
+
+    # Partial payload in the same second (e.g. from system agent) must preserve existing metrics and user_active.
+    history.insert(
+        {
+            "ts": ts_val,
+            "host": "",
+            "cpu": {"load_percent": 31.0},
+            "network": {"download_mbps": 15.5},
+        }
+    )
+
+    with sqlite3.connect(history.path) as conn:
+        merged = conn.execute(
+            "SELECT host, cpu_load, cpu_temp, gpu_load, gpu_temp, gpu_power, "
+            "ram_percent, download_mbps, idle_seconds, user_active "
+            "FROM telemetry WHERE ts = ?",
+            (ts_val,),
+        ).fetchone()
+
+    assert merged == ("desktop-agent", 31.0, 52.0, 40.0, 61.0, 110.0, 48.5, 15.5, 12, 1)
+
+    # Explicit user_active=False in the same second still updates user_active cleanly.
+    history.insert({"ts": ts_val, "host": "workstation", "user_active": False})
+    with sqlite3.connect(history.path) as conn:
+        updated = conn.execute(
+            "SELECT host, gpu_temp, user_active FROM telemetry WHERE ts = ?",
+            (ts_val,),
+        ).fetchone()
+    assert updated == ("workstation", 61.0, 0)
