@@ -603,3 +603,30 @@ def test_console_command_cleans_up_when_mqtt_publish_fails():
     ConsoleService(app).execute_console_command(chat_id=123, cmd_text="dir", target="desktop")
 
     assert len(app.pending_console_cmds) == 0
+
+
+def test_console_open_and_close_update_state_before_answer_callback():
+    """Verify console state transitions happen before blocking answer_callback network I/O."""
+    observed = []
+    ui = MagicMock()
+
+    def _record_answer(_cb_id):
+        observed.append((app.console_active_chat_id, app.current_menu_view))
+
+    ui.answer_callback.side_effect = _record_answer
+    app = SimpleNamespace(
+        ui=ui,
+        monitoring=MagicMock(),
+        state_lock=threading.RLock(),
+        console_active_chat_id=None,
+        current_menu_view="main",
+        console_target="desktop",
+        console_shell="powershell",
+        active_main_menu_message_id=None,
+        _main_menu_markup=MagicMock(return_value={}),
+        save_state=MagicMock(),
+    )
+
+    assert route_console_callback(app, "console_open", chat_id=777, message_id=50, callback_id="cb1") is True
+    assert route_console_callback(app, "console_close", chat_id=777, message_id=50, callback_id="cb2") is True
+    assert observed == [(777, "console"), (None, "main")]

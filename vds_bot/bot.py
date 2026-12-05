@@ -761,9 +761,9 @@ class PcControlBotApp:
                     self.mqtt.client.disconnect()
         except Exception as e:
             LOG.warning("Error stopping MQTT client: %s", e)
-        if hasattr(self, "_executor"):
+        if hasattr(self, "_executor") and self._executor is not None:
             try:
-                self._executor.shutdown(wait=False, cancel_futures=True)
+                self._executor.shutdown(wait=False, cancel_futures=False)
                 threads = list(getattr(self._executor, "_threads", []))
                 for t in threads:
                     t.join(timeout=2.5)

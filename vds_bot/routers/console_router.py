@@ -6,13 +6,23 @@ import logging
 LOG = logging.getLogger("pc-control-bot.routers.console")
 
 
+def _update_console_state(app, **changes) -> None:
+    lock = getattr(app, "state_lock", None)
+    if lock is not None:
+        with lock:
+            for key, value in changes.items():
+                setattr(app, key, value)
+    else:
+        for key, value in changes.items():
+            setattr(app, key, value)
+
+
 def route_console_callback(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     """Handle console callback queries. Returns True if handled, False otherwise."""
     # 1. Open Console
     if data == "console_open":
+        _update_console_state(app, console_active_chat_id=chat_id, current_menu_view="console")
         app.ui.answer_callback(callback_id)
-        app.console_active_chat_id = chat_id
-        app.current_menu_view = "console"
         text = app.ui.console_card_text(target=app.console_target, shell=app.console_shell)
         markup = app.ui.console_menu_markup(target=app.console_target, shell=app.console_shell)
         app.ui.send_message(chat_id, text, reply_markup=markup, message_id=message_id)
@@ -20,11 +30,11 @@ def route_console_callback(app, data: str, chat_id: int, message_id: int, callba
 
     # 2. Close Console
     if data == "console_close":
-        app.ui.answer_callback(callback_id)
-        app.console_active_chat_id = None
-        app.current_menu_view = "main"
+        state_updates = {"console_active_chat_id": None, "current_menu_view": "main"}
         if message_id:
-            app.active_main_menu_message_id = message_id
+            state_updates["active_main_menu_message_id"] = message_id
+        _update_console_state(app, **state_updates)
+        app.ui.answer_callback(callback_id)
         if hasattr(app, "save_state"):
             app.save_state()
         app.ui.send_message(
@@ -37,8 +47,9 @@ def route_console_callback(app, data: str, chat_id: int, message_id: int, callba
 
     # 3. Toggle Shell (CMD <-> PowerShell)
     if data == "console_toggle_shell":
+        new_shell = "cmd" if app.console_shell == "powershell" else "powershell"
+        _update_console_state(app, console_shell=new_shell)
         app.ui.answer_callback(callback_id)
-        app.console_shell = "cmd" if app.console_shell == "powershell" else "powershell"
         app.save_state()
         text = app.ui.console_card_text(target=app.console_target, shell=app.console_shell)
         markup = app.ui.console_menu_markup(target=app.console_target, shell=app.console_shell)
@@ -47,8 +58,9 @@ def route_console_callback(app, data: str, chat_id: int, message_id: int, callba
 
     # 4. Toggle Target (Desktop <-> SYSTEM)
     if data == "console_toggle_target":
+        new_target = "system" if app.console_target == "desktop" else "desktop"
+        _update_console_state(app, console_target=new_target)
         app.ui.answer_callback(callback_id)
-        app.console_target = "system" if app.console_target == "desktop" else "desktop"
         app.save_state()
         text = app.ui.console_card_text(target=app.console_target, shell=app.console_shell)
         markup = app.ui.console_menu_markup(target=app.console_target, shell=app.console_shell)

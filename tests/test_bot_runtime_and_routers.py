@@ -253,6 +253,17 @@ def test_bot_stop_closes_mqtt_and_telegram_sessions():
     app._release_lock.assert_called_once()
 
 
+def test_bot_stop_drains_executor_without_cancelling_futures():
+    fake_executor = MagicMock()
+    fake_executor._threads = []
+    app = PcControlBotApp.create_for_tests(ui=MagicMock(), mqtt=MagicMock(), executor=fake_executor, running=True)
+    app._release_lock = MagicMock()
+
+    app.stop()
+
+    fake_executor.shutdown.assert_called_once_with(wait=False, cancel_futures=False)
+
+
 def test_telegram_ui_sanitize_error_redacts_bot_token():
     ui = TelegramBotApi("123456:SECRET_TEST_TOKEN")
     err_msg = "Failed at https://api.telegram.org/bot123456:SECRET_TEST_TOKEN/sendMessage?chat_id=123"
