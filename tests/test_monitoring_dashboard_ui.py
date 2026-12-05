@@ -11,7 +11,7 @@ import vds_bot.telegram_ui as telegram_ui_mod
 from vds_bot.bot import PcControlBotApp, resolve_menu_view
 from vds_bot.health_engine import HealthEngine
 from vds_bot.monitoring import MonitoringManager
-from vds_bot.mqtt_gateway import MqttGateway, TOPIC_TELEMETRY
+from vds_bot.mqtt_gateway import TOPIC_TELEMETRY, MqttGateway
 from vds_bot.telegram_ui import TelegramBotApi
 
 

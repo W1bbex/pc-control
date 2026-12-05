@@ -9,8 +9,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from scripts.restore_release import restore_release
 from scripts import deploy_vds
+from scripts.restore_release import restore_release
 
 
 def make_release(base):

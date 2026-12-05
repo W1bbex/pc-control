@@ -9,7 +9,11 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from core.hardware_utils import compute_network_rates, query_nvidia_gpu
-from core.process_utils import kill_process_by_name, kill_process_by_pid, restart_windows_service
+from core.process_utils import (
+    kill_process_by_name,
+    kill_process_by_pid,
+    restart_windows_service,
+)
 from core.runtime_config import PROTECTED_PROCESSES, load_env_file, resolve_state_path
 from desktop.constants import PROTECTED_PROCESSES as DESKTOP_PROTECTED
 from desktop.telemetry import TelemetryMixin as DesktopTelemetry

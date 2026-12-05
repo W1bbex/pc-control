@@ -1,5 +1,5 @@
-import sqlite3
 import os
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -12,7 +12,7 @@ from core.antigravity_crypto import AntigravityCrypto
 from core.antigravity_switcher import AntigravityAccountManager
 from core.hardware_utils import query_nvidia_gpu
 from core.media_manager import MediaManager
-from vds_bot.mqtt_gateway import MqttGateway, TOPIC_MEDIA_STATUS
+from vds_bot.mqtt_gateway import TOPIC_MEDIA_STATUS, MqttGateway
 
 
 def media_manager():

@@ -1,11 +1,13 @@
 import asyncio
-from pathlib import Path
 import tempfile
 import threading
-import unittest
-from unittest.mock import MagicMock, patch
 import time
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
 from vds_bot.telegram_ui import TelegramBotApi
+
 
 class TestMediaPlayerUI(unittest.TestCase):
     def setUp(self):
@@ -122,6 +124,7 @@ class TestMediaPlayerUI(unittest.TestCase):
     def test_seek_ticks_conversion(self):
         import asyncio
         from datetime import timedelta
+
         from core.media_manager import MediaManager
 
         mm = MediaManager.__new__(MediaManager)
@@ -174,7 +177,6 @@ class TestMediaPlayerUI(unittest.TestCase):
         self.assertEqual(cover, "https://covers.example.test/track/400x400")
 
     def test_obsolete_heart_emoji_id_remapped(self):
-        from vds_bot.monitoring import MonitoringManager
         from vds_bot.telegram_ui import TelegramBotApi
 
         ui = TelegramBotApi("dummy")
@@ -270,6 +272,7 @@ class TestMediaPlayerUI(unittest.TestCase):
 
 def test_media_manager_uses_keyboard_when_no_playback_session():
     import asyncio
+
     from core.media_manager import MediaManager
 
     mm = MediaManager.__new__(MediaManager)
@@ -553,7 +556,7 @@ def test_media_manager_resolve_track_snapshots_likes_safely_during_concurrent_sy
     def _resolve_worker(idx):
         try:
             for j in range(15):
-                mgr._resolve_track(f"Track 0", "Artist", 120.0)
+                mgr._resolve_track("Track 0", "Artist", 120.0)
                 with mgr._lock:
                     mgr._resolve_cache.clear()
         except Exception as exc:

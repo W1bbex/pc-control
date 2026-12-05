@@ -4,16 +4,13 @@ Uses resvg-py for subpixel anti-aliased 100x100 WEBP rendering with needs_repain
 """
 
 import io
-import json
 import logging
-import os
-import sys
 import time
-from pathlib import Path
 from typing import Dict
-from PIL import Image
+
 import requests
 import resvg_py
+from PIL import Image
 
 LOG = logging.getLogger("pc-control-bot.icon_generator")
 

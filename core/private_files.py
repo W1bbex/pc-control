@@ -2,8 +2,8 @@
 
 import json
 import os
-from pathlib import Path
 import tempfile
+from pathlib import Path
 
 
 def restrict_file_access(path: Path) -> None:

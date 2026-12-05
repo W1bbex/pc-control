@@ -24,7 +24,7 @@ class PremiumChecker:
             self.cache_path = base_dir / "premium_cache.json"
         else:
             self.cache_path = Path(cache_path)
-            
+
         self._lock = threading.Lock()
         self._memory_cache: Dict[int, Dict[str, Any]] = {}
         self._load_cache()

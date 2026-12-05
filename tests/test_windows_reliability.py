@@ -14,7 +14,6 @@ from desktop.action_dispatcher import ActionDispatcherMixin
 from desktop.launcher import LauncherMixin
 from desktop.telemetry import TelemetryMixin
 from desktop.vpn_manager import VpnManagerMixin
-
 from system.command_history import resolve_command_history_path
 
 

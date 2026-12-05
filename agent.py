@@ -6,7 +6,6 @@ Thin modular coordinator delegating to desktop mixins and services.
 
 import concurrent.futures
 import ctypes
-from ctypes import wintypes
 import json
 import logging
 import logging.handlers
@@ -18,12 +17,19 @@ import ssl
 import sys
 import threading
 import time
+from ctypes import wintypes
 from pathlib import Path
 
 import certifi
 import paho.mqtt.client as mqtt
 import psutil
 
+from core.activity_logger import ActivityTracker
+from core.antigravity_switcher import AntigravityAccountManager
+from core.app_emoji_manager import AppEmojiManager
+from core.mqtt_fallback import MqttClientWithIpFallback, patch_paho_sockpair
+from core.stealth_guard import StealthManager
+from desktop.action_dispatcher import ActionDispatcherMixin
 from desktop.constants import (
     AGENT_BOOT_ID,
     AGENT_VERSION,
@@ -39,8 +45,8 @@ from desktop.constants import (
     TOPIC_MEDIA_STATUS,
     TOPIC_SCREENSHOT,
     TOPIC_STATUS,
-    TOPIC_TELEMETRY,
 )
+from desktop.launcher import LauncherMixin
 from desktop.os_events import (
     capture_desktop_screenshot,
     get_window_title,
@@ -49,17 +55,9 @@ from desktop.os_events import (
     start_shutdown_watcher,
 )
 from desktop.sensors import SensorHelper
+from desktop.stealth import StealthMixin
 from desktop.telemetry import TelemetryMixin
 from desktop.vpn_manager import VpnManagerMixin
-from desktop.stealth import StealthMixin
-from desktop.launcher import LauncherMixin
-from desktop.action_dispatcher import ActionDispatcherMixin
-
-from core.activity_logger import ActivityTracker
-from core.mqtt_fallback import MqttClientWithIpFallback, patch_paho_sockpair
-from core.antigravity_switcher import AntigravityAccountManager
-from core.app_emoji_manager import AppEmojiManager
-from core.stealth_guard import StealthManager
 
 
 def load_agent_config(path: Path = CONFIG_PATH) -> dict:

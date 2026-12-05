@@ -6,23 +6,23 @@ import logging
 
 try:
     from .ui_icons import (
-        ICONS,
+        DEFAULT_PLAYER_ICONS,
+        EMOJI_BTN_APPS,
         EMOJI_BTN_POWER,
         EMOJI_BTN_SCREENSHOT,
-        EMOJI_BTN_APPS,
-        EMOJI_BTN_SOUND,
         EMOJI_BTN_SETTINGS,
-        DEFAULT_PLAYER_ICONS,
+        EMOJI_BTN_SOUND,
+        ICONS,
     )
 except ImportError:
     from ui_icons import (
-        ICONS,
+        DEFAULT_PLAYER_ICONS,
+        EMOJI_BTN_APPS,
         EMOJI_BTN_POWER,
         EMOJI_BTN_SCREENSHOT,
-        EMOJI_BTN_APPS,
-        EMOJI_BTN_SOUND,
         EMOJI_BTN_SETTINGS,
-        DEFAULT_PLAYER_ICONS,
+        EMOJI_BTN_SOUND,
+        ICONS,
     )
 
 LOG = logging.getLogger("pc-control-bot.ui_markups")

@@ -19,12 +19,8 @@ if str(VDS_DIR) not in sys.path:
     sys.path.insert(0, str(VDS_DIR))
 
 from mqtt_gateway import (
-    TOPIC_DESKTOP_COMMAND,
-    TOPIC_DESKTOP_STATUS,
-    TOPIC_ESP_COMMAND,
     TOPIC_ESP_STATUS,
     TOPIC_GENERAL_ACK,
-    TOPIC_SYSTEM_COMMAND,
     TOPIC_SYSTEM_STATUS,
     MqttGateway,
 )

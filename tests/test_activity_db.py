@@ -1,8 +1,9 @@
-import unittest
 import tempfile
+import unittest
 from pathlib import Path
-import time
+
 from activity_db import ActivityDB
+
 
 class TestActivityDB(unittest.TestCase):
     def setUp(self):
@@ -17,7 +18,7 @@ class TestActivityDB(unittest.TestCase):
     def test_record_and_query_session(self):
         t0 = 1788590000.0
         t1 = 1788590300.0  # 300 seconds (5 min)
-        
+
         row_id = self.db.record_session(
             app_name="Telegram.exe",
             window_title="Saved Messages",

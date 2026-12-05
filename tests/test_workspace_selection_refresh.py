@@ -1,7 +1,6 @@
-from unittest.mock import MagicMock
-from unittest.mock import patch
 import json
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 from desktop.launcher import LauncherMixin
 from vds_bot.power_flow import PowerFlowManager, PowerFlowStage

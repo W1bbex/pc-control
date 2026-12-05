@@ -10,7 +10,6 @@ from vds_bot.bot import ALLOWED_USER_ID, PcControlBotApp, get_workspace_steps
 from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
 from vds_bot.telegram_ui import TelegramBotApi
 
-
 # ==============================================================================
 # Desktop Agent VPN Tests
 # ==============================================================================
@@ -108,7 +107,7 @@ def test_launch_app_dynamic_vpn_steps_incy():
          patch("shutil.which", return_value="C:\\Program Files\\INCY\\incy.exe"), \
          patch("pathlib.Path.exists", return_value=True), \
          patch("subprocess.Popen") as mock_popen:
-        
+
         mock_popen.return_value.poll.return_value = None
         res = agent.launch_app(
             "Рабочий сетап",
@@ -146,7 +145,7 @@ def test_launch_app_dynamic_vpn_steps_happ():
          patch("shutil.which", return_value="C:\\Program Files\\Happ\\happ.exe"), \
          patch("pathlib.Path.exists", return_value=True), \
          patch("subprocess.Popen") as mock_popen:
-        
+
         mock_popen.return_value.poll.return_value = None
         res = agent.launch_app(
             "Рабочий сетап",

@@ -238,7 +238,7 @@ class HealthEngine:
                     self.clear_graceful_shutdown()
             return accepted
         return False
-            
+
     def get_status(self, component):
         with self._lock:
             return self.components[component].status if component in self.components else "unknown"
@@ -284,7 +284,7 @@ class HealthEngine:
                 self.graceful_shutdown_at = 0.0
                 self.graceful_shutdown_reason = ""
                 self._record_log(logging.INFO, "Clearing graceful shutdown state")
-        
+
     def check_all_stale(self):
         with self._lock:
             changed = []
@@ -292,7 +292,7 @@ class HealthEngine:
                 if name != "mqtt_broker" and comp.check_stale():
                     changed.append(name)
             return changed
-        
+
     def set_all_unknown(self, exclude=None):
         exclude = exclude or []
         with self.transaction():

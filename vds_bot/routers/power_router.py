@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Power Router: handles callbacks for power, locks, displays, stealth, sleep, reboot, and shutdown."""
 
-from datetime import datetime, timedelta
 import logging
+from datetime import datetime, timedelta
 
 from .workspace_router import GAME_INFO
 

@@ -1,4 +1,3 @@
-import asyncio
 import os
 import sqlite3
 import sys
@@ -8,7 +7,6 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-import requests
 
 from core.app_emoji_manager import AppEmojiManager
 from core.media_manager import MediaManager
@@ -141,7 +139,7 @@ def test_agent_config_safe_mqtt_get():
     agent = PCControlAgent.__new__(PCControlAgent)
     agent.config = {}
 
-    with patch("paho.mqtt.client.Client") as mock_mqtt:
+    with patch("paho.mqtt.client.Client"):
         with patch("certifi.where", return_value="dummy.pem"):
             agent.setup_mqtt_client()
             assert hasattr(agent, "mqtt")
@@ -159,7 +157,6 @@ def test_boot_agent_fail_fast_missing_config(tmp_path):
 
 def test_bot_env_empty_string_conversion_safety():
     import subprocess
-    import sys
 
     env = dict(os.environ)
     env.update({

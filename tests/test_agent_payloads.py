@@ -2,14 +2,15 @@ import json
 import unittest
 from unittest.mock import MagicMock
 
-import boot_agent
 import agent
+import boot_agent
+
 
 class TestPayloadStructures(unittest.TestCase):
     def test_boot_agent_payload(self):
         ag = boot_agent.SystemAgent.__new__(boot_agent.SystemAgent)
         payload = ag.status_payload()
-        
+
         self.assertIn('ts', payload)
         self.assertIn('boot_id', payload)
         self.assertIn('version', payload)
@@ -21,16 +22,16 @@ class TestPayloadStructures(unittest.TestCase):
     def test_desktop_agent_payload(self):
         ag = agent.PCControlAgent.__new__(agent.PCControlAgent)
         ag.mqtt = MagicMock()
-        
+
         captured_payloads = []
         # Mock mqtt.publish to intercept the payload
         ag.mqtt.publish = lambda topic, payload, **kwargs: captured_payloads.append(json.loads(payload))
         ag.mqtt_online = True
         ag.publish_status(force=True)
-        
+
         self.assertEqual(len(captured_payloads), 1)
         payload = captured_payloads[0]
-        
+
         self.assertIn('ts', payload)
         self.assertIn('boot_id', payload)
         self.assertIn('version', payload)

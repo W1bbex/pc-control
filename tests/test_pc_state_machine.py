@@ -9,7 +9,7 @@ from pathlib import Path
 from vds_bot.health_engine import HealthEngine, PCState
 from vds_bot.history import TelemetryHistory
 from vds_bot.monitoring import MonitoringManager
-from vds_bot.mqtt_gateway import MqttGateway, TOPIC_SYSTEM_STATUS
+from vds_bot.mqtt_gateway import TOPIC_SYSTEM_STATUS, MqttGateway
 
 
 class FakeMqtt:

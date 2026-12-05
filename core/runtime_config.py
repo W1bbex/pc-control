@@ -70,6 +70,7 @@ def get_real_boot_time() -> float:
     try:
         import xml.etree.ElementTree as ET
         from datetime import datetime
+
         import win32evtlog
 
         query_str = (

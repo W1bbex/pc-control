@@ -9,16 +9,14 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import pytest
-
 BASE_DIR = Path(__file__).resolve().parent.parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
 import vds_bot.bot as bot_mod
-from core.stealth_guard import parse_hotkey, StealthManager, StealthOverlay
-from vds_bot.telegram_ui import TelegramBotApi
+from core.stealth_guard import StealthManager, StealthOverlay, parse_hotkey
 from vds_bot.bot import PcControlBotApp
+from vds_bot.telegram_ui import TelegramBotApi
 
 
 def test_parse_hotkey():
@@ -244,6 +242,7 @@ def test_vk_normalization_and_russian():
 
 def _send_mock_key(overlay, vk, is_up=False):
     import ctypes
+
     from core.stealth_guard import KBDLLHOOKSTRUCT, WM_KEYDOWN, WM_KEYUP
 
     flags = 0x80 if is_up else 0
@@ -346,6 +345,7 @@ def test_stealth_manager_offline_timeout_args():
 
 def test_agent_offline_watchdog_timeout():
     import time
+
     from agent import PCControlAgent
 
     with patch.object(PCControlAgent, "__init__", lambda self: None):
@@ -381,6 +381,7 @@ def test_agent_offline_watchdog_timeout():
 
 def test_agent_offline_watchdog_resets_on_reconnect():
     import time
+
     from agent import PCControlAgent
 
     with patch.object(PCControlAgent, "__init__", lambda self: None):
@@ -417,8 +418,8 @@ def test_stealth_overlay_cleanup_restores_window_and_cursor():
          patch("ctypes.windll.user32.GetSystemMetrics", return_value=1920), \
          patch("ctypes.windll.user32.SetCursorPos") as mock_setpos, \
          patch("ctypes.windll.user32.mouse_event") as mock_mouse_event, \
-         patch("ctypes.windll.user32.LoadCursorW") as mock_load_cursor, \
-         patch("ctypes.windll.user32.SetCursor") as mock_set_cursor, \
+         patch("ctypes.windll.user32.LoadCursorW"), \
+         patch("ctypes.windll.user32.SetCursor"), \
          patch("ctypes.windll.user32.ShowCursor") as mock_show_cursor:
 
         overlay._cleanup()
@@ -480,7 +481,8 @@ with (
 
 def test_agent_check_stealth_process_exit_publishes_event_and_telemetry():
     import json
-    from agent import PCControlAgent, TOPIC_STATUS
+
+    from agent import TOPIC_STATUS, PCControlAgent
 
     with patch.object(PCControlAgent, "__init__", lambda self: None):
         agent = PCControlAgent()
@@ -575,7 +577,8 @@ def test_bot_on_stealth_exit_fallback_when_no_card():
 
 def test_mqtt_gateway_emits_stealth_exit():
     import json
-    from vds_bot.mqtt_gateway import MqttGateway, TOPIC_DESKTOP_STATUS
+
+    from vds_bot.mqtt_gateway import TOPIC_DESKTOP_STATUS, MqttGateway
 
     gw = MqttGateway.__new__(MqttGateway)
     gw.client = MagicMock()
@@ -830,6 +833,7 @@ def test_minimize_all_windows_win_m_fallback_runs_once():
 
 def test_wake_displays_reports_unknown_and_logs_warnings_when_both_methods_fail(caplog):
     import logging
+
     from desktop.stealth import StealthMixin
 
     mock_pag = MagicMock()
@@ -849,6 +853,7 @@ def test_wake_displays_reports_unknown_and_logs_warnings_when_both_methods_fail(
 
 def test_wake_displays_succeeds_via_mouse_fallback_when_win32_fails(caplog):
     import logging
+
     from desktop.stealth import StealthMixin
 
     mock_pag = MagicMock()
@@ -939,9 +944,10 @@ def test_desktop_stealth_skips_wake_displays_on_network_offline_exit():
 
 
 def test_stealth_guard_declares_setwindowpos_and_clipcursor_signatures():
-    import core.stealth_guard  # noqa: F401
-    from ctypes import wintypes
     import ctypes
+    from ctypes import wintypes
+
+    import core.stealth_guard  # noqa: F401
 
     user32 = ctypes.windll.user32
     assert hasattr(user32.SetWindowPos, "argtypes")

@@ -631,6 +631,7 @@ def test_component_state_future_skew_does_not_poison_last_ts():
 
 def test_system_agent_exits_when_mqtt_config_invalid(tmp_path):
     import pytest
+
     import boot_agent
 
     bad_host_cfg = tmp_path / "bad_host.json"

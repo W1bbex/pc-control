@@ -57,7 +57,7 @@ class MqttGateway:
         self.health = HealthEngine()
         self._unlock_candidate = None
         self.health.update("telegram", "unknown")
-        
+
         self.pending_commands = {}
         self.pending_lock = threading.Lock()
         self.last_media_state = {}
@@ -138,7 +138,7 @@ class MqttGateway:
             LOG.info("MQTT connected successfully")
             self.mqtt_online = True
             self.health.update("mqtt_broker", "online")
-            
+
             topics = [
                 (TOPIC_SYSTEM_STATUS, 1),
                 (TOPIC_DESKTOP_STATUS, 1),
@@ -228,7 +228,7 @@ class MqttGateway:
                 LOG.info("ESP status retained=%s data=%s", message.retain, payload[:1024])
             except Exception:
                 current, boot_id, ts = payload, None, None
-                
+
             try:
                 self.health.update("esp", current, boot_id=boot_id, ts=ts, is_retained=message.retain)
                 self._emit_health_state()
@@ -246,7 +246,7 @@ class MqttGateway:
             except Exception:
                 data = {}
                 current, session, boot_id, ts = payload, "unknown", None, None
-                
+
             try:
                 event = data.get("event")
                 with self.health.transaction():
@@ -271,7 +271,7 @@ class MqttGateway:
             except Exception:
                 data = {}
                 current, boot_id, ts = payload, None, None
-                
+
             try:
                 event = data.get("event")
                 with self.health.transaction():
@@ -364,7 +364,7 @@ class MqttGateway:
                         self._emit("command_timeout", {"id": cmd_id, "action": data.get("action")}, required=True)
                         expired.append(cmd_id)
                         del self.pending_commands[cmd_id]
-            
+
             for cmd_id in expired:
                 LOG.warning("Command %s timed out", cmd_id)
 
@@ -425,16 +425,16 @@ class MqttGateway:
         payload = f"{action}|{action_id}|{expires}"
         if value is not None:
             payload += f"|{value}"
-            
+
         with self.pending_lock:
             self.pending_commands[action_id] = {"action": action, "expires": expires, "timeout": 30, "target": "esp"}
-            
+
         success = self.publish(TOPIC_ESP_COMMAND, payload)
         if not success:
             with self.pending_lock:
                 self.pending_commands.pop(action_id, None)
             return None
-            
+
         return action_id
 
     @staticmethod
@@ -456,16 +456,16 @@ class MqttGateway:
             "expires": expires,
             "args": args or {},
         }
-        
+
         with self.pending_lock:
             self.pending_commands[action_id] = {"action": action, "expires": expires, "timeout": timeout_sec, "target": "system"}
-            
+
         success = self.publish(TOPIC_SYSTEM_COMMAND, json.dumps(payload_data))
         if not success:
             with self.pending_lock:
                 self.pending_commands.pop(action_id, None)
             return None
-            
+
         return action_id
 
     def publish_desktop_action(self, action, args=None, timeout=30, command_id=None):
@@ -485,18 +485,18 @@ class MqttGateway:
             "expires": expires,
             "args": args or {},
         }
-        
+
         with self.pending_lock:
             self.pending_commands[action_id] = {"action": action, "expires": expires, "timeout": timeout_sec, "target": "desktop"}
-            
+
         success = self.publish(TOPIC_DESKTOP_COMMAND, json.dumps(payload_data))
         if not success:
             with self.pending_lock:
                 self.pending_commands.pop(action_id, None)
             return None
-            
+
         return action_id
- 
+
     def send_media_command(self, action: str, **kwargs):
         payload = json.dumps({"action": action, **kwargs}, ensure_ascii=False)
         return self.publish(TOPIC_MEDIA_COMMAND, payload, qos=1)

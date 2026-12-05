@@ -1,15 +1,9 @@
-import json
-import threading
-import time
 from unittest.mock import MagicMock, patch
 
-import pytest
-
 from agent import PCControlAgent
-from vds_bot.bot import ALLOWED_USER_ID, PcControlBotApp, get_game_steps, GAME_INFO
+from vds_bot.bot import ALLOWED_USER_ID, PcControlBotApp, get_game_steps
 from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
 from vds_bot.telegram_ui import TelegramBotApi
-
 
 # ==============================================================================
 # Game Steps Tests

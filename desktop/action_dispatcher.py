@@ -5,8 +5,8 @@ import ctypes
 import logging
 import os
 import subprocess
-import threading
 import time
+
 from core.process_utils import run_shell_command
 from desktop.codex_launch import diagnose_codex_launch
 from desktop.constants import BASE_DIR

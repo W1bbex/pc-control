@@ -1,6 +1,6 @@
 import threading
-from unittest.mock import MagicMock
 import time
+from unittest.mock import MagicMock
 
 import pytest
 

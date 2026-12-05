@@ -1,12 +1,11 @@
 import json
 import tempfile
-import threading
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from core.activity_logger import ActivityRecorder
 from core.activity_db import ActivityDB
+from core.activity_logger import ActivityRecorder
 
 
 class TestActivityLogging(unittest.TestCase):

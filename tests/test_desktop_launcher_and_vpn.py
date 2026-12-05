@@ -1,15 +1,15 @@
 """Tests for desktop application launcher, UAC elevation, workspace config steps, VPN rotation, and Antigravity integration."""
 
 import ctypes
-from ctypes import wintypes
 import importlib
 import json
 import os
-from pathlib import Path
 import sqlite3
 import threading
 import time
 import urllib.error
+from ctypes import wintypes
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from agent import PCControlAgent
@@ -18,7 +18,6 @@ from core.antigravity_switcher import AntigravityAccountManager
 from desktop.action_dispatcher import ActionDispatcherMixin as DesktopActionDispatcher
 from desktop.launcher import LauncherMixin
 from desktop.vpn_manager import VpnManagerMixin
-
 from vds_bot.bot import WORKSPACE_STEPS, PcControlBotApp
 from vds_bot.power_flow import PowerFlowManager
 from vds_bot.routers.antigravity_router import (
@@ -109,6 +108,7 @@ def test_incy_vpn_winerror_740_retries_with_runas_uac():
 
 def test_run_shell_command_preserves_cmd_quotes_and_hides_window():
     import subprocess
+
     from core.process_utils import run_shell_command
 
     fake_completed = MagicMock(returncode=0, stdout="ok", stderr="")

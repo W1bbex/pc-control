@@ -1,13 +1,13 @@
-from unittest.mock import MagicMock, patch
 from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from desktop import codex_launch
 from desktop.action_dispatcher import ActionDispatcherMixin
 from desktop.launcher import LauncherMixin
-from vds_bot.routers.workspace_router import route_workspace_callback
 from vds_bot.mqtt_dispatcher import MqttDispatcherMixin
+from vds_bot.routers.workspace_router import route_workspace_callback
 
 
 @pytest.mark.parametrize("variant", ["1", "2", "3"])

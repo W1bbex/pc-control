@@ -19,9 +19,17 @@ except Exception:
     MOSCOW = timezone(timedelta(hours=3))
 
 try:
-    from .power_scheduler import get_app_state_lock, is_pc_online_for_auto_led, sync_auto_led
+    from .power_scheduler import (
+        get_app_state_lock,
+        is_pc_online_for_auto_led,
+        sync_auto_led,
+    )
 except ImportError:
-    from power_scheduler import get_app_state_lock, is_pc_online_for_auto_led, sync_auto_led
+    from power_scheduler import (
+        get_app_state_lock,
+        is_pc_online_for_auto_led,
+        sync_auto_led,
+    )
 
 LOG = logging.getLogger("pc-control-bot.mqtt_dispatcher")
 ALLOWED_USER_ID = int(os.environ.get("TELEGRAM_ALLOWED_USER_ID") or 0)
@@ -411,9 +419,13 @@ class MqttDispatcherMixin:
                         self.ui.send_message(req_chat_id, msg)
                         try:
                             try:
-                                from vds_bot.routers.antigravity_router import open_antigravity_menu
+                                from vds_bot.routers.antigravity_router import (
+                                    open_antigravity_menu,
+                                )
                             except ImportError:
-                                from routers.antigravity_router import open_antigravity_menu
+                                from routers.antigravity_router import (
+                                    open_antigravity_menu,
+                                )
                             open_antigravity_menu(self, req_chat_id, message_id=req_msg_id)
                         except Exception:
                             pass

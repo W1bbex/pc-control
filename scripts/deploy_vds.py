@@ -232,7 +232,7 @@ print('HASHES_VERIFIED_OK')
 
 def run_preflight(remote_release_dir):
     print(f"[*] Running preflight in isolated staging directory: {remote_release_dir}")
-    
+
     # 1. Compileall
     compile_cmd = f"PYTHONPATH={remote_release_dir} {REMOTE_BASE}/venv/bin/python -m compileall -q {remote_release_dir}"
     run_ssh(compile_cmd)

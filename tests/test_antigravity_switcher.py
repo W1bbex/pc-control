@@ -3,11 +3,11 @@
 
 import base64
 import json
-import os
-from pathlib import Path
 import sqlite3
 import sys
 import tempfile
+from pathlib import Path
+
 import pytest
 
 # Ensure project root in sys.path
@@ -20,13 +20,11 @@ from core.antigravity_crypto import (
     ProtobufHelper,
 )
 from core.antigravity_switcher import AntigravityAccountManager
-from vds_bot.telegram_ui import TelegramBotApi
 from vds_bot.routers.antigravity_router import (
-
-    route_antigravity_command,
     route_antigravity_callback,
+    route_antigravity_command,
 )
-
+from vds_bot.telegram_ui import TelegramBotApi
 
 # =====================================================================
 # 1. Crypto Tests

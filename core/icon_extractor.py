@@ -1,8 +1,9 @@
 import ctypes
-from ctypes import wintypes
 import io
-import os
 import logging
+import os
+from ctypes import wintypes
+
 from PIL import Image
 
 LOG = logging.getLogger("icon_extractor")

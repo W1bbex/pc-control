@@ -1,7 +1,7 @@
 from unittest.mock import MagicMock, patch
 
-from desktop.launcher import LauncherMixin
 from desktop.action_dispatcher import ActionDispatcherMixin
+from desktop.launcher import LauncherMixin
 from vds_bot.routers.workspace_router import route_workspace_callback
 
 

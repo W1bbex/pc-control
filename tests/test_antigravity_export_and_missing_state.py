@@ -1,9 +1,9 @@
 """Private export and missing IDE-state checks with synthetic accounts only."""
 
-from contextlib import closing
 import json
 import os
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock

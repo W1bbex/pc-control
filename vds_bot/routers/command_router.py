@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Command Router: parses and executes slash-commands and text messages."""
 
-from datetime import datetime, timedelta
 import logging
 import time
+from datetime import datetime, timedelta
 
 try:
     from zoneinfo import ZoneInfo
@@ -15,7 +15,11 @@ except Exception:
 LOG = logging.getLogger("pc-control-bot.routers.command")
 
 try:
-    from vds_bot.action_helpers import apply_led_power, apply_led_preset, apply_stealth_state
+    from vds_bot.action_helpers import (
+        apply_led_power,
+        apply_led_preset,
+        apply_stealth_state,
+    )
 except ImportError:
     from action_helpers import apply_led_power, apply_led_preset, apply_stealth_state
 

@@ -1,11 +1,10 @@
 import ctypes
-from ctypes import wintypes
 import json
 import os
-from pathlib import Path
-import subprocess
 import sys
 import time
+from ctypes import wintypes
+from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 BASE_DIR = SCRIPT_DIR.parent if SCRIPT_DIR.name == "scripts" else SCRIPT_DIR
@@ -210,7 +209,7 @@ def run_unlock():
         pid = kernel32.GetCurrentProcessId()
         session_id = ctypes.c_uint32()
         kernel32.ProcessIdToSessionId(pid, ctypes.byref(session_id))
-        
+
         # OS-level global mutex to prevent concurrent type_password execution
         mutex = kernel32.CreateMutexW(None, True, "Global\\W1bbexPCControlTypePasswordMutex")
         if kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS

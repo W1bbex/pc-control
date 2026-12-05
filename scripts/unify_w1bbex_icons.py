@@ -7,15 +7,15 @@ Updates resources/icons.json and vds_bot/resources/icons.json.
 
 import io
 import json
-import logging
 import os
 import sys
 import time
 from pathlib import Path
-from dotenv import load_dotenv
+
 import requests
-from PIL import Image
 import resvg_py
+from dotenv import load_dotenv
+from PIL import Image
 
 sys.stdout.reconfigure(encoding='utf-8')
 

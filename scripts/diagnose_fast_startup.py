@@ -65,7 +65,7 @@ def main():
 
     # 1. Registry status
     enabled, raw_val = check_fast_startup_registry()
-    print(f"\n1. Настройка в реестре (HiberbootEnabled):")
+    print("\n1. Настройка в реестре (HiberbootEnabled):")
     if enabled is True:
         print("   [!] Fast Startup ВКЛЮЧЁН (HiberbootEnabled = 1)")
     elif enabled is False:
@@ -75,7 +75,7 @@ def main():
 
     # 2. Last Boot Event
     boot_code, data = check_last_boot_event()
-    print(f"\n2. Последнее событие загрузки (Kernel-Boot Event ID 27):")
+    print("\n2. Последнее событие загрузки (Kernel-Boot Event ID 27):")
     if boot_code == 0:
         print("   [✓] Тип: 0x0 — Cold Boot (полноценный чистый запуск)")
     elif boot_code == 1:

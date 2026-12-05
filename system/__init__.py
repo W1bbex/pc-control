@@ -16,6 +16,8 @@ from system.constants import (
     configure_logging,
     get_real_boot_time,
 )
+from system.hardware_monitor import HardwareMonitorMixin
+from system.process_manager import ProcessManagerMixin
 from system.session_manager import (
     WTSINFOEX_LEVEL1_W,
     WTSINFOEXW,
@@ -24,8 +26,6 @@ from system.session_manager import (
     find_active_interactive_session_id,
     get_boot_info,
 )
-from system.hardware_monitor import HardwareMonitorMixin
-from system.process_manager import ProcessManagerMixin
 
 __all__ = [
     "AGENT_VERSION",

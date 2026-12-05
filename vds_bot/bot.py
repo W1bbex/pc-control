@@ -6,17 +6,17 @@ Power Scheduler, MQTT Dispatcher, and Telegram routers.
 """
 
 import concurrent.futures
-import html
 import json
 import logging
 import os
-import requests
 import signal
 import sys
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta, timezone
 from pathlib import Path
+
+import requests
 
 try:
     from zoneinfo import ZoneInfo
@@ -25,86 +25,76 @@ except Exception:
     MOSCOW = timezone(timedelta(hours=3))
 
 try:
-    from .telegram_delivery import send_message_with_callback
-    from .telegram_ui import TelegramBotApi, ICONS
-    from .ui_templates import UiTemplatesMixin
-    from .workspace_runner import (
-        WorkspaceRunnerMixin,
-        get_workspace_steps,
-        get_game_steps,
-        format_workspace_step_line,
-        GAME_INFO,
-        WORKSPACE_STEPS,
-    )
-    from .player_manager import PlayerManagerMixin
     from .console_service import ConsoleServiceMixin
-    from .power_scheduler import (
-        PowerSchedulerMixin,
-        SCREENSHOT_TIMEOUT_SECONDS,
-        SHUTDOWN_CONFIRM_TIMEOUT_SECONDS,
-    )
     from .mqtt_dispatcher import (
         MqttDispatcherMixin,
-        unpack_screenshot_payload,
+        unpack_screenshot_payload,  # noqa: F401
     )
+    from .player_manager import PlayerManagerMixin
+    from .power_scheduler import PowerSchedulerMixin
     from .routers import (
-        route_message,
-        route_power_callback,
-        route_workspace_callback,
-        route_player_callback,
+        route_antigravity_callback,
         route_console_callback,
+        route_message,
         route_monitoring_callback,
         route_physical_callback,
-        route_antigravity_callback,
+        route_player_callback,
+        route_power_callback,
+        route_workspace_callback,
+    )
+    from .telegram_delivery import send_message_with_callback
+    from .telegram_ui import TelegramBotApi
+    from .ui_templates import UiTemplatesMixin
+    from .workspace_runner import (
+        GAME_INFO,  # noqa: F401
+        WORKSPACE_STEPS,
+        WorkspaceRunnerMixin,
+        format_workspace_step_line,  # noqa: F401
+        get_game_steps,  # noqa: F401
+        get_workspace_steps,  # noqa: F401
     )
 except ImportError:
-    from telegram_delivery import send_message_with_callback
-    from telegram_ui import TelegramBotApi, ICONS
-    from ui_templates import UiTemplatesMixin
-    from workspace_runner import (
-        WorkspaceRunnerMixin,
-        get_workspace_steps,
-        get_game_steps,
-        format_workspace_step_line,
-        GAME_INFO,
-        WORKSPACE_STEPS,
-    )
-    from player_manager import PlayerManagerMixin
     from console_service import ConsoleServiceMixin
-    from power_scheduler import (
-        PowerSchedulerMixin,
-        SCREENSHOT_TIMEOUT_SECONDS,
-        SHUTDOWN_CONFIRM_TIMEOUT_SECONDS,
-    )
     from mqtt_dispatcher import (
         MqttDispatcherMixin,
-        unpack_screenshot_payload,
+        unpack_screenshot_payload,  # noqa: F401
     )
+    from player_manager import PlayerManagerMixin
+    from power_scheduler import PowerSchedulerMixin
     from routers import (
-        route_message,
-        route_power_callback,
-        route_workspace_callback,
-        route_player_callback,
+        route_antigravity_callback,
         route_console_callback,
+        route_message,
         route_monitoring_callback,
         route_physical_callback,
-        route_antigravity_callback,
+        route_player_callback,
+        route_power_callback,
+        route_workspace_callback,
+    )
+    from telegram_delivery import send_message_with_callback
+    from telegram_ui import TelegramBotApi
+    from ui_templates import UiTemplatesMixin
+    from workspace_runner import (
+        GAME_INFO,  # noqa: F401
+        WORKSPACE_STEPS,
+        WorkspaceRunnerMixin,
+        format_workspace_step_line,  # noqa: F401
+        get_game_steps,  # noqa: F401
+        get_workspace_steps,  # noqa: F401
     )
 
 try:
-    from .mqtt_gateway import MqttGateway
     from .instance_lock import AlreadyRunningError, ProcessInstanceLock
-    from .power_flow import PowerFlowManager, PowerFlowStage
-    from .physical_button import PhysicalButtonManager
     from .monitoring import MonitoringManager
-    from .health_engine import PCState
+    from .mqtt_gateway import MqttGateway
+    from .physical_button import PhysicalButtonManager
+    from .power_flow import PowerFlowManager, PowerFlowStage
 except ImportError:
-    from mqtt_gateway import MqttGateway
     from instance_lock import AlreadyRunningError, ProcessInstanceLock
-    from power_flow import PowerFlowManager, PowerFlowStage
-    from physical_button import PhysicalButtonManager
     from monitoring import MonitoringManager
-    from health_engine import PCState
+    from mqtt_gateway import MqttGateway
+    from physical_button import PhysicalButtonManager
+    from power_flow import PowerFlowManager, PowerFlowStage
 
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
 logging.basicConfig(level=logging.INFO, format=LOG_FORMAT)

@@ -9,18 +9,17 @@ from __future__ import annotations
 
 import argparse
 import ctypes
-from ctypes import wintypes
 import json
 import logging
-from logging.handlers import RotatingFileHandler
-import os
-from pathlib import Path
 import signal
 import socket
 import subprocess
 import sys
 import threading
 import time
+from ctypes import wintypes
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
 from typing import Optional, Set, Tuple
 
 from core.atomic_files import write_json_atomic

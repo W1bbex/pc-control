@@ -1,7 +1,6 @@
 """Telemetry collection and system metrics mixin for desktop agent."""
 
 import ctypes
-from ctypes import wintypes
 import json
 import logging
 import os
@@ -9,15 +8,20 @@ import platform
 import socket
 import threading
 import time
+from ctypes import wintypes
 
 import psutil
 
 from core.hardware_utils import (
     compute_network_rates,
-    get_cpu_name as read_cpu_name,
-    get_local_ip as resolve_local_ip,
     memory_telemetry,
     query_nvidia_gpu,
+)
+from core.hardware_utils import (
+    get_cpu_name as read_cpu_name,
+)
+from core.hardware_utils import (
+    get_local_ip as resolve_local_ip,
 )
 from core.process_utils import get_top_processes
 from desktop.constants import (
@@ -424,8 +428,8 @@ class TelemetryMixin:
             LOG.exception("Failed to record session to SQLite")
 
     def _handle_active_app_change(self, exe_path, exe_name, title):
-        from core.app_emoji_manager import IGNORED_PROCESSES, read_cached_emoji_id
         from core.activity_db import get_activity_db
+        from core.app_emoji_manager import IGNORED_PROCESSES, read_cached_emoji_id
 
         key = exe_name.lower()
         if key in IGNORED_PROCESSES:

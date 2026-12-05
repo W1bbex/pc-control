@@ -10,10 +10,10 @@ import asyncio
 import json
 import logging
 import os
-from pathlib import Path
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from pathlib import Path
+from typing import Any, Dict, Optional, Tuple
 
 import requests
 import winrt.windows.media.control as wmc
@@ -175,6 +175,7 @@ class MediaManager:
         """Bind physical LAN interface for Yandex Music so requests bypass active VPN TUN."""
         try:
             import socket
+
             from requests.adapters import HTTPAdapter
 
             class _SourceAddressAdapter(HTTPAdapter):

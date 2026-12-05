@@ -4,22 +4,24 @@ import ctypes
 import glob
 import logging
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import threading
 import time
+from pathlib import Path
 
 import psutil
 
 from core.process_utils import (
     kill_process_by_name,
-    kill_process_by_pid as kill_process_pid,
     restart_windows_service,
     shell_execute_runas,
 )
-from desktop.constants import PROTECTED_PROCESSES
+from core.process_utils import (
+    kill_process_by_pid as kill_process_pid,
+)
 from desktop.codex_launch import diagnose_codex_launch
+from desktop.constants import PROTECTED_PROCESSES
 
 LOG = logging.getLogger("pc-control-agent")
 
@@ -87,8 +89,9 @@ class LauncherMixin:
         orig_desk = None
         user32 = None
         try:
-            import psutil
             from ctypes import wintypes
+
+            import psutil
             user32 = ctypes.windll.user32
             kernel32 = getattr(ctypes.windll, "kernel32", None)
             if kernel32 and hasattr(kernel32, "GetCurrentThreadId"):

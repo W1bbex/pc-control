@@ -1,11 +1,11 @@
 """Stealth mode, window minimize and display power control mixin."""
 
 import ctypes
-from ctypes import wintypes
 import json
 import logging
 import threading
 import time
+from ctypes import wintypes
 
 from desktop.constants import TOPIC_STATUS
 

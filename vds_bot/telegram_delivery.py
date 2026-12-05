@@ -1,11 +1,11 @@
 """Serialise Telegram operations per chat without blocking MQTT event handling."""
 
-from collections import deque
-from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import contextmanager
 import logging
 import threading
 import time
+from collections import deque
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
 
 LOG = logging.getLogger("pc-control-bot.telegram_delivery")
 

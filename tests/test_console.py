@@ -1,4 +1,3 @@
-import html
 import os
 import sys
 import time
@@ -15,8 +14,8 @@ _ORIG_ALLOWED_USER_ID = os.environ.get("TELEGRAM_ALLOWED_USER_ID")
 os.environ.setdefault("TELEGRAM_ALLOWED_USER_ID", "123456789")
 try:
     import vds_bot.bot as bot_module
+    from vds_bot.bot import ALLOWED_USER_ID, PcControlBotApp
     from vds_bot.telegram_ui import TelegramBotApi
-    from vds_bot.bot import PcControlBotApp, ALLOWED_USER_ID
 finally:
     if _ORIG_ALLOWED_USER_ID is None:
         os.environ.pop("TELEGRAM_ALLOWED_USER_ID", None)

@@ -3,7 +3,6 @@
 
 import html
 import logging
-import time
 
 LOG = logging.getLogger("pc-control-bot.routers.workspace")
 
@@ -16,12 +15,12 @@ except ImportError:
 def route_workspace_callback(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     """Handle workspace, game, and app callback queries. Returns True if handled, False otherwise."""
     try:
-        from vds_bot.power_flow import PowerFlowStage
         from vds_bot.health_engine import PCState
+        from vds_bot.power_flow import PowerFlowStage
         from vds_bot.telegram_ui import ICONS
     except ImportError:
-        from power_flow import PowerFlowStage
         from health_engine import PCState
+        from power_flow import PowerFlowStage
         from telegram_ui import ICONS
 
     # 1. Apps Menu Navigation

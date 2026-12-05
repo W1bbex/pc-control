@@ -10,17 +10,17 @@ Provides:
 from __future__ import annotations
 
 import ctypes
-from ctypes import wintypes
 import io
 import json
 import logging
 import os
 import sys
 import threading
+from ctypes import wintypes
 from typing import Any, Callable, Dict, Optional, Tuple
 
-from PIL import ImageGrab
 import psutil
+from PIL import ImageGrab
 
 LOG = logging.getLogger("pc-control.desktop.os_events")
 
@@ -69,8 +69,8 @@ def start_shutdown_watcher(on_shutdown_callback: Callable[[], None]) -> None:
     """Spawns a daemon thread running a hidden Win32 window message loop to capture WM_ENDSESSION."""
     def _watcher():
         try:
-            import win32gui
             import win32con
+            import win32gui
 
             def wndproc(hwnd, msg, wparam, lparam):
                 if msg == win32con.WM_QUERYENDSESSION:

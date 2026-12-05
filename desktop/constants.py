@@ -14,13 +14,11 @@ if str(CORE_DIR) not in sys.path:
     sys.path.insert(0, str(CORE_DIR))
 
 from core.runtime_config import (  # noqa: E402
-    AGENT_VERSION,
-    CONFIG_PATH,
-    DATA_DIR,
-    LOG_DIR,
-    PROTECTED_PROCESSES,
-    REAL_BOOT_TIME,
-    get_real_boot_time,
+    AGENT_VERSION,  # noqa: F401
+    CONFIG_PATH,  # noqa: F401
+    LOG_DIR,  # noqa: F401
+    PROTECTED_PROCESSES,  # noqa: F401
+    REAL_BOOT_TIME,  # noqa: F401
     resolve_state_path,
 )
 

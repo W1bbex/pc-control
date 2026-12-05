@@ -4,11 +4,13 @@ from .activity_logger import ActivityTracker
 from .antigravity_crypto import AntigravityCrypto, ProtobufHelper
 from .antigravity_process import IDE_PROCESS_NAMES, is_ide_running, kill_ide, launch_ide
 from .antigravity_switcher import AntigravityAccountManager
+
 try:
     from .app_emoji_manager import AppEmojiManager
 except (ImportError, AttributeError, OSError):
     AppEmojiManager = None
 from .premium_checker import PremiumChecker
+
 try:
     from .icon_extractor import extract_app_icon_png
 except (ImportError, AttributeError, OSError):

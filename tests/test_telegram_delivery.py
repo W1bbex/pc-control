@@ -3,12 +3,12 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from scripts.deploy_vds import compute_manifest
 from vds_bot.bot import PcControlBotApp
 from vds_bot.mqtt_gateway import MqttGateway
+from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
 from vds_bot.telegram_delivery import TelegramDelivery, send_message_with_callback
 from vds_bot.telegram_ui import TelegramBotApi
-from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
-from scripts.deploy_vds import compute_manifest
 
 
 def test_slow_telegram_does_not_delay_next_mqtt_ack():

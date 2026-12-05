@@ -5,11 +5,11 @@ Stores window foreground sessions, durations, and app timestamps with high-perfo
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
 import logging
-from pathlib import Path
 import sqlite3
 import threading
+from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 LOG = logging.getLogger("activity_db")

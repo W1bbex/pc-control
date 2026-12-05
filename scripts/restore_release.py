@@ -3,10 +3,10 @@
 import hashlib
 import json
 import os
-from pathlib import Path, PurePosixPath
 import shutil
 import sys
 import tempfile
+from pathlib import Path, PurePosixPath
 
 
 def restore_release(base, release):

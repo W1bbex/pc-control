@@ -2,7 +2,9 @@ import os
 import tempfile
 import unittest
 from unittest.mock import patch
+
 import agent
+
 
 class TestLaunchAppEnvExpansion(unittest.TestCase):
     def setUp(self):

@@ -1,15 +1,15 @@
 """Tests for telemetry collection, GPU queries, process sampling, activity tracking/DB, icon extraction, and emoji caching."""
 
-from collections import namedtuple
 import ctypes
-from ctypes import wintypes
 import json
 import logging
-from pathlib import Path
 import sqlite3
 import subprocess
 import threading
 import time
+from collections import namedtuple
+from ctypes import wintypes
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import psutil
@@ -443,8 +443,8 @@ def test_app_emoji_manager_releases_upload_lock_and_discards_cleared_epoch(tmp_p
 
 
 def test_fast_foreground_watcher_does_not_label_inaccessible_window_as_explorer():
-    import ctypes
     import psutil
+
     from agent import PCControlAgent
 
     with patch.object(PCControlAgent, "__init__", lambda self: None):

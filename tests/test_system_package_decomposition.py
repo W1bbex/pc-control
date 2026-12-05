@@ -1,17 +1,6 @@
 """Tests for system agent wiring and supported imports."""
 
-from pathlib import Path
-import pytest
-
 import boot_agent
-from system import (
-    STATE_PATH,
-    TOPIC_COMMAND,
-    TOPIC_STATUS,
-    active_console_session,
-    find_active_interactive_session_id,
-    get_boot_info,
-)
 
 
 def test_system_agent_wires_telemetry_to_dispatcher(tmp_path, monkeypatch):

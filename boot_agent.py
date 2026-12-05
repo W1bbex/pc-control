@@ -2,7 +2,6 @@
 
 import concurrent.futures
 import ctypes
-from ctypes import wintypes
 import json
 import os
 import queue
@@ -15,38 +14,9 @@ import time
 
 import certifi
 import paho.mqtt.client as mqtt
-from core.mqtt_fallback import MqttClientWithIpFallback, patch_paho_sockpair
 import psutil
 
-# Re-export all symbols from system package for 100% backward compatibility
-from system.constants import (
-    AGENT_BOOT_ID,
-    AGENT_VERSION,
-    BASE_DIR,
-    CONFIG_PATH,
-    DATA_DIR,
-    LOG,
-    LOG_DIR,
-    PROTECTED_PROCESSES,
-    REAL_BOOT_TIME,
-    STATE_PATH,
-    TOPIC_ACK,
-    TOPIC_COMMAND,
-    TOPIC_STATUS,
-    TOPIC_TELEMETRY,
-    configure_logging,
-    get_real_boot_time,
-)
-from system.session_manager import (
-    WTSINFOEX_LEVEL1_W,
-    WTSINFOEXW,
-    acquire_single_instance,
-    active_console_session,
-    find_active_interactive_session_id,
-    get_boot_info,
-)
-from system.hardware_monitor import HardwareMonitorMixin
-from system.process_manager import ProcessManagerMixin
+from core.mqtt_fallback import MqttClientWithIpFallback, patch_paho_sockpair
 from system.action_dispatcher import ActionDispatcher
 from system.command_history import (
     MAX_COMMAND_ID_LENGTH,
@@ -55,6 +25,28 @@ from system.command_history import (
     save_command_history,
 )
 
+# Re-export symbols from system package for backward compatibility
+from system.constants import (
+    AGENT_BOOT_ID,
+    AGENT_VERSION,
+    CONFIG_PATH,
+    LOG,
+    STATE_PATH,
+    TOPIC_ACK,
+    TOPIC_COMMAND,
+    TOPIC_STATUS,
+    TOPIC_TELEMETRY,
+)
+from system.hardware_monitor import HardwareMonitorMixin
+from system.process_manager import ProcessManagerMixin
+from system.session_manager import (
+    WTSINFOEX_LEVEL1_W,  # noqa: F401
+    WTSINFOEXW,  # noqa: F401
+    acquire_single_instance,
+    active_console_session,
+    find_active_interactive_session_id,  # noqa: F401
+    get_boot_info,
+)
 
 patch_paho_sockpair(LOG)
 

@@ -10,16 +10,16 @@ import pytest
 
 from vds_bot.bot import PcControlBotApp
 from vds_bot.mqtt_gateway import MqttGateway
-from vds_bot.routers.monitoring_router import route_monitoring_callback
-from vds_bot.routers.antigravity_router import (
-    open_antigravity_menu,
-    switch_antigravity_account,
-    restart_antigravity_ide,
-    export_antigravity_accounts,
-    heal_antigravity,
-)
 from vds_bot.physical_button import PhysicalButtonManager
 from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
+from vds_bot.routers.antigravity_router import (
+    export_antigravity_accounts,
+    heal_antigravity,
+    open_antigravity_menu,
+    restart_antigravity_ide,
+    switch_antigravity_account,
+)
+from vds_bot.routers.monitoring_router import route_monitoring_callback
 
 
 @pytest.fixture

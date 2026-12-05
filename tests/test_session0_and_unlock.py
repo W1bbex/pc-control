@@ -1,17 +1,15 @@
 """Tests for Session 0 detection, WTS ctypes structs, unlock serialization, password typing, and mutex locks."""
 
 import ctypes
-from ctypes import wintypes
 import os
-import re
 import threading
+from ctypes import wintypes
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 import boot_agent
-
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 

@@ -7,35 +7,32 @@ import logging
 import re
 import threading
 import weakref
+
 import requests
 from requests.adapters import HTTPAdapter
 
 try:
     from .telegram_delivery import TelegramDelivery
-    from .ui_templates import (
-        CANONICAL_ICONS,
-        ICONS,
-        EMOJI_BTN_POWER,
-        EMOJI_BTN_SCREENSHOT,
-        EMOJI_BTN_APPS,
-        EMOJI_BTN_SOUND,
-        EMOJI_BTN_SETTINGS,
-        DEFAULT_PLAYER_ICONS,
-        UiTemplatesMixin,
+    from .ui_icons import (
+        EMOJI_BTN_APPS,  # noqa: F401
+        EMOJI_BTN_POWER,  # noqa: F401
+        EMOJI_BTN_SCREENSHOT,  # noqa: F401
+        EMOJI_BTN_SETTINGS,  # noqa: F401
+        EMOJI_BTN_SOUND,  # noqa: F401
+        ICONS,  # noqa: F401
     )
+    from .ui_templates import UiTemplatesMixin
 except ImportError:
     from telegram_delivery import TelegramDelivery
-    from ui_templates import (
-        CANONICAL_ICONS,
-        ICONS,
-        EMOJI_BTN_POWER,
-        EMOJI_BTN_SCREENSHOT,
-        EMOJI_BTN_APPS,
-        EMOJI_BTN_SOUND,
-        EMOJI_BTN_SETTINGS,
-        DEFAULT_PLAYER_ICONS,
-        UiTemplatesMixin,
+    from ui_icons import (
+        EMOJI_BTN_APPS,  # noqa: F401
+        EMOJI_BTN_POWER,  # noqa: F401
+        EMOJI_BTN_SCREENSHOT,  # noqa: F401
+        EMOJI_BTN_SETTINGS,  # noqa: F401
+        EMOJI_BTN_SOUND,  # noqa: F401
+        ICONS,  # noqa: F401
     )
+    from ui_templates import UiTemplatesMixin
 
 LOG = logging.getLogger("pc-control-bot.telegram_ui")
 

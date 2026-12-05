@@ -1,4 +1,6 @@
-import sys, os
+import os
+import sys
+
 import pytest
 
 _orig_allowed_user_id = os.environ.get("TELEGRAM_ALLOWED_USER_ID")

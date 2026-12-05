@@ -52,7 +52,7 @@ jobs:
           from PIL import Image, ImageGrab
           from pycaw.pycaw import AudioUtilities
       - name: Check runtime code
-        run: python -m ruff check --select E9,F63,F7,F82 agent.py boot_agent.py core system desktop vds_bot
+        run: python -m ruff check --select E,F,W,I --ignore E501,E402 agent.py boot_agent.py core system desktop vds_bot scripts tests
       - name: Run test suite
         run: python -m pytest tests -q --junitxml=junit.xml
       - name: Update test badge in Gist
@@ -121,7 +121,7 @@ jobs:
           python -m pip install -r vds_bot/requirements.txt pytest ruff
           python -m pip check
       - name: Check VDS bot code
-        run: python -m ruff check --select E9,F63,F7,F82 vds_bot
+        run: python -m ruff check --select E,F,W,I --ignore E501,E402 agent.py boot_agent.py core system desktop vds_bot scripts tests
       - name: Run VDS bot and cross-platform tests
         run: |
           python -m pytest \

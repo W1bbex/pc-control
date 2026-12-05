@@ -17,17 +17,20 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT_DIR))
 sys.path.insert(0, str(ROOT_DIR / "vds_bot"))
 
-from vds_bot.telegram_ui import TelegramBotApi
-from vds_bot.power_flow import PowerFlowStage, PowerFlowManager
-from vds_bot.physical_button import PhysicalButtonManager
 from vds_bot.console_service import ConsoleServiceMixin
-from vds_bot.routers.monitoring_router import route_monitoring_callback
-from vds_bot.routers.antigravity_router import route_antigravity_callback, _resolve_account_id
+from vds_bot.physical_button import PhysicalButtonManager
+from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
+from vds_bot.routers.antigravity_router import (
+    _resolve_account_id,
+    route_antigravity_callback,
+)
 from vds_bot.routers.command_router import route_message
 from vds_bot.routers.console_router import route_console_callback
+from vds_bot.routers.monitoring_router import route_monitoring_callback
+from vds_bot.routers.physical_router import route_physical_callback
 from vds_bot.routers.player_router import route_player_callback
 from vds_bot.routers.workspace_router import route_workspace_callback
-from vds_bot.routers.physical_router import route_physical_callback
+from vds_bot.telegram_ui import TelegramBotApi
 
 
 def test_telegram_ui_omits_reply_markup_when_none_on_edit():
@@ -247,8 +250,8 @@ def test_power_flow_ttl_and_reboot_session_transitions(tmp_path):
 
 
 def test_bot_state_and_pid_lock_resilience(tmp_path):
-    from vds_bot.bot import PcControlBotApp
     import vds_bot.bot as bot_mod
+    from vds_bot.bot import PcControlBotApp
 
     lock_path = tmp_path / "bot.lock"
     state_path = tmp_path / "state.json"
@@ -410,10 +413,10 @@ def test_auto_backup_rejects_tar_exit_2_and_cleans_temp_zip(tmp_path):
 
 
 def test_windows_helpers_newest_snapshot_codex_v3_boot_retry_and_activity_db(tmp_path, make_system_dispatcher):
-    from desktop.sensors import SensorHelper
-    from desktop import codex_launch
-    from system import session_manager, action_dispatcher
     from core.activity_db import ActivityDB
+    from desktop import codex_launch
+    from desktop.sensors import SensorHelper
+    from system import session_manager
 
     # Newest admin-sensors.json wins by st_mtime
     helper = SensorHelper(tmp_path / "bin" / "AdminSensorCollector.exe")
@@ -480,7 +483,6 @@ def test_windows_helpers_newest_snapshot_codex_v3_boot_retry_and_activity_db(tmp
 
 
 def test_duplicate_ignored_ack_preserves_pending_state(tmp_path):
-    from types import SimpleNamespace
     from vds_bot.mqtt_dispatcher import MqttDispatcherMixin
     from vds_bot.mqtt_gateway import MqttGateway
     from vds_bot.physical_button import PhysicalButtonManager
@@ -624,6 +626,7 @@ def test_activity_tracker_detects_same_name_pid_reuse(tmp_path):
 
 def test_antigravity_switcher_rollback_and_import_atomicity(tmp_path, monkeypatch):
     import json
+
     from core.antigravity_crypto import AntigravityCrypto
     from core.antigravity_switcher import AntigravityAccountManager
 

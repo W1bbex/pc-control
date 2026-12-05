@@ -10,10 +10,14 @@ import psutil
 
 from core.hardware_utils import (
     compute_network_rates,
-    get_cpu_name as read_cpu_name,
-    get_local_ip as resolve_local_ip,
     memory_telemetry,
     query_nvidia_gpu,
+)
+from core.hardware_utils import (
+    get_cpu_name as read_cpu_name,
+)
+from core.hardware_utils import (
+    get_local_ip as resolve_local_ip,
 )
 from system.constants import BASE_DIR, DATA_DIR, LOG, REAL_BOOT_TIME
 from system.session_manager import active_console_session

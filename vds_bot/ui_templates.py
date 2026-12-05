@@ -6,26 +6,14 @@ import logging
 
 try:
     from .ui_icons import (
-        ICONS,
-        CANONICAL_ICONS,
-        EMOJI_BTN_POWER,
-        EMOJI_BTN_SCREENSHOT,
-        EMOJI_BTN_APPS,
-        EMOJI_BTN_SOUND,
-        EMOJI_BTN_SETTINGS,
         DEFAULT_PLAYER_ICONS,
+        ICONS,
     )
     from .ui_markups import UiMarkupsMixin
 except ImportError:
     from ui_icons import (
-        ICONS,
-        CANONICAL_ICONS,
-        EMOJI_BTN_POWER,
-        EMOJI_BTN_SCREENSHOT,
-        EMOJI_BTN_APPS,
-        EMOJI_BTN_SOUND,
-        EMOJI_BTN_SETTINGS,
         DEFAULT_PLAYER_ICONS,
+        ICONS,
     )
     from ui_markups import UiMarkupsMixin
 
@@ -148,10 +136,10 @@ class UiTemplatesMixin(UiMarkupsMixin):
     def console_card_text(self, target="desktop", shell="powershell", last_cmd=None, is_executing=False):
         shell_name = "PowerShell" if (shell or "").lower() == "powershell" else "CMD"
         target_name = "Desktop (User)" if (target or "").lower() == "desktop" else "SYSTEM (Admin)"
-        
+
         status_act_id = ICONS.get("status_active") or ICONS.get("check")
         status_clock_id = ICONS.get("clock")
-        
+
         if is_executing:
             status_icon = f'<tg-emoji emoji-id="{status_clock_id}">🕒</tg-emoji> Выполняется...' if status_clock_id else "⏳ Выполняется..."
         else:

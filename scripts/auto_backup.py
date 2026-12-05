@@ -14,20 +14,19 @@ Only creates archives if code actually changed (or --force).
 from __future__ import annotations
 
 import argparse
-from datetime import datetime
 import fnmatch
 import hashlib
 import io
 import json
 import logging
 import os
-from pathlib import Path
-import re
 import subprocess
 import sys
 import tarfile
 import time
 import zipfile
+from datetime import datetime
+from pathlib import Path
 
 # Ensure UTF-8 on Windows
 if hasattr(sys.stdout, "reconfigure"):

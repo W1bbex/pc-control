@@ -1,11 +1,9 @@
 """VPN management mixin for Happ VPN and INCY VPN automation."""
 
 import ctypes
-from ctypes import wintypes
 import json
 import logging
 import os
-from pathlib import Path
 import socket
 import sqlite3
 import subprocess
@@ -13,6 +11,8 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from ctypes import wintypes
+from pathlib import Path
 
 import psutil
 

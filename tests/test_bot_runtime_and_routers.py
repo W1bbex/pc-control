@@ -88,6 +88,7 @@ def test_bot_register_commands_registers_all_slash_commands():
 
 def test_bot_uses_dedicated_polling_session_without_unused_base64():
     import requests
+
     import vds_bot.bot as bot_mod
 
     assert not hasattr(bot_mod, "base64")
@@ -762,6 +763,7 @@ def test_bot_stop_closes_polling_session_and_cancels_player_timer():
 
 def test_player_manager_imports_with_empty_allowed_user_id_env(monkeypatch):
     import importlib
+
     import vds_bot.player_manager as pm
 
     monkeypatch.setenv("TELEGRAM_ALLOWED_USER_ID", "")

@@ -1,18 +1,13 @@
 #!/usr/bin/env python3
 
-import json
 import logging
-import os
-import secrets
 import threading
 import time
 import uuid
-from pathlib import Path
 
 LOG = logging.getLogger("pc-control-bot.power_flow")
 
 try:
-    from .telegram_delivery import send_message_with_callback
     from .power_state import (
         FLOW_STATE_PATH,
         FLOW_TTL_SECONDS,
@@ -20,6 +15,11 @@ try:
         clear_persisted_flow_state,
         load_persisted_flow_state,
         save_persisted_flow_state,
+    )
+    from .power_transitions import (
+        can_confirm_reboot,
+        has_reboot_offline_signal,
+        unlock_ack_expired,
     )
     from .power_ui import (
         build_flow_btn,
@@ -29,10 +29,9 @@ try:
         get_unlocking_markup,
         resolve_target_mode_info,
     )
-    from .power_transitions import can_confirm_reboot, has_reboot_offline_signal, unlock_ack_expired
+    from .telegram_delivery import send_message_with_callback
     from .telegram_ui import ICONS
 except ImportError:
-    from telegram_delivery import send_message_with_callback
     from power_state import (
         FLOW_STATE_PATH,
         FLOW_TTL_SECONDS,
@@ -40,6 +39,11 @@ except ImportError:
         clear_persisted_flow_state,
         load_persisted_flow_state,
         save_persisted_flow_state,
+    )
+    from power_transitions import (
+        can_confirm_reboot,
+        has_reboot_offline_signal,
+        unlock_ack_expired,
     )
     from power_ui import (
         build_flow_btn,
@@ -49,7 +53,7 @@ except ImportError:
         get_unlocking_markup,
         resolve_target_mode_info,
     )
-    from power_transitions import can_confirm_reboot, has_reboot_offline_signal, unlock_ack_expired
+    from telegram_delivery import send_message_with_callback
     from telegram_ui import ICONS
 
 
@@ -375,7 +379,8 @@ class PowerFlowManager:
 
         target_message = mid
         if not mid and getattr(self.ui, "__dict__", {}).get("delivery") is not None:
-            target_message = lambda: self.message_id if self.flow_id == flow_id else None
+            def target_message():
+                return self.message_id if self.flow_id == flow_id else None
         send_message_with_callback(self.ui, cid, text, remember_card, reply_markup=markup, message_id=target_message)
 
     def tick(self, now=None):
@@ -971,7 +976,8 @@ class PowerFlowManager:
         text, markup = get_unlock_success_markup(manual=manual)
         target_message = mid
         if not mid and getattr(self.ui, "__dict__", {}).get("delivery") is not None:
-            target_message = lambda: self.message_id if self.flow_id == flow_id else None
+            def target_message():
+                return self.message_id if self.flow_id == flow_id else None
         self.ui.send_message(chat_id, text, reply_markup=markup, message_id=target_message)
 
     def on_unlock_failed(self, chat_id, reason):
@@ -984,7 +990,9 @@ class PowerFlowManager:
         target_message = mid
         if not mid and getattr(self.ui, "__dict__", {}).get("delivery") is not None:
             flow_id = self.flow_id
-            target_message = lambda: self.message_id if self.flow_id == flow_id else None
+
+            def target_message():
+                return self.message_id if self.flow_id == flow_id else None
         self.ui.send_message(chat_id, text, reply_markup=markup, message_id=target_message)
 
     def handle_unlock_retry(self, chat_id):

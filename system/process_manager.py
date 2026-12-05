@@ -6,8 +6,10 @@ from pathlib import Path
 from core.process_utils import (
     get_top_processes,
     kill_process_by_name,
-    kill_process_by_pid as kill_process_pid,
     restart_windows_service,
+)
+from core.process_utils import (
+    kill_process_by_pid as kill_process_pid,
 )
 from system.constants import LOG, PROTECTED_PROCESSES
 

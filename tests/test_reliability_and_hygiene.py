@@ -2,9 +2,7 @@
 Regression tests verifying reliability, edge-case resilience and state transitions.
 """
 
-import json
 import sqlite3
-import subprocess
 import threading
 import time
 from pathlib import Path
@@ -205,7 +203,6 @@ def test_stealth_send_monitor_command_uses_lparam():
 def test_session_manager_logonui_failure_continues_search():
     """Verify active_console_session does not set logonui_found when ProcessIdToSessionId fails."""
     import ctypes
-    from ctypes import wintypes
 
     mock_kernel32 = MagicMock()
     mock_kernel32.WTSGetActiveConsoleSessionId.return_value = 1
@@ -288,7 +285,11 @@ def test_extracted_antigravity_process_helpers():
 
 
 def test_extracted_power_state_atomic_persistence(tmp_path):
-    from vds_bot.power_state import clear_persisted_flow_state, load_persisted_flow_state, save_persisted_flow_state
+    from vds_bot.power_state import (
+        clear_persisted_flow_state,
+        load_persisted_flow_state,
+        save_persisted_flow_state,
+    )
     state_file = tmp_path / "flow.json"
     data = {"stage": "POWERING_ON", "created_at": 100.0, "expires_at": 400.0}
 
@@ -510,7 +511,6 @@ def test_history_insert_sanitizes_string_float_ts_and_string_values(tmp_path):
 
 def test_history_render_chart_handles_future_clock_skew(tmp_path):
     """Verify render_chart expands bucket range properly even if DB timestamps are in future relative to VDS."""
-    import io
     from vds_bot.history import TelemetryHistory
 
     db_path = tmp_path / "skew_test.db"
@@ -915,8 +915,8 @@ def test_vpn_and_hardware_locks_thread_safe_init():
     for t in threads:
         t.join()
 
-    assert all(l is incy_locks[0] for l in incy_locks)
-    assert all(l is net_locks[0] for l in net_locks)
+    assert all(lock is incy_locks[0] for lock in incy_locks)
+    assert all(lock is net_locks[0] for lock in net_locks)
 
 
 def test_power_flow_pre_registers_unlock_cmd_id_and_reverts_on_failure():
@@ -1122,6 +1122,7 @@ def test_ui_templates_antigravity_accounts_does_not_split_html_entities():
 def test_media_manager_poll_step_drops_concurrent_calls():
     """Verify _poll_step drops redundant calls when a poll step is already in flight."""
     import asyncio
+
     from core.media_manager import MediaManager
 
     async def _test():
@@ -1543,6 +1544,7 @@ def test_os_events_win32_ctypes_signatures_configured():
 
     import ctypes
     from ctypes import wintypes
+
     from desktop.os_events import _ensure_win32_signatures
     _ensure_win32_signatures()
 
@@ -1574,6 +1576,7 @@ def test_type_password_win32_ctypes_signatures_configured():
 
     import ctypes
     from ctypes import wintypes
+
     import scripts.type_password as tp
 
     assert tp.user32.GetWindowThreadProcessId.argtypes == [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
@@ -1621,8 +1624,8 @@ def test_stealth_guard_win32_ctypes_signatures_configured():
     if sys.platform != "win32":
         pytest.skip("Win32 ctypes test applies only to Windows platform")
 
-    import ctypes
     from ctypes import wintypes
+
     import core.stealth_guard as sg
 
     assert sg.user32.GetForegroundWindow.restype == wintypes.HWND
@@ -1955,8 +1958,8 @@ def test_send_key_esc_reports_false_when_both_methods_fail():
 def test_import_vds_bot_package_clean_resolution():
     """Verify vds_bot and monitoring modules resolve internal imports cleanly when imported as a package."""
     import vds_bot
-    import vds_bot.monitoring
     import vds_bot.bot
+    import vds_bot.monitoring
 
     assert hasattr(vds_bot.monitoring, "MonitoringManager")
     assert hasattr(vds_bot.bot, "PcControlBotApp")
@@ -2009,6 +2012,7 @@ def test_agent_command_dispatch_uses_bounded_executors_and_queues():
     """Verify desktop and system agents use bounded ThreadPoolExecutors and handle full queues."""
     import concurrent.futures
     import queue as py_queue
+
     import agent as desktop_agent_mod
     import boot_agent
 
