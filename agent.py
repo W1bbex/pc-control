@@ -27,7 +27,7 @@ import psutil
 
 from core.activity_logger import ActivityTracker
 from core.antigravity_switcher import AntigravityAccountManager
-from core.app_emoji_manager import AppEmojiManager
+from core.app_emoji_manager import IGNORED_PROCESSES, AppEmojiManager
 from core.mqtt_fallback import MqttClientWithIpFallback, patch_paho_sockpair
 from core.stealth_guard import StealthManager
 from desktop.action_dispatcher import ActionDispatcherMixin
@@ -588,9 +588,10 @@ class PCControlAgent(
                                 self.current_session_title = title
                                 self.in_pc_control_chat = in_chat
                                 target_app = self.current_session_app or exe_name
-                            from core.app_emoji_manager import read_cached_emoji_id
-                            emoji_id = read_cached_emoji_id(self.emoji_manager, exe_key)
-                            self.publish_active_app_update(target_app, emoji_id, title)
+                            if exe_key not in IGNORED_PROCESSES:
+                                from core.app_emoji_manager import read_cached_emoji_id
+                                emoji_id = read_cached_emoji_id(self.emoji_manager, exe_key)
+                                self.publish_active_app_update(target_app, emoji_id, title)
                     else:
                         last_exe_key = None
                         last_title = None

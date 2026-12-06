@@ -1014,7 +1014,6 @@ def test_desktop_action_dispatcher_handles_null_ids_and_numeric_args():
     disp.process_command({"id": None, "action": "press_esc", "expires": int(time.time()) + 60})
     assert disp.processed_ids == []
 
-    fut_exp = int(time.time()) + 60
     disp.execute_action("cmd-1", "press_esc", {"count": None, "delay": None})
     disp.execute_action("cmd-2", "press_esc", {"count": 1, "delay": float("inf")})
     assert disp.acked[0][1] == "executed"

@@ -896,3 +896,39 @@ def test_sensor_helper_expires_stale_cache_after_exit(monkeypatch):
     with patch("desktop.sensors.time.monotonic", return_value=200.0):
         assert sh.snapshot() == []
     assert sh._exit_logged is True
+
+
+def test_fast_foreground_watcher_skips_ignored_process_on_title_change():
+    import agent
+
+    agent_inst = agent.PCControlAgent.__new__(agent.PCControlAgent)
+    agent_inst.stop_event = threading.Event()
+    agent_inst.state_lock = threading.Lock()
+    agent_inst.mqtt_online = True
+    agent_inst.in_pc_control_chat = False
+    agent_inst.current_session_app = None
+    agent_inst.current_session_title = None
+    agent_inst.emoji_manager = None
+    agent_inst._handle_active_app_change = MagicMock()
+    agent_inst._close_active_session = MagicMock()
+    agent_inst.publish_active_app_update = MagicMock()
+    agent_inst.get_foreground_window_safe = MagicMock(return_value=101)
+
+    ticks = {"count": 0}
+
+    def _stop_after_two(_timeout=None):
+        ticks["count"] += 1
+        if ticks["count"] >= 2:
+            agent_inst.stop_event.set()
+        return False
+
+    agent_inst.stop_event.wait = _stop_after_two
+
+    with patch.object(agent, "resolve_hwnd_app_info", return_value=("C:\\Windows\\System32\\cmd.exe", "cmd.exe", "Title 1")), \
+         patch.object(agent, "get_window_title", return_value="Title 2"), \
+         patch.object(agent, "is_telegram_control_chat", return_value=False):
+        agent_inst._fast_foreground_watcher_loop()
+
+    assert ticks["count"] == 2
+    assert agent_inst.current_session_title == "Title 2"
+    agent_inst.publish_active_app_update.assert_not_called()

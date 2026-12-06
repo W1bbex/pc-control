@@ -828,6 +828,7 @@ def test_media_manager_toggle_like_missing_track_id_returns_false():
 
 def test_media_manager_restart_resets_async_loop_and_lock():
     import asyncio
+
     from core.media_manager import MediaManager
 
     mgr = MediaManager(token="fake", user_id=1)
@@ -851,8 +852,6 @@ def test_media_manager_restart_resets_async_loop_and_lock():
 
 
 def test_media_manager_toggle_like_requires_credentials_and_copies_last_state():
-    from core.media_manager import MediaManager
-
     mm = _regressions_media_manager()
     mm.yandex_token = ""
     assert mm._toggle_like() is False

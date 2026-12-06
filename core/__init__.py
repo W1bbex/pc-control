@@ -13,7 +13,12 @@ except (ImportError, AttributeError, OSError):
     ProtobufHelper = None  # type: ignore[assignment,misc]
 
 try:
-    from .antigravity_process import IDE_PROCESS_NAMES, is_ide_running, kill_ide, launch_ide
+    from .antigravity_process import (
+        IDE_PROCESS_NAMES,
+        is_ide_running,
+        kill_ide,
+        launch_ide,
+    )
 except (ImportError, AttributeError, OSError):
     IDE_PROCESS_NAMES = ()  # type: ignore[assignment]
     is_ide_running = None  # type: ignore[assignment]
