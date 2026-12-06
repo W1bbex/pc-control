@@ -380,6 +380,7 @@ def route_power_callback(app, data: str, chat_id: int, message_id: int, callback
         with get_app_state_lock(app):
             app.scheduled_shutdown_ts = None
             app.shutdown_candidate_ts = None
+            app._scheduled_shutdown_seq = getattr(app, "_scheduled_shutdown_seq", 0) + 1
         app.save_state()
         app.ui.send_message(
             chat_id,

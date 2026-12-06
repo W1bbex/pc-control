@@ -195,9 +195,11 @@ class PowerScheduler:
         if target_ts <= time.time():
             app.ui.send_message(chat_id, "❌ Это время уже прошло. Выбери новое.", reply_markup=app.ui.shutdown_menu_markup())
             return
-        app.scheduled_shutdown_ts = target_ts
-        app.shutdown_candidate_ts = None
-        app.last_schedule_attempt_at = 0.0
+        with get_app_state_lock(app):
+            app.scheduled_shutdown_ts = target_ts
+            app.shutdown_candidate_ts = None
+            app.last_schedule_attempt_at = 0.0
+            app._scheduled_shutdown_seq = getattr(app, "_scheduled_shutdown_seq", 0) + 1
         app.save_state()
         target_text = datetime.fromtimestamp(target_ts, MOSCOW).strftime("%d.%m.%Y в %H:%M МСК")
         app.ui.send_message(
@@ -207,12 +209,24 @@ class PowerScheduler:
             message_id=message_id,
         )
 
-    def request_shutdown(self, chat_id, source, now=None, message_id=None):
+    def _matches_expected_schedule(self, source, expected_schedule):
+        if source != "schedule" or expected_schedule is None:
+            return True
+        app = self.app
+        exp_ts, exp_seq = expected_schedule
+        return (
+            getattr(app, "scheduled_shutdown_ts", None) == exp_ts
+            and getattr(app, "_scheduled_shutdown_seq", 0) == exp_seq
+        )
+
+    def request_shutdown(self, chat_id, source, now=None, message_id=None, expected_schedule=None):
         app = self.app
         now = time.time() if now is None else float(now)
         back_markup = {"inline_keyboard": [app.ui.back_button("power_menu")]}
         app_lock = get_app_state_lock(app)
         with app_lock:
+            if not self._matches_expected_schedule(source, expected_schedule):
+                return False
             already_pending = bool(getattr(app, "pending_shutdown_cmd_id", None))
         if already_pending:
             app.ui.send_message(
@@ -255,8 +269,12 @@ class PowerScheduler:
 
         if callable(gen_id):
             cmd_id = app.mqtt.generate_command_id("sys" if publish_target == "system" else "desk")
+            cancelled_schedule = False
             with app_lock:
-                if getattr(app, "pending_shutdown_cmd_id", None):
+                if not self._matches_expected_schedule(source, expected_schedule):
+                    cancelled_schedule = True
+                    already_pending = False
+                elif getattr(app, "pending_shutdown_cmd_id", None):
                     already_pending = True
                 else:
                     already_pending = False
@@ -264,6 +282,8 @@ class PowerScheduler:
                     app.pending_shutdown_started_at = now
                     app.shutdown_acknowledged = False
                     app.shutdown_offline_detected_at = None
+            if cancelled_schedule:
+                return False
             if already_pending:
                 app.ui.send_message(
                     chat_id,
@@ -295,6 +315,9 @@ class PowerScheduler:
             if should_save:
                 app.save_state()
         else:
+            with app_lock:
+                if not self._matches_expected_schedule(source, expected_schedule):
+                    return False
             if publish_target == "system":
                 cmd_id = app.mqtt.publish_system_action("shutdown")
             else:
@@ -459,6 +482,8 @@ class PowerScheduler:
         shutdown_timeout_acknowledged = None
         shutdown_confirmed_notify = False
         schedule_action = None
+        sched_ts = None
+        sched_seq = 0
 
         app_lock = get_app_state_lock(app)
         with app_lock:
@@ -510,11 +535,13 @@ class PowerScheduler:
                     self.clear_pending_shutdown()
 
             sched_ts = getattr(app, "scheduled_shutdown_ts", None)
+            sched_seq = getattr(app, "_scheduled_shutdown_seq", 0)
             last_attempt = getattr(app, "last_schedule_attempt_at", 0.0)
             if sched_ts and now >= sched_ts:
                 if now - sched_ts > 600.0:
                     LOG.info("Discarding stale scheduled shutdown (scheduled_at=%s, now=%s)", sched_ts, now)
                     app.scheduled_shutdown_ts = None
+                    app._scheduled_shutdown_seq = sched_seq + 1
                     schedule_action = "save_stale"
                 elif now - last_attempt >= 15:
                     app.last_schedule_attempt_at = now
@@ -604,18 +631,30 @@ class PowerScheduler:
             return
 
         if schedule_action == "evaluate":
+            expected_schedule = (sched_ts, sched_seq)
+            with app_lock:
+                if not self._matches_expected_schedule("schedule", expected_schedule):
+                    return
             pc_state = app.mqtt.health.evaluate_pc_state(app.monitoring.telemetry_age(), now=now)
             if pc_state.state == "SHUTDOWN_OBSERVED":
+                cleared = False
                 with app_lock:
-                    app.scheduled_shutdown_ts = None
+                    if self._matches_expected_schedule("schedule", expected_schedule):
+                        app.scheduled_shutdown_ts = None
+                        app._scheduled_shutdown_seq = sched_seq + 1
+                        cleared = True
+                if not cleared:
+                    return
                 app.save_state()
                 app.ui.send_message(target_user, "ℹ️ Таймер сработал, но ПК уже был выключен (наблюдается).")
                 return
             if app.mqtt.system_status != "online" and getattr(app.mqtt, "desktop_status", None) != "online":
                 return
-            if self.request_shutdown(target_user, source="schedule", now=now):
+            if self.request_shutdown(target_user, source="schedule", now=now, expected_schedule=expected_schedule):
                 with app_lock:
-                    app.scheduled_shutdown_ts = None
+                    if self._matches_expected_schedule("schedule", expected_schedule):
+                        app.scheduled_shutdown_ts = None
+                        app._scheduled_shutdown_seq = sched_seq + 1
                 app.save_state()
 
     def scheduler_loop(self):

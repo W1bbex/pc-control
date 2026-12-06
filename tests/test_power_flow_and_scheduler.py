@@ -1309,3 +1309,74 @@ def test_request_shutdown_skips_led_off_on_mqtt_failure_and_graceful_shutdown_ts
     assert health.graceful_shutdown_until > time.time()
     health.set_graceful_shutdown(ts=float("nan"))
     assert health.graceful_shutdown_until > time.time()
+
+
+def test_scheduled_shutdown_cancelled_mid_tick_does_not_execute():
+    from vds_bot.bot import PcControlBotApp
+    from vds_bot.routers.power_router import route_power_callback
+
+    now = time.time()
+    ui = MagicMock()
+    mqtt = MagicMock()
+    mqtt.mqtt_online = True
+    mqtt.system_status = "online"
+    mqtt.desktop_status = "online"
+    mqtt.system_session = "unlocked"
+    mqtt.health.evaluate_pc_state.return_value = MagicMock(state="READY")
+
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        power_flow=MagicMock(),
+        physical_btn=MagicMock(),
+        monitoring=MagicMock(telemetry_age=MagicMock(return_value=1.0)),
+        scheduled_shutdown_ts=now - 5.0,
+        last_schedule_attempt_at=0.0,
+        pending_screenshots={"s1": {"chat_id": 123, "requested_at": now - 60.0}},
+    )
+
+    def cancel_during_ui_send(*args, **kwargs):
+        route_power_callback(app, "shutdown_schedule_cancel", chat_id=123, message_id=10, callback_id="cb-cancel")
+        return {"message_id": 10}
+
+    ui.send_message.side_effect = cancel_during_ui_send
+    app.scheduler.scheduler_tick(now=now)
+
+    mqtt.publish_system_action.assert_not_called()
+    mqtt.publish_desktop_action.assert_not_called()
+    assert app.scheduled_shutdown_ts is None
+
+
+def test_scheduled_shutdown_rescheduled_mid_tick_is_not_clobbered():
+    from vds_bot.bot import PcControlBotApp
+
+    now = time.time()
+    new_target = now + 3600.0
+    ui = MagicMock()
+    mqtt = MagicMock()
+    mqtt.mqtt_online = True
+    mqtt.system_status = "online"
+    mqtt.desktop_status = "online"
+    mqtt.system_session = "unlocked"
+
+    def reschedule_on_eval(*args, **kwargs):
+        app.scheduler.set_shutdown_schedule(123, new_target)
+        return MagicMock(state="SHUTDOWN_OBSERVED")
+
+    mqtt.health.evaluate_pc_state.side_effect = reschedule_on_eval
+
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        power_flow=MagicMock(),
+        physical_btn=MagicMock(),
+        monitoring=MagicMock(telemetry_age=MagicMock(return_value=1.0)),
+        scheduled_shutdown_ts=now - 5.0,
+        last_schedule_attempt_at=0.0,
+    )
+
+    app.scheduler.scheduler_tick(now=now)
+
+    mqtt.publish_system_action.assert_not_called()
+    mqtt.publish_desktop_action.assert_not_called()
+    assert app.scheduled_shutdown_ts == new_target
