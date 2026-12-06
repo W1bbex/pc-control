@@ -35,7 +35,11 @@ class PremiumChecker:
         try:
             with open(self.cache_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
+                if not isinstance(data, dict):
+                    return
                 for k, v in data.items():
+                    if not isinstance(v, dict):
+                        continue
                     try:
                         self._memory_cache[int(k)] = v
                     except (ValueError, TypeError):

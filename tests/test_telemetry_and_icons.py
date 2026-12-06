@@ -111,19 +111,27 @@ def test_app_emoji_sync_creates_pack_with_authenticated_bot_username(tmp_path, m
     assert AppEmojiManager(token="token", user_id=123).get_cached_emoji_id(executable.name) == "123456"
 
 
-def test_app_emoji_manager_redacts_bot_token_in_error_logs():
+def test_app_emoji_manager_redacts_bot_token_in_error_logs(tmp_path, monkeypatch):
+    import core.app_emoji_manager as aem
+
+    dummy_exe = tmp_path / "test.exe"
+    dummy_exe.write_bytes(b"MZ")
+    monkeypatch.setattr(aem, "CACHE_FILE", tmp_path / "app_icon_cache.json")
+
     mgr = AppEmojiManager(token="SECRET_BOT_TOKEN_12345", user_id=100)
-    with patch(
-        "requests.post",
-        side_effect=requests.exceptions.ConnectionError(
-            "Failed connecting to https://api.telegram.org/botSECRET_BOT_TOKEN_12345/addStickerToSet"
-        ),
-    ):
-        with patch.object(logging.Logger, "warning") as mock_warn:
-            emoji_id = mgr.get_or_create_emoji_id("C:\\test.exe", "test.exe")
-            assert emoji_id is None
-            for call in mock_warn.call_args_list:
-                assert "SECRET_BOT_TOKEN_12345" not in str(call)
+    with patch.object(aem, "extract_app_icon_png", return_value=b"PNG"), \
+         patch(
+             "requests.post",
+             side_effect=requests.exceptions.ConnectionError(
+                 "Failed connecting to https://api.telegram.org/botSECRET_BOT_TOKEN_12345/addStickerToSet"
+             ),
+         ), \
+         patch.object(logging.Logger, "warning") as mock_warn:
+        emoji_id = mgr.get_or_create_emoji_id(str(dummy_exe), "test.exe")
+        assert emoji_id is None
+        assert mock_warn.call_count >= 1
+        for call in mock_warn.call_args_list:
+            assert "SECRET_BOT_TOKEN_12345" not in str(call)
 
 
 def test_core_package_init_has_no_utf8_bom():
@@ -806,3 +814,85 @@ def test_sensors_read_streams_survives_closure():
     sh._read_stdout()
     sh._read_stderr()
     assert sh.latest == []
+
+
+def test_collect_telemetry_returns_copy_and_filters_non_finite_sensors():
+    from desktop.telemetry import TelemetryMixin
+
+    class DummyTelem(TelemetryMixin):
+        def __init__(self):
+            self.config = {}
+            self.state_lock = threading.Lock()
+            self.last_telemetry = {}
+            self.sensor_helper = MagicMock()
+            self.sensor_helper.snapshot.return_value = [
+                {"hardware_type": "Cpu", "type": "Temperature", "value": float("nan")},
+                {"hardware_type": "Cpu", "type": "Temperature", "value": float("inf")},
+                {"hardware_type": "Cpu", "type": "Temperature", "value": 52.0},
+                {"hardware_type": "Fan", "type": "Fan", "value": 0},
+            ]
+            self.stealth_mgr = MagicMock(is_active=MagicMock(return_value=False))
+            self.mqtt = MagicMock()
+            self.mqtt_online = True
+
+        def get_local_ip(self):
+            return "127.0.0.1"
+
+        def get_cpu_name(self):
+            return "CPU"
+
+        def query_gpu(self):
+            return None
+
+        def network_rates(self):
+            return {}
+
+        def get_volume(self):
+            return {"percent": 50, "muted": False}
+
+        def get_idle_seconds(self):
+            return 1.0
+
+        def get_session_seconds(self):
+            return 10.0
+
+        def get_active_application_info(self):
+            return "code.exe", None, "Editor"
+
+    telem = DummyTelem()
+    snap = telem.collect_telemetry()
+    assert snap["cpu"]["temp_c"] == 52.0
+    assert any(s.get("type") == "Fan" and s.get("value") == 0 for s in snap["sensors"])
+    assert len(snap["sensors"]) == 2
+    telem.publish_active_app_update("notepad.exe", None, "Notes")
+    assert snap["active_application"] == "code.exe"
+
+
+def test_app_emoji_manager_handles_none_exe_and_corrupt_cache(tmp_path, monkeypatch):
+    import core.app_emoji_manager as aem
+
+    cache_file = tmp_path / "app_icon_cache.json"
+    cache_file.write_text('["not-a-dict"]', encoding="utf-8")
+    monkeypatch.setattr(aem, "CACHE_FILE", cache_file)
+
+    mgr = AppEmojiManager(token="tok", user_id=123)
+    assert mgr.cache == {}
+    assert mgr.notify_app_opened("C:\\missing.exe", None) is None
+
+
+def test_sensor_helper_expires_stale_cache_after_exit(monkeypatch):
+    from desktop.sensors import SensorHelper
+
+    sh = SensorHelper.__new__(SensorHelper)
+    sh.executable = MagicMock()
+    sh.lock = threading.Lock()
+    sh.latest = [{"type": "Temperature", "value": 45}]
+    sh.latest_updated_at = 100.0
+    sh._exit_logged = False
+    sh.process = MagicMock()
+    sh.process.poll.return_value = 1
+
+    monkeypatch.setattr(sh, "_find_admin_snapshot", lambda: Path("nonexistent-snapshot.json"))
+    with patch("desktop.sensors.time.monotonic", return_value=200.0):
+        assert sh.snapshot() == []
+    assert sh._exit_logged is True

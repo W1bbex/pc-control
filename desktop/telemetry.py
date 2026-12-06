@@ -3,6 +3,7 @@
 import ctypes
 import json
 import logging
+import math
 import os
 import platform
 import socket
@@ -162,12 +163,9 @@ class TelemetryMixin:
                 if cls_name in ("Progman", "WorkerW", "Shell_TrayWnd") or not name:
                     return "Рабочий стол", desktop_emoji, title
 
-            emoji_id = None
-            if name and hasattr(self, "emoji_manager"):
-                key = name.lower()
-                cached = self.emoji_manager.cache.get(key)
-                if cached:
-                    emoji_id = cached.get("emoji_id")
+            from core.app_emoji_manager import read_cached_emoji_id
+
+            emoji_id = read_cached_emoji_id(getattr(self, "emoji_manager", None), name)
             final_app = name or "Рабочий стол"
             final_emoji = emoji_id or (desktop_emoji if not name or name.lower() == "explorer.exe" else None)
             return final_app, final_emoji, title
@@ -280,32 +278,36 @@ class TelemetryMixin:
 
         def _safe_sensor_val(s):
             val = s.get("value")
-            if val is None:
-                return 0.0
+            if val is None or isinstance(val, bool):
+                return None
             try:
-                return float(val)
+                parsed = float(val)
+                return parsed if math.isfinite(parsed) else None
             except (ValueError, TypeError):
-                return 0.0
+                return None
 
         sensors = self.sensor_helper.snapshot()
-        temperatures = [
-            sensor
-            for sensor in sensors
-            if (
-                sensor.get("type") in ("Temperature", "Fan", "Power")
-                and _safe_sensor_val(sensor) != 0
-            )
-        ][:60]
+        temperatures = []
+        for sensor in sensors:
+            stype = sensor.get("type")
+            if stype not in ("Temperature", "Fan", "Power"):
+                continue
+            parsed_val = _safe_sensor_val(sensor)
+            if parsed_val is None:
+                continue
+            if stype == "Fan" or parsed_val != 0:
+                temperatures.append(sensor)
+                if len(temperatures) >= 60:
+                    break
 
         cpu_temperature = next(
             (
-                _safe_sensor_val(sensor)
+                parsed
                 for sensor in temperatures
-                if (
-                    sensor.get("hardware_type") == "Cpu"
-                    and sensor.get("type") == "Temperature"
-                    and _safe_sensor_val(sensor) > 5
-                )
+                if sensor.get("hardware_type") == "Cpu"
+                and sensor.get("type") == "Temperature"
+                for parsed in (_safe_sensor_val(sensor),)
+                if parsed is not None and parsed > 5
             ),
             None,
         )
@@ -355,7 +357,7 @@ class TelemetryMixin:
         with self._get_state_lock():
             self.in_pc_control_chat = is_pc_control
             self.last_telemetry = telemetry
-        return telemetry
+            return dict(telemetry)
 
     @staticmethod
     def top_processes():

@@ -8,9 +8,10 @@ from PIL import Image
 
 LOG = logging.getLogger("icon_extractor")
 
-user32 = ctypes.windll.user32
-gdi32 = ctypes.windll.gdi32
-shell32 = ctypes.windll.shell32
+_IS_WINDOWS = os.name == "nt" and hasattr(ctypes, "windll")
+user32 = ctypes.windll.user32 if _IS_WINDOWS else None
+gdi32 = ctypes.windll.gdi32 if _IS_WINDOWS else None
+shell32 = ctypes.windll.shell32 if _IS_WINDOWS else None
 
 class ICONINFO(ctypes.Structure):
     _fields_ = [
@@ -65,62 +66,65 @@ class SHFILEINFOW(ctypes.Structure):
 SHGFI_ICON = 0x000000100
 SHGFI_LARGEICON = 0x000000000
 
-user32.GetIconInfo.argtypes = [wintypes.HICON, ctypes.POINTER(ICONINFO)]
-user32.GetIconInfo.restype = wintypes.BOOL
+if _IS_WINDOWS:
+    user32.GetIconInfo.argtypes = [wintypes.HICON, ctypes.POINTER(ICONINFO)]
+    user32.GetIconInfo.restype = wintypes.BOOL
 
-user32.DestroyIcon.argtypes = [wintypes.HICON]
-user32.DestroyIcon.restype = wintypes.BOOL
+    user32.DestroyIcon.argtypes = [wintypes.HICON]
+    user32.DestroyIcon.restype = wintypes.BOOL
 
-user32.PrivateExtractIconsW.argtypes = [
-    wintypes.LPCWSTR, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-    ctypes.POINTER(wintypes.HICON), ctypes.POINTER(wintypes.UINT),
-    wintypes.UINT, wintypes.UINT
-]
-user32.PrivateExtractIconsW.restype = wintypes.UINT
+    user32.PrivateExtractIconsW.argtypes = [
+        wintypes.LPCWSTR, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        ctypes.POINTER(wintypes.HICON), ctypes.POINTER(wintypes.UINT),
+        wintypes.UINT, wintypes.UINT
+    ]
+    user32.PrivateExtractIconsW.restype = wintypes.UINT
 
-gdi32.GetDIBits.argtypes = [
-    wintypes.HDC,
-    wintypes.HBITMAP,
-    wintypes.UINT,
-    wintypes.UINT,
-    ctypes.c_void_p,
-    ctypes.c_void_p,
-    wintypes.UINT
-]
-gdi32.GetDIBits.restype = ctypes.c_int
+    gdi32.GetDIBits.argtypes = [
+        wintypes.HDC,
+        wintypes.HBITMAP,
+        wintypes.UINT,
+        wintypes.UINT,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.UINT
+    ]
+    gdi32.GetDIBits.restype = ctypes.c_int
 
-gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
-gdi32.DeleteObject.restype = wintypes.BOOL
+    gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+    gdi32.DeleteObject.restype = wintypes.BOOL
 
-user32.GetDC.argtypes = [wintypes.HWND]
-user32.GetDC.restype = wintypes.HDC
+    user32.GetDC.argtypes = [wintypes.HWND]
+    user32.GetDC.restype = wintypes.HDC
 
-user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
-user32.ReleaseDC.restype = ctypes.c_int
+    user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+    user32.ReleaseDC.restype = ctypes.c_int
 
-gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
-gdi32.CreateCompatibleDC.restype = wintypes.HDC
+    gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+    gdi32.CreateCompatibleDC.restype = wintypes.HDC
 
-gdi32.DeleteDC.argtypes = [wintypes.HDC]
-gdi32.DeleteDC.restype = wintypes.BOOL
+    gdi32.DeleteDC.argtypes = [wintypes.HDC]
+    gdi32.DeleteDC.restype = wintypes.BOOL
 
-shell32.SHGetFileInfoW.argtypes = [
-    wintypes.LPCWSTR,
-    wintypes.DWORD,
-    ctypes.POINTER(SHFILEINFOW),
-    wintypes.UINT,
-    wintypes.UINT,
-]
-shell32.SHGetFileInfoW.restype = ctypes.c_void_p
+    shell32.SHGetFileInfoW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        ctypes.POINTER(SHFILEINFOW),
+        wintypes.UINT,
+        wintypes.UINT,
+    ]
+    shell32.SHGetFileInfoW.restype = ctypes.c_void_p
 
 
-gdi32.GetObjectW.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p]
-gdi32.GetObjectW.restype = ctypes.c_int
+    gdi32.GetObjectW.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p]
+    gdi32.GetObjectW.restype = ctypes.c_int
 
 
 def _hicon_to_image(hicon, size=None):
     """Converts a Win32 HICON to a PIL Image preserving alpha.
     Auto-detects actual bitmap dimensions via GetObjectW to support High DPI screens."""
+    if not user32 or not gdi32:
+        return None
     icon_info = ICONINFO()
     if not user32.GetIconInfo(hicon, ctypes.byref(icon_info)):
         return None
@@ -137,7 +141,7 @@ def _hicon_to_image(hicon, size=None):
         if target_bmp and gdi32.GetObjectW(target_bmp, ctypes.sizeof(bm), ctypes.byref(bm)):
             if bm.bmWidth > 0 and bm.bmHeight > 0:
                 width = int(bm.bmWidth)
-                height = int(bm.bmHeight if icon_info.hbmColor else bm.bmHeight // 2)
+                height = max(1, int(bm.bmHeight if icon_info.hbmColor else bm.bmHeight // 2))
 
         hdc = user32.GetDC(0)
         mem_dc = gdi32.CreateCompatibleDC(hdc)
@@ -188,7 +192,7 @@ def extract_app_icon_png(exe_path, target_size=100, padding=2):
     (target_size x target_size) canvas, and returns PNG bytes.
     Returns None if extraction fails.
     """
-    if not exe_path or not os.path.exists(exe_path):
+    if not user32 or not shell32 or not exe_path or not os.path.exists(exe_path):
         return None
 
     sizes_to_try = [256, 128, 64, 48, 32]

@@ -423,7 +423,8 @@ class PCControlAgent(
                         LOG.warning("Invalid media command payload type: %s", type(cmd).__name__)
                         return
                     action = cmd.get("action")
-                    command_id = cmd.get("id")
+                    raw_id = cmd.get("id")
+                    command_id = str(raw_id).strip() if raw_id is not None else ""
                     expires = cmd.get("expires")
                     if expires is not None:
                         try:
@@ -434,7 +435,7 @@ class PCControlAgent(
                         if not math.isfinite(expires_ts) or time.time() > expires_ts:
                             LOG.info("Ignoring expired media command %s (%s)", action, command_id)
                             return
-                    if command_id and not self.remember_command(str(command_id)):
+                    if command_id and not self.remember_command(command_id):
                         LOG.info("Ignoring duplicate media command %s (%s)", action, command_id)
                         return
                     kwargs = {k: v for k, v in cmd.items() if k not in {"action", "id", "expires"}}
@@ -605,7 +606,7 @@ class PCControlAgent(
                             self.current_session_title = title
                             self.in_pc_control_chat = in_chat
                             target_app = self.current_session_app or last_exe_key
-                        if getattr(self, "mqtt_online", False) and last_exe_key:
+                        if getattr(self, "mqtt_online", False) and last_exe_key and last_exe_key not in IGNORED_PROCESSES:
                             try:
                                 from core.app_emoji_manager import read_cached_emoji_id
                                 emoji_id = read_cached_emoji_id(self.emoji_manager, last_exe_key)

@@ -17,6 +17,8 @@ class SensorHelper:
         self.executable = executable
         self.process = None
         self.latest = []
+        self.latest_updated_at = None
+        self._exit_logged = False
         self.lock = threading.Lock()
 
     def start(self):
@@ -58,6 +60,7 @@ class SensorHelper:
                     if isinstance(sensors, list):
                         with self.lock:
                             self.latest = sensors
+                            self.latest_updated_at = time.monotonic()
                 except json.JSONDecodeError:
                     LOG.warning("Invalid sensor helper output")
         except (ValueError, OSError):
@@ -111,8 +114,12 @@ class SensorHelper:
                 break
 
         with self.lock:
-            if self.process and self.process.poll() is not None and not self.latest:
-                LOG.debug("SensorHelper process exited with code %s", self.process.poll())
+            if self.process and self.process.poll() is not None:
+                if not self._exit_logged:
+                    LOG.debug("SensorHelper process exited with code %s", self.process.poll())
+                    self._exit_logged = True
+                if self.latest_updated_at is not None and (time.monotonic() - self.latest_updated_at) > 60.0:
+                    return []
             return list(self.latest)
 
     def stop(self):

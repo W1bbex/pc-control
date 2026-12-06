@@ -3,14 +3,18 @@ import logging
 import os
 import threading
 import time
+import uuid
 from pathlib import Path
 
 import requests
 
 try:
     from .icon_extractor import extract_app_icon_png
-except ImportError:
-    from icon_extractor import extract_app_icon_png
+except (ImportError, AttributeError, OSError):
+    try:
+        from icon_extractor import extract_app_icon_png
+    except (ImportError, AttributeError, OSError):
+        extract_app_icon_png = None
 
 from core.runtime_config import ensure_env_loaded
 
@@ -133,20 +137,25 @@ class AppEmojiManager:
         if CACHE_FILE.exists():
             try:
                 with open(CACHE_FILE, "r", encoding="utf-8") as f:
-                    return json.load(f)
+                    loaded = json.load(f)
+                    return loaded if isinstance(loaded, dict) else {}
             except Exception as e:
                 LOG.error("Failed to load icon cache: %s", e)
         return {}
 
     def _save_cache(self):
+        temp = None
         try:
             CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
-            temp = CACHE_FILE.with_suffix(f".tmp.{os.getpid()}")
+            temp = CACHE_FILE.with_name(f"{CACHE_FILE.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
             with open(temp, "w", encoding="utf-8") as f:
                 json.dump(self.cache, f, indent=2, ensure_ascii=False)
             temp.replace(CACHE_FILE)
         except Exception as e:
             LOG.error("Failed to save icon cache: %s", e)
+        finally:
+            if temp is not None:
+                temp.unlink(missing_ok=True)
 
     def get_or_create_emoji_id(self, exe_path, exe_name):
         token = getattr(self, "token", None)
@@ -193,7 +202,7 @@ class AppEmojiManager:
                 return None
 
             # Extract real 100x100 transparent PNG outside upload_lock
-            png_bytes = extract_app_icon_png(exe_path)
+            png_bytes = extract_app_icon_png(exe_path) if extract_app_icon_png is not None else None
             if not png_bytes:
                 LOG.warning("Could not extract icon for %s (%s)", exe_name, exe_path)
                 should_negative_cache = True
@@ -250,7 +259,8 @@ class AppEmojiManager:
                                 timeout=5
                             ).json()
 
-                            stickers = set_res.get("result", {}).get("stickers", [])
+                            result_obj = set_res.get("result") if isinstance(set_res, dict) else None
+                            stickers = result_obj.get("stickers", []) if isinstance(result_obj, dict) else []
                             if not stickers:
                                 should_negative_cache = True
                             else:
@@ -300,8 +310,8 @@ class AppEmojiManager:
             self.last_notified_time = 0.0
 
     def notify_app_opened(self, exe_path, exe_name, window_title=None):
-        key = exe_name.lower()
-        if key in IGNORED_PROCESSES:
+        key = (exe_name or "").lower()
+        if not key or key in IGNORED_PROCESSES:
             return None
 
         now = time.time()

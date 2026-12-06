@@ -1,5 +1,6 @@
 import ctypes
 import json
+import math
 import platform
 import socket
 import threading
@@ -128,10 +129,11 @@ class HardwareMonitorMixin:
 
         def _safe_sensor_val(s):
             val = s.get("value")
-            if val is None:
+            if val is None or isinstance(val, bool):
                 return 0.0
             try:
-                return float(val)
+                parsed = float(val)
+                return parsed if math.isfinite(parsed) else 0.0
             except (ValueError, TypeError):
                 return 0.0
 
