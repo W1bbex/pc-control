@@ -238,7 +238,7 @@ class WorkspaceRunner:
             cancel_btn["icon_custom_emoji_id"] = ICONS.get("cross")
         markup = {"inline_keyboard": [[cancel_btn]]}
 
-        target_user = getattr(app, "allowed_user_id", None)
+        target_user = getattr(app, "workspace_card_chat_id", None) or getattr(app, "allowed_user_id", None)
         app.ui.send_message(target_user, text, reply_markup=markup, message_id=msg_id)
 
     def start_async_workspace_setup(self, chat_id, card_message_id=None, workspace_id=None, vpn=None):
@@ -327,6 +327,7 @@ class WorkspaceRunner:
         res = app.ui.send_message(chat_id, render_checklist(), reply_markup=markup, message_id=card_message_id)
         msg_id = res["message_id"] if res and res.get("message_id") else card_message_id
         app.workspace_card_msg_id = msg_id
+        app.workspace_card_chat_id = chat_id
         if hasattr(app, "power_flow") and app.power_flow:
             with getattr(app.power_flow, "_lock", threading.Lock()):
                 if not getattr(app.power_flow, "message_id", None):
@@ -586,6 +587,7 @@ class WorkspaceRunner:
         res = app.ui.send_message(chat_id, render_checklist(), reply_markup=markup, message_id=card_message_id)
         msg_id = res["message_id"] if res and res.get("message_id") else card_message_id
         app.workspace_card_msg_id = msg_id
+        app.workspace_card_chat_id = chat_id
         if hasattr(app, "power_flow") and app.power_flow:
             with getattr(app.power_flow, "_lock", threading.Lock()):
                 if not getattr(app.power_flow, "message_id", None):

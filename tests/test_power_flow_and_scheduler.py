@@ -1232,3 +1232,80 @@ def test_power_scheduler_pending_antigravity_timeout_notification():
     app.ui.send_message.assert_called_once()
     sent_text = app.ui.send_message.call_args[0][1]
     assert "Таймаут: переключение профиля" in sent_text
+
+
+def test_power_flow_workspace_timeout_cancels_runner_and_refreshes_ttl():
+    from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
+
+    ui = MagicMock()
+    mqtt = MagicMock()
+    mqtt.system_status = "online"
+    mqtt.system_session = "unlocked"
+    flow = PowerFlowManager(ui, mqtt)
+    cancelled_cb = MagicMock()
+    flow.on_workspace_timeout_cb = cancelled_cb
+    flow.on_workspace_start_cb = MagicMock()
+
+    flow.stage = PowerFlowStage.UNLOCKING
+    flow.chat_id = 123
+    flow.message_id = 77
+    flow.auto_launch_workspace = True
+    flow.expires_at = time.time() - 10.0
+
+    flow.on_unlock_success(123)
+    assert flow.stage == PowerFlowStage.WORKSPACE_RUNNING
+    assert flow.expires_at > time.time() + 100.0
+
+    ws_id = flow.active_workspace_id
+    assert flow.check_timeout(now=flow.expires_at + 1.0) is True
+    cancelled_cb.assert_called_once()
+    mqtt.publish_desktop_action.assert_called_with("cancel_workspace", {"workspace_id": ws_id})
+    assert flow.stage == PowerFlowStage.IDLE
+
+
+def test_power_flow_busy_ack_rolls_back_attempt_and_rejects_stale_unlock_click():
+    from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
+
+    ui = MagicMock()
+    mqtt = MagicMock()
+    flow = PowerFlowManager(ui, mqtt)
+    flow.stage = PowerFlowStage.UNLOCKING
+    flow.chat_id = 123
+    flow.pending_unlock_command_id = "cmd-busy"
+    flow.unlock_attempts = 2
+
+    flow.handle_ack({"id": "cmd-busy", "result": "busy", "data": "non-dict"})
+    assert flow.unlock_attempts == 1
+    assert flow.pending_unlock_command_id is None
+
+    flow.stage = PowerFlowStage.WORKSPACE_RUNNING
+    flow.handle_unlock_decision("flow_unlock_yes", 123)
+    assert flow.stage == PowerFlowStage.WORKSPACE_RUNNING
+
+
+def test_request_shutdown_skips_led_off_on_mqtt_failure_and_graceful_shutdown_ts():
+    from vds_bot.bot import PcControlBotApp
+    from vds_bot.health_engine import HealthEngine
+
+    ui = MagicMock()
+    mqtt = MagicMock()
+    mqtt.mqtt_online = True
+    mqtt.system_status = "online"
+    mqtt.publish_system_action.return_value = None
+    mqtt.health.evaluate_pc_state.return_value = MagicMock(state="LOCKED")
+
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        power_flow=MagicMock(),
+        physical_btn=MagicMock(),
+        monitoring=MagicMock(telemetry_age=MagicMock(return_value=1.0)),
+    )
+    assert app.scheduler.request_shutdown(123, "manual") is False
+    mqtt.publish_esp_action.assert_not_called()
+
+    health = HealthEngine()
+    health.set_graceful_shutdown(ts="bad-ts")
+    assert health.graceful_shutdown_until > time.time()
+    health.set_graceful_shutdown(ts=float("nan"))
+    assert health.graceful_shutdown_until > time.time()

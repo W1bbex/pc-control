@@ -262,7 +262,19 @@ class HealthEngine:
                 self._record_log(logging.INFO, "Clearing shutdown observed state")
 
     def set_graceful_shutdown(self, ts=None, ttl=2592000.0, reason="windows_shutdown"):
-        now_ts = time.time() if ts is None else float(ts)
+        now = time.time()
+        if ts is None:
+            now_ts = now
+        else:
+            parsed_ts = _parse_ts(ts)
+            if parsed_ts is None:
+                LOG.warning("Ignoring non-numeric graceful_shutdown ts=%r; using local time", ts)
+                now_ts = now
+            elif parsed_ts <= 0:
+                LOG.debug("Pre-NTP graceful_shutdown ts=%.2f mapped to local time %.2f", parsed_ts, now)
+                now_ts = now
+            else:
+                now_ts = parsed_ts
         with self.transaction():
             self.graceful_shutdown_at = now_ts
             self.graceful_shutdown_until = now_ts + ttl

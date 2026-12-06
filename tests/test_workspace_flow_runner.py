@@ -740,3 +740,39 @@ def test_flow_workspace_cancel_signals_cancel_event():
     assert handled is True
     assert app.workspace_cancel_event.is_set()
     app.power_flow.cancel_workspace.assert_called_once_with(123)
+
+
+def test_workspace_router_atomic_rejects_duplicate_direct_setup_and_targets_chat_id():
+    from vds_bot.bot import PcControlBotApp
+    from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
+    from vds_bot.routers.workspace_router import route_workspace_callback
+
+    ui = MagicMock()
+    ui.send_message.return_value = {"message_id": 50}
+    mqtt = MagicMock(system_status="online", system_session="unlocked", desktop_status="online")
+    flow = PowerFlowManager(ui, mqtt)
+    flow.stage = PowerFlowStage.IDLE
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        power_flow=flow,
+        physical_btn=MagicMock(),
+        allowed_user_id=123,
+    )
+    app.workspace.start_async_workspace_setup = MagicMock()
+    app.save_state = MagicMock()
+
+    assert route_workspace_callback(app, "workspace_vpn:incy", 999, 50, "cb1") is True
+    first_ws_id = flow.active_workspace_id
+    assert flow.stage == PowerFlowStage.WORKSPACE_RUNNING
+
+    # Second click while WORKSPACE_RUNNING must be rejected without overwriting active_workspace_id
+    assert route_workspace_callback(app, "workspace_vpn:happ", 999, 50, "cb2") is True
+    assert flow.active_workspace_id == first_ws_id
+    assert app.ui.answer_callback.call_args.kwargs["alert"] is True
+
+    # update_workspace_card_ui must edit workspace_card_chat_id (999) when set
+    app.workspace_card_msg_id = 50
+    app.workspace_card_chat_id = 999
+    app.workspace.update_workspace_card_ui()
+    assert ui.send_message.call_args[0][0] == 999

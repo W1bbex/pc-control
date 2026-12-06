@@ -211,7 +211,10 @@ class PowerScheduler:
         app = self.app
         now = time.time() if now is None else float(now)
         back_markup = {"inline_keyboard": [app.ui.back_button("power_menu")]}
-        if getattr(app, "pending_shutdown_cmd_id", None):
+        app_lock = get_app_state_lock(app)
+        with app_lock:
+            already_pending = bool(getattr(app, "pending_shutdown_cmd_id", None))
+        if already_pending:
             app.ui.send_message(
                 chat_id,
                 "⏳ Команда выключения уже отправлена. Ожидаю подтверждение.",
@@ -252,19 +255,32 @@ class PowerScheduler:
 
         if callable(gen_id):
             cmd_id = app.mqtt.generate_command_id("sys" if publish_target == "system" else "desk")
-            app.pending_shutdown_cmd_id = cmd_id
-            app.pending_shutdown_started_at = now
-            app.shutdown_acknowledged = False
-            app.shutdown_offline_detected_at = None
+            with app_lock:
+                if getattr(app, "pending_shutdown_cmd_id", None):
+                    already_pending = True
+                else:
+                    already_pending = False
+                    app.pending_shutdown_cmd_id = cmd_id
+                    app.pending_shutdown_started_at = now
+                    app.shutdown_acknowledged = False
+                    app.shutdown_offline_detected_at = None
+            if already_pending:
+                app.ui.send_message(
+                    chat_id,
+                    "⏳ Команда выключения уже отправлена. Ожидаю подтверждение.",
+                    reply_markup=back_markup,
+                    message_id=message_id,
+                )
+                return False
             if publish_target == "system":
                 sent_id = app.mqtt.publish_system_action("shutdown", command_id=cmd_id)
             else:
                 sent_id = app.mqtt.publish_desktop_action("shutdown", command_id=cmd_id)
-            if hasattr(app.mqtt, "publish_esp_action"):
-                app.mqtt.publish_esp_action("LED_OFF")
             if not sent_id:
-                if app.pending_shutdown_cmd_id == cmd_id:
-                    self.clear_pending_shutdown()
+                with app_lock:
+                    if getattr(app, "pending_shutdown_cmd_id", None) == cmd_id:
+                        self._clear_pending_shutdown_locked()
+                app.save_state()
                 app.ui.send_message(
                     chat_id,
                     "❌ MQTT недоступен. Выключение не отправлено.",
@@ -272,15 +288,17 @@ class PowerScheduler:
                     message_id=message_id,
                 )
                 return False
-            if app.pending_shutdown_cmd_id == cmd_id:
+            if hasattr(app.mqtt, "publish_esp_action"):
+                app.mqtt.publish_esp_action("LED_OFF")
+            with app_lock:
+                should_save = (getattr(app, "pending_shutdown_cmd_id", None) == cmd_id)
+            if should_save:
                 app.save_state()
         else:
             if publish_target == "system":
                 cmd_id = app.mqtt.publish_system_action("shutdown")
             else:
                 cmd_id = app.mqtt.publish_desktop_action("shutdown")
-            if hasattr(app.mqtt, "publish_esp_action"):
-                app.mqtt.publish_esp_action("LED_OFF")
             if not cmd_id:
                 app.ui.send_message(
                     chat_id,
@@ -289,10 +307,13 @@ class PowerScheduler:
                     message_id=message_id,
                 )
                 return False
-            app.pending_shutdown_cmd_id = cmd_id
-            app.pending_shutdown_started_at = now
-            app.shutdown_acknowledged = False
-            app.shutdown_offline_detected_at = None
+            if hasattr(app.mqtt, "publish_esp_action"):
+                app.mqtt.publish_esp_action("LED_OFF")
+            with app_lock:
+                app.pending_shutdown_cmd_id = cmd_id
+                app.pending_shutdown_started_at = now
+                app.shutdown_acknowledged = False
+                app.shutdown_offline_detected_at = None
             app.save_state()
         label = "по таймеру" if source == "schedule" else "вручную"
         app.ui.send_message(
@@ -303,12 +324,17 @@ class PowerScheduler:
         )
         return True
 
-    def clear_pending_shutdown(self):
+    def _clear_pending_shutdown_locked(self):
         app = self.app
         app.pending_shutdown_cmd_id = None
         app.pending_shutdown_started_at = None
         app.shutdown_acknowledged = False
         app.shutdown_offline_detected_at = None
+
+    def clear_pending_shutdown(self):
+        app = self.app
+        with get_app_state_lock(app):
+            self._clear_pending_shutdown_locked()
         app.save_state()
 
     def is_user_in_telegram_on_pc(self):
@@ -359,10 +385,14 @@ class PowerScheduler:
                 in_pc_control = True
 
         refresh_interval = 5.0 if in_pc_control else 10.0
-        if now - getattr(app, "last_dashboard_auto_refresh", 0.0) < refresh_interval:
-            return
-
-        app.last_dashboard_auto_refresh = now
+        app_lock = get_app_state_lock(app)
+        with app_lock:
+            if now - getattr(app, "last_dashboard_auto_refresh", 0.0) < refresh_interval:
+                return
+            if getattr(app, "_dashboard_refresh_in_flight", False):
+                return
+            app.last_dashboard_auto_refresh = now
+            app._dashboard_refresh_in_flight = True
 
         def _send_refresh():
             try:
@@ -382,17 +412,16 @@ class PowerScheduler:
             except Exception:
                 LOG.exception("Failed to auto-refresh main menu")
             finally:
-                app._dashboard_refresh_in_flight = False
+                with app_lock:
+                    app._dashboard_refresh_in_flight = False
 
-        if getattr(app, "_dashboard_refresh_in_flight", False):
-            return
-        app._dashboard_refresh_in_flight = True
         executor = getattr(app, "_executor", None)
         if executor is not None and getattr(app, "async_dispatch", False):
             try:
                 executor.submit(_send_refresh)
             except Exception:
-                app._dashboard_refresh_in_flight = False
+                with app_lock:
+                    app._dashboard_refresh_in_flight = False
         else:
             _send_refresh()
 

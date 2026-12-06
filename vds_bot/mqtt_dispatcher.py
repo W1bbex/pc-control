@@ -133,8 +133,9 @@ class MqttDispatcher:
             try:
                 header_data, jpeg_bytes = unpack_screenshot_payload(data)
                 cmd_id = header_data.get("id")
-                pending_screenshots = getattr(app, "pending_screenshots", {})
-                pending = pending_screenshots.pop(cmd_id, None)
+                with get_app_state_lock(app):
+                    pending_screenshots = getattr(app, "pending_screenshots", {})
+                    pending = pending_screenshots.pop(cmd_id, None)
                 if pending is None and cmd_id == getattr(app, "pending_screenshot_cmd_id", None):
                     pending = {"chat_id": target_user, "requested_at": time.time()}
                 if pending is None:
@@ -176,10 +177,16 @@ class MqttDispatcher:
             cmd_id = data.get("id")
             if data.get("action") == "diagnose_codex_launch":
                 app.ui.send_message(target_user, "<b>Проверка Codex</b>\n\nАгент не ответил вовремя. Результат неизвестен.")
-            pending = getattr(app, "pending_screenshots", {}).pop(cmd_id, None)
+            with get_app_state_lock(app):
+                pending = getattr(app, "pending_screenshots", {}).pop(cmd_id, None)
+                getattr(app, "pending_telemetry_cmd_ids", {}).pop(cmd_id, None)
+                getattr(app, "pending_cmd_timestamps", {}).pop(cmd_id, None)
+                pending_ag = getattr(app, "pending_antigravity_cmd_ids", {}).pop(cmd_id, None)
             if pending:
                 app.ui.send_message(pending["chat_id"], "❌ Desktop-агент не прислал скриншот за 35 секунд.")
-            getattr(app, "pending_telemetry_cmd_ids", {}).pop(cmd_id, None)
+            if pending_ag:
+                ag_chat_id = pending_ag[0] if isinstance(pending_ag, (tuple, list)) and pending_ag else target_user
+                app.ui.send_message(ag_chat_id, "⏱ <b>Таймаут запроса к Antigravity.</b>\nDesktop-агент не ответил вовремя.")
             pending_shutdown = getattr(app, "pending_shutdown_cmd_id", None)
             if cmd_id and pending_shutdown and cmd_id == pending_shutdown:
                 app.ui.send_message(
@@ -365,33 +372,37 @@ class MqttDispatcher:
                 app.minimize_ack_result = result
                 app.minimize_ack_event.set()
 
-            with getattr(app, "state_lock", threading.RLock()):
-                pending_telemetry = getattr(app, "pending_telemetry_cmd_ids", {})
-                target = pending_telemetry.pop(cmd_id, None)
+            if result != "progress":
+                with getattr(app, "state_lock", threading.RLock()):
+                    pending_telemetry = getattr(app, "pending_telemetry_cmd_ids", {})
+                    target = pending_telemetry.pop(cmd_id, None)
+                    if target is not None:
+                        getattr(app, "pending_cmd_timestamps", {}).pop(cmd_id, None)
                 if target is not None:
-                    getattr(app, "pending_cmd_timestamps", {}).pop(cmd_id, None)
-            if target is not None:
-                if isinstance(target, tuple):
-                    req_chat_id, req_msg_id = target
-                else:
-                    req_chat_id, req_msg_id = target, None
+                    if isinstance(target, tuple):
+                        req_chat_id, req_msg_id = target
+                    else:
+                        req_chat_id, req_msg_id = target, None
 
-                if result == "executed" and isinstance(ack_data, dict):
-                    alerts = app.monitoring.process_telemetry(ack_data)
-                    for alert_text in alerts:
-                        app.ui.send_message(target_user, alert_text)
-                    app.ui.send_message(
-                        req_chat_id,
-                        app.monitoring.dashboard_text(),
-                        reply_markup=app.ui.monitoring_menu_markup(),
-                        message_id=req_msg_id,
-                    )
+                    if result == "executed" and isinstance(ack_data, dict):
+                        alerts = app.monitoring.process_telemetry(ack_data)
+                        for alert_text in alerts:
+                            app.ui.send_message(target_user, alert_text)
+                        app.ui.send_message(
+                            req_chat_id,
+                            app.monitoring.dashboard_text(),
+                            reply_markup=app.ui.monitoring_menu_markup(),
+                            message_id=req_msg_id,
+                        )
 
-            with getattr(app, "state_lock", threading.RLock()):
-                pending_ag = getattr(app, "pending_antigravity_cmd_ids", {})
-                target = pending_ag.pop(cmd_id, None)
-                if target is not None:
-                    getattr(app, "pending_cmd_timestamps", {}).pop(cmd_id, None)
+            if result != "progress":
+                with getattr(app, "state_lock", threading.RLock()):
+                    pending_ag = getattr(app, "pending_antigravity_cmd_ids", {})
+                    target = pending_ag.pop(cmd_id, None)
+                    if target is not None:
+                        getattr(app, "pending_cmd_timestamps", {}).pop(cmd_id, None)
+            else:
+                target = None
             if target is not None:
                 req_chat_id, req_msg_id, action_kind = target
 

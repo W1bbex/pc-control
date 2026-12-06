@@ -211,6 +211,8 @@ class MqttGateway:
         if topic == TOPIC_ACTIVITY_RESPONSE:
             try:
                 data = json.loads(payload)
+                if not isinstance(data, dict):
+                    raise ValueError("Activity response must be a JSON object")
                 self._emit("activity_response", data)
             except Exception as e:
                 LOG.warning("Failed parsing activity response: %s", e)
@@ -289,6 +291,8 @@ class MqttGateway:
         if topic == TOPIC_PHYSICAL_INPUT:
             try:
                 event_data = json.loads(payload)
+                if not isinstance(event_data, dict):
+                    raise ValueError("Physical input payload must be a JSON object")
                 self._emit("physical_input", event_data)
             except Exception as e:
                 LOG.warning("Failed parsing physical_input payload: %s", e)

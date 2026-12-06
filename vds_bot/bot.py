@@ -163,7 +163,8 @@ class PcControlBotApp:
 
     @property
     def allowed_user_id(self):
-        return getattr(self, "_allowed_user_id", None) or ALLOWED_USER_ID
+        val = getattr(self, "_allowed_user_id", None)
+        return val if val is not None else ALLOWED_USER_ID
 
     @allowed_user_id.setter
     def allowed_user_id(self, val):
@@ -328,6 +329,8 @@ class PcControlBotApp:
                 self.power_flow.get_user_led_prefs = lambda: (self.user_led_state, self.user_led_color)
             self.power_flow.on_workspace_start_cb = self.workspace.start_async_workspace_setup
             self.power_flow.on_game_start_cb = self.workspace.start_async_game_setup
+            if getattr(self.power_flow, "on_workspace_timeout_cb", None) is None:
+                self.power_flow.on_workspace_timeout_cb = lambda: self.workspace_cancel_event.set()
 
     def handle_physical_unlock_trigger(self, chat_id):
         session = self.mqtt.system_session
@@ -539,7 +542,8 @@ class PcControlBotApp:
                 pass
         callback_id = callback["id"]
         msg = callback.get("message") or {}
-        chat_id = msg.get("chat", {}).get("id") if isinstance(msg, dict) else None
+        chat_obj = msg.get("chat") if isinstance(msg, dict) else None
+        chat_id = chat_obj.get("id") if isinstance(chat_obj, dict) else None
         from_user_id = (callback.get("from") or {}).get("id") or chat_id
         if chat_id is None:
             chat_id = from_user_id
@@ -706,8 +710,9 @@ class PcControlBotApp:
                 return
             updates = data.get("result", [])
             if updates:
+                advanced = False
                 for update in updates:
-                    self.offset = int(update["update_id"]) + 1
+                    next_offset = int(update["update_id"]) + 1
                     if getattr(self, "async_dispatch", True) and hasattr(self, "_executor"):
                         try:
                             self._executor.submit(self._dispatch_update, update)
@@ -716,7 +721,10 @@ class PcControlBotApp:
                             break
                     else:
                         self._dispatch_update(update)
-                self.save_state()
+                    self.offset = next_offset
+                    advanced = True
+                if advanced:
+                    self.save_state()
         except Exception as err:
             LOG.error("Telegram polling error: %s", self.ui.sanitize_error(err))
             time.sleep(3)
@@ -782,6 +790,9 @@ class PcControlBotApp:
                 pass
         self._player_timer = None
         self._player_timer_running = False
+        sched_thread = getattr(self, "_scheduler_thread", None)
+        if sched_thread is not None and sched_thread.is_alive():
+            sched_thread.join(timeout=2.5)
         polling_session = getattr(self, "polling_session", None)
         if polling_session is not None and hasattr(polling_session, "close"):
             try:
@@ -835,7 +846,8 @@ class PcControlBotApp:
         LOG.info("Starting PC Control Bot application...")
         self.register_commands()
         self.mqtt.start()
-        threading.Thread(target=self.scheduler.scheduler_loop, name="shutdown-scheduler", daemon=True).start()
+        self._scheduler_thread = threading.Thread(target=self.scheduler.scheduler_loop, name="shutdown-scheduler", daemon=True)
+        self._scheduler_thread.start()
         target_user = self.allowed_user_id
         res = self.ui.send_message(target_user, self.monitoring.dashboard_text(), reply_markup=self._main_menu_markup())
         if res and isinstance(res, dict) and "message_id" in res:

@@ -211,7 +211,7 @@ def test_bot_workspace_start_direct_prompts_vpn_choice():
 
 def test_bot_workspace_vpn_selection_starts_runner():
     ui = MagicMock()
-    mqtt = MagicMock(system_session="unlocked")
+    mqtt = MagicMock(system_session="unlocked", system_status="online")
     app = PcControlBotApp.create_for_tests(
         ui=ui,
         mqtt=mqtt,

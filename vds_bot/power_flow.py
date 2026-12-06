@@ -83,6 +83,7 @@ class PowerFlowManager:
         self.reboot_offline_detected = False
         self.on_workspace_start_cb = None
         self.on_game_start_cb = None
+        self.on_workspace_timeout_cb = None
         self.last_card_update_at = 0.0
         self.win_online_at = None
         self.logon_ready_at = None
@@ -418,17 +419,23 @@ class PowerFlowManager:
 
         if choice in {"flow_unlock_yes", "flow_unlock_and_workspace", "flow_unlock_and_game", "flow_unlock_retry"}:
             now = time.time()
+            already_unlocking = False
             with self._lock:
                 if choice == "flow_unlock_retry" and self.stage != PowerFlowStage.UNLOCK_FAILED:
+                    return
+                if self.stage in (PowerFlowStage.WORKSPACE_RUNNING, PowerFlowStage.REBOOTING):
+                    LOG.info("Ignoring %s while stage=%s", choice, self.stage)
                     return
                 if not self.flow_id:
                     self.flow_id = str(uuid.uuid4())
                 if not self.created_at:
                     self.created_at = now
                 self.expires_at = now + FLOW_TTL_SECONDS
-                self.unlock_attempts = 0
+                already_unlocking = (self.stage == PowerFlowStage.UNLOCKING)
+                if not already_unlocking:
+                    self.unlock_attempts = 0
+                    self.pending_unlock_command_id = None
                 self.stage = PowerFlowStage.UNLOCKING
-                self.pending_unlock_command_id = None
                 if choice == "flow_unlock_and_workspace":
                     self.auto_launch_workspace = True
                     self.auto_launch_game = False
@@ -444,7 +451,8 @@ class PowerFlowManager:
                     self.chat_id = chat_id
             self.save_state()
             self._update_launch_card(force=True, chat_id=chat_id)
-            self.check_and_trigger_unlock(chat_id)
+            if not already_unlocking:
+                self.check_and_trigger_unlock(chat_id)
 
     @staticmethod
     def _btn(text, style, callback_data, icon=None):
@@ -477,6 +485,9 @@ class PowerFlowManager:
         now = time.time()
         already_unlocking = False
         with self._lock:
+            if self.stage in (PowerFlowStage.WORKSPACE_RUNNING, PowerFlowStage.REBOOTING):
+                LOG.info("Ignoring set_auto_launch_workspace while stage=%s", self.stage)
+                return
             self.auto_launch_workspace = bool(enable)
             if enable:
                 self.flow_id = self.flow_id or str(uuid.uuid4())
@@ -507,6 +518,9 @@ class PowerFlowManager:
         now = time.time()
         already_unlocking = False
         with self._lock:
+            if self.stage in (PowerFlowStage.WORKSPACE_RUNNING, PowerFlowStage.REBOOTING):
+                LOG.info("Ignoring set_auto_launch_game while stage=%s", self.stage)
+                return
             self.flow_id = self.flow_id or str(uuid.uuid4())
             if not self.created_at:
                 self.created_at = now
@@ -548,10 +562,12 @@ class PowerFlowManager:
             self.chat_id = chat_id
         self.save_state()
 
-    def start_direct_setup(self, chat_id, message_id=None, prefix="ws"):
+    def start_direct_setup(self, chat_id, message_id=None, prefix="ws", reject_if_running=False):
         now = time.time()
         ws_id = f"{prefix}-{int(now)}"
         with self._lock:
+            if reject_if_running and self.stage == PowerFlowStage.WORKSPACE_RUNNING:
+                return None
             self.flow_id = self.flow_id or str(uuid.uuid4())
             self.created_at = self.created_at or now
             self.expires_at = now + FLOW_TTL_SECONDS
@@ -748,9 +764,12 @@ class PowerFlowManager:
             self.on_unlock_failed(cid, "Таймаут ожидания ответа от агента при разблокировке.")
 
     def handle_ack(self, ack_data):
+        if not isinstance(ack_data, dict):
+            return
         cmd_id = ack_data.get("id")
         result = ack_data.get("result")
-        data = ack_data.get("data") or {}
+        raw_data = ack_data.get("data")
+        data = raw_data if isinstance(raw_data, dict) else {}
         if result == "duplicate_ignored":
             LOG.debug("Ignoring duplicate_ignored unlock ACK (cmd_id=%s)", cmd_id)
             return
@@ -764,6 +783,8 @@ class PowerFlowManager:
                 if cmd_id and cmd_id == self.pending_unlock_command_id:
                     self.pending_unlock_command_id = None
                     matched = True
+                    if result == "busy" and self.unlock_attempts > 0:
+                        self.unlock_attempts -= 1
                     attempts = self.unlock_attempts
                     cid = self.chat_id or 0
                     mid = self.message_id
@@ -921,6 +942,7 @@ class PowerFlowManager:
                 vpn_key = getattr(self, "target_game_vpn", None) or "incy"
                 self.auto_launch_game = False
                 self.stage = PowerFlowStage.WORKSPACE_RUNNING
+                self.expires_at = time.time() + FLOW_TTL_SECONDS
                 self.workspace_cancelled = False
                 ws_id = f"game-{int(time.time())}"
                 self.active_workspace_id = ws_id
@@ -929,6 +951,7 @@ class PowerFlowManager:
                 vpn_key = getattr(self, "target_workspace_vpn", None) or "incy"
                 self.auto_launch_workspace = False
                 self.stage = PowerFlowStage.WORKSPACE_RUNNING
+                self.expires_at = time.time() + FLOW_TTL_SECONDS
                 self.workspace_cancelled = False
                 ws_id = f"ws-{int(time.time())}"
                 self.active_workspace_id = ws_id
@@ -1069,11 +1092,26 @@ class PowerFlowManager:
             expires_at = self.expires_at
             chat_id = self.chat_id
             msg_id = self.message_id
+            ws_id = self.active_workspace_id
+            if stage_at_timeout == PowerFlowStage.WORKSPACE_RUNNING:
+                self.workspace_cancelled = True
 
         LOG.warning(
             "PowerFlowManager: flow %s expired at stage %s (created_at=%.1f, expires_at=%.1f, now=%.1f)",
             flow_id, stage_at_timeout, created_at, expires_at, now
         )
+        if stage_at_timeout == PowerFlowStage.WORKSPACE_RUNNING:
+            cancel_cb = getattr(self, "on_workspace_timeout_cb", None)
+            if callable(cancel_cb):
+                try:
+                    cancel_cb()
+                except Exception:
+                    LOG.exception("Failed invoking on_workspace_timeout_cb")
+            if ws_id:
+                try:
+                    self.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
+                except Exception:
+                    LOG.exception("Failed publishing cancel_workspace on flow timeout")
         self.reset_flow()
 
         if chat_id:
