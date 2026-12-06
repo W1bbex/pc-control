@@ -500,3 +500,59 @@ def test_active_console_session_returns_copy_and_uses_monotonic(monkeypatch):
         res1["session"] = "tampered"
         res2 = sm.active_console_session(ttl=0.5)
         assert res2["session"] == "unlocked"
+
+
+def test_type_password_aborts_if_winlogon_open_or_attach_fails(tmp_path, monkeypatch):
+    import sys
+
+    if sys.platform != "win32":
+        pytest.skip("Win32 type_password test applies only to Windows")
+    import scripts.type_password as tp
+
+    monkeypatch.setattr(tp, "LOG_DIR", tmp_path / "logs")
+    monkeypatch.setattr(tp, "LOG_PATH", tmp_path / "logs" / "type_password.log")
+    monkeypatch.setattr(tp, "CONFIG_PATH", tmp_path / "missing_config.json")
+    monkeypatch.setattr(tp.time, "sleep", lambda _s: None)
+
+    def _run_case(open_handles, obj_names, set_results):
+        def fake_obj_info(hdesk, _idx, buf, _sz, _needed):
+            if hdesk in obj_names:
+                buf.value = obj_names[hdesk]
+                return 1
+            return 0
+
+        with patch.object(tp.kernel32, "CreateMutexW", return_value=0x1111), \
+             patch.object(tp.kernel32, "GetLastError", return_value=0), \
+             patch.object(tp.kernel32, "ReleaseMutex"), \
+             patch.object(tp.kernel32, "CloseHandle"), \
+             patch.object(tp.user32, "GetThreadDesktop", return_value=0x100), \
+             patch.object(tp.user32, "OpenInputDesktop", side_effect=open_handles), \
+             patch.object(tp.user32, "GetUserObjectInformationW", side_effect=fake_obj_info), \
+             patch.object(tp.user32, "SetThreadDesktop", side_effect=set_results), \
+             patch.object(tp.user32, "CloseDesktop") as mock_close_desk, \
+             patch.object(tp.user32, "keybd_event") as mock_keybd, \
+             patch.dict(os.environ, {"WINDOWS_PASSWORD": "Secret123"}):
+            with pytest.raises(SystemExit) as exc:
+                tp.run_unlock()
+            return exc.value.code, mock_keybd, mock_close_desk
+
+    # (a) OpenInputDesktop returns 0 when re-opening Winlogon before typing
+    code, mock_keybd, _ = _run_case([0x101, 0x102, 0, 0], {0x102: "Winlogon"}, [True, True])
+    assert code == 2
+    mock_keybd.assert_not_called()
+
+    # (b) Re-opened desktop switched to Default instead of Winlogon (TOCTOU guard)
+    code, mock_keybd, mock_close = _run_case(
+        [0x101, 0x102, 0x103], {0x102: "Winlogon", 0x103: "Default"}, [True, True]
+    )
+    assert code == 2
+    mock_keybd.assert_not_called()
+    mock_close.assert_any_call(0x103)
+
+    # (c) SetThreadDesktop fails when attaching to Winlogon handle
+    code, mock_keybd, mock_close = _run_case(
+        [0x101, 0x102, 0x103], {0x102: "Winlogon", 0x103: "Winlogon"}, [True, False, True]
+    )
+    assert code == 2
+    mock_keybd.assert_not_called()
+    mock_close.assert_any_call(0x103)

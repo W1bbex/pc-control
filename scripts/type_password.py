@@ -226,20 +226,25 @@ def run_unlock():
             user32.keybd_event(vk, scan, 2, 0)
             time.sleep(delay)
 
+        def get_desktop_name(hdesk):
+            desk_name = "unknown"
+            if hdesk:
+                name_buf = ctypes.create_unicode_buffer(256)
+                needed = wintypes.DWORD()
+                if user32.GetUserObjectInformationW(hdesk, 2, name_buf, ctypes.sizeof(name_buf), ctypes.byref(needed)):
+                    desk_name = name_buf.value
+            return desk_name
+
         def get_input_desktop_name():
             hdesk = user32.OpenInputDesktop(0, False, 0x0100)  # DESKTOP_READOBJECTS
             if not hdesk:
                 hdesk = user32.OpenInputDesktop(0, False, 0x01FF)
-            desk_name = "unknown"
-            if hdesk:
-                try:
-                    name_buf = ctypes.create_unicode_buffer(256)
-                    needed = wintypes.DWORD()
-                    if user32.GetUserObjectInformationW(hdesk, 2, name_buf, ctypes.sizeof(name_buf), ctypes.byref(needed)):
-                        desk_name = name_buf.value
-                finally:
-                    user32.CloseDesktop(hdesk)
-            return desk_name
+            if not hdesk:
+                return "unknown"
+            try:
+                return get_desktop_name(hdesk)
+            finally:
+                user32.CloseDesktop(hdesk)
 
         # Attach thread to current active input desktop immediately
         hdesk_in = user32.OpenInputDesktop(0, False, 0x01FF)
@@ -311,15 +316,35 @@ def run_unlock():
         hdesk_win = user32.OpenInputDesktop(0, False, 0x01FF)
         if not hdesk_win:
             hdesk_win = user32.OpenInputDesktop(0, False, 0x0100)
-        if hdesk_win:
-            attached_win = bool(user32.SetThreadDesktop(hdesk_win))
-            log(f"Attached to Winlogon desktop: {attached_win}")
-            if hdesk_in and hdesk_in != hdesk_win:
-                try:
-                    user32.CloseDesktop(hdesk_in)
-                except Exception:
-                    pass
-            hdesk_in = hdesk_win
+        if not hdesk_win:
+            log("Failed to open Winlogon input desktop before typing password. Aborting!")
+            sys.exit(2)
+
+        win_desk_name = get_desktop_name(hdesk_win)
+        if win_desk_name != "Winlogon":
+            log(f"Re-opened input desktop is {win_desk_name} (not Winlogon). Aborting!")
+            try:
+                user32.CloseDesktop(hdesk_win)
+            except Exception:
+                pass
+            sys.exit(2)
+
+        attached_win = bool(user32.SetThreadDesktop(hdesk_win))
+        log(f"Attached to Winlogon desktop: {attached_win}")
+        if not attached_win:
+            log("SetThreadDesktop(Winlogon) failed before typing password. Aborting!")
+            try:
+                user32.CloseDesktop(hdesk_win)
+            except Exception:
+                pass
+            sys.exit(2)
+
+        if hdesk_in and hdesk_in != hdesk_win:
+            try:
+                user32.CloseDesktop(hdesk_in)
+            except Exception:
+                pass
+        hdesk_in = hdesk_win
 
         # Clear any leftover characters in the PIN/password box cleanly
         log("Clearing input field via Ctrl+A and Backspace...")
