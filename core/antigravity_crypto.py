@@ -145,7 +145,8 @@ class AntigravityCrypto:
         if not enc_str.startswith(ENC_PREFIX):
             # Plain JSON fallback
             try:
-                return json.loads(enc_str)
+                decoded = json.loads(enc_str)
+                return decoded if isinstance(decoded, dict) else None
             except Exception:
                 return None
 
@@ -162,7 +163,8 @@ class AntigravityCrypto:
             key = self.get_master_key()
             aesgcm = AESGCM(key)
             decrypted_bytes = aesgcm.decrypt(iv, ct + tag, None)
-            return json.loads(decrypted_bytes.decode("utf-8"))
+            decoded = json.loads(decrypted_bytes.decode("utf-8"))
+            return decoded if isinstance(decoded, dict) else None
         except Exception as e:
             LOG.warning("Failed to decrypt or decode payload: %s", e)
             return None
@@ -190,6 +192,8 @@ class ProtobufHelper:
     @staticmethod
     def encode_varint(value: int) -> bytes:
         value = int(value)
+        if value < 0:
+            raise ValueError("Varint value must be non-negative")
         out = bytearray()
         while value >= 0x80:
             out.append((value & 0x7F) | 0x80)

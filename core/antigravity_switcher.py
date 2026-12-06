@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import math
 import os
 import shutil
 import sqlite3
@@ -22,6 +23,7 @@ import sys
 import time
 import urllib.parse
 import urllib.request
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -34,6 +36,7 @@ from core.antigravity_process import (
     launch_ide,
 )
 from core.private_files import write_private_json
+from core.runtime_config import ensure_env_loaded
 
 LOG = logging.getLogger("pc-control.antigravity")
 
@@ -41,6 +44,23 @@ LOG = logging.getLogger("pc-control.antigravity")
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 DEFAULT_CLIENT_ID = os.getenv("ANTIGRAVITY_CLIENT_ID", "")
 DEFAULT_CLIENT_SECRET = os.getenv("ANTIGRAVITY_CLIENT_SECRET", "")
+
+
+def _resolve_oauth_credentials() -> Tuple[str, str]:
+    ensure_env_loaded()
+    client_id = DEFAULT_CLIENT_ID or os.getenv("ANTIGRAVITY_CLIENT_ID", "")
+    client_secret = DEFAULT_CLIENT_SECRET or os.getenv("ANTIGRAVITY_CLIENT_SECRET", "")
+    return client_id, client_secret
+
+
+def _coerce_expiry_timestamp(raw_val: Any, default: float = 0.0) -> float:
+    if raw_val is None or isinstance(raw_val, bool):
+        return default
+    try:
+        val = float(raw_val)
+    except (TypeError, ValueError):
+        return default
+    return val if math.isfinite(val) else default
 
 
 # =====================================================================
@@ -391,7 +411,7 @@ class AntigravityAccountManager:
         token_obj = self.crypto.decrypt_payload(token_raw) or {}
         access_token = token_obj.get("access_token")
         refresh_token = token_obj.get("refresh_token")
-        expiry = token_obj.get("expiry_timestamp") or 0
+        expiry = _coerce_expiry_timestamp(token_obj.get("expiry_timestamp"), 0.0)
 
         now = int(time.time())
         # If valid for at least 5 more minutes, reuse
@@ -406,9 +426,10 @@ class AntigravityAccountManager:
 
         LOG.info("Refreshing Google OAuth access token for %s...", account_row.get("email"))
 
+        client_id, client_secret = _resolve_oauth_credentials()
         payload = urllib.parse.urlencode({
-            "client_id": DEFAULT_CLIENT_ID,
-            "client_secret": DEFAULT_CLIENT_SECRET,
+            "client_id": client_id,
+            "client_secret": client_secret,
             "refresh_token": refresh_token,
             "grant_type": "refresh_token",
         }).encode("utf-8")
@@ -503,7 +524,7 @@ class AntigravityAccountManager:
         token_obj = self.refresh_token_if_needed(account_row)
         access_token = token_obj.get("access_token")
         refresh_token = token_obj.get("refresh_token")
-        expiry = int(token_obj.get("expiry_timestamp") or (time.time() + 3600))
+        expiry = int(_coerce_expiry_timestamp(token_obj.get("expiry_timestamp"), time.time() + 3600))
         id_token = token_obj.get("id_token")
         if not access_token or not isinstance(access_token, str):
             raise ValueError(f"Refreshed OAuth payload missing valid access_token for {account_row.get('email')}")
@@ -532,8 +553,10 @@ class AntigravityAccountManager:
             storage_backup = storage_path.with_suffix(".json.backup")
             shutil.copy2(storage_path, storage_backup)
             try:
-                storage_data = json.loads(storage_path.read_text(encoding="utf-8"))
-            except Exception:
+                parsed_storage = json.loads(storage_path.read_text(encoding="utf-8"))
+                storage_data = parsed_storage if isinstance(parsed_storage, dict) else {}
+            except json.JSONDecodeError as err:
+                LOG.warning("Corrupt storage.json at %s (%s); resetting to empty dict", storage_path, err)
                 storage_data = {}
 
             if dev_profile.get("machineId"):
@@ -546,9 +569,12 @@ class AntigravityAccountManager:
             if dev_profile.get("sqmId"):
                 storage_data["telemetry.sqmId"] = dev_profile["sqmId"]
 
-            tmp_storage = storage_path.with_name(f".{storage_path.name}.tmp")
-            tmp_storage.write_text(json.dumps(storage_data, indent=2), encoding="utf-8")
-            tmp_storage.replace(storage_path)
+            tmp_storage = storage_path.with_name(f".{storage_path.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
+            try:
+                tmp_storage.write_text(json.dumps(storage_data, indent=2), encoding="utf-8")
+                tmp_storage.replace(storage_path)
+            finally:
+                tmp_storage.unlink(missing_ok=True)
             storage_modified = True
             LOG.info("Updated device fingerprint in %s", storage_path)
 
@@ -788,6 +814,39 @@ class AntigravityAccountManager:
                 )
             """)
 
+            if master_key_hex and sys.platform != "win32" and target_crypto is not self.crypto:
+                imported_ids = {a["id"] for a in accounts if "id" in a}
+                existing_rows = conn.execute("SELECT id, token_json, quota_json FROM accounts").fetchall()
+                for row_id, ex_tok, ex_quota in existing_rows:
+                    if row_id in imported_ids:
+                        continue
+                    new_tok = ex_tok
+                    new_quota = ex_quota
+                    if ex_tok:
+                        try:
+                            dec_tok = self.crypto.decrypt_payload(ex_tok)
+                            if dec_tok is not None:
+                                new_tok = target_crypto.encrypt_payload(dec_tok)
+                        except Exception:
+                            pass
+                    if ex_quota:
+                        try:
+                            dec_q = self.crypto.decrypt_payload(ex_quota)
+                            if dec_q is not None:
+                                new_quota = target_crypto.encrypt_payload(dec_q)
+                        except Exception:
+                            pass
+                    if new_tok != ex_tok or new_quota != ex_quota:
+                        conn.execute(
+                            "UPDATE accounts SET token_json = ?, quota_json = ? WHERE id = ?",
+                            (new_tok, new_quota, row_id),
+                        )
+
+            has_active_import = any(bool(a.get("is_active")) for a in accounts)
+            if has_active_import:
+                conn.execute("UPDATE accounts SET is_active = 0")
+
+            seen_active = False
             for a in accounts:
                 # Re-encrypt tokens with target key before updating instance state
                 token_json = a.get("token_json")
@@ -805,6 +864,10 @@ class AntigravityAccountManager:
                         else:
                             quota_json = encrypted
 
+                is_active_flag = 1 if (a.get("is_active") and not seen_active) else 0
+                if is_active_flag:
+                    seen_active = True
+
                 conn.execute("""
                     INSERT INTO accounts (
                         id, provider, email, name, avatar_url, token_json, quota_json,
@@ -812,17 +875,20 @@ class AntigravityAccountManager:
                         status, status_reason, is_active, proxy_url
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(id) DO UPDATE SET
+                        email = excluded.email,
                         token_json = excluded.token_json,
                         quota_json = excluded.quota_json,
                         name = excluded.name,
+                        device_profile_json = excluded.device_profile_json,
                         status = excluded.status,
-                        last_used = excluded.last_used
+                        last_used = excluded.last_used,
+                        is_active = excluded.is_active
                 """, (
                     a["id"], a.get("provider", "google"), a["email"], a.get("name"),
                     a.get("avatar_url"), token_json, quota_json, a.get("device_profile_json"),
                     a.get("device_history_json"), a.get("created_at", int(time.time())),
                     a.get("last_used"), a.get("status", "active"), a.get("status_reason"),
-                    a.get("is_active", 0), a.get("proxy_url")
+                    is_active_flag, a.get("proxy_url")
                 ))
                 imported_count += 1
 
@@ -833,17 +899,20 @@ class AntigravityAccountManager:
         if master_key_hex and sys.platform != "win32":
             p_key = Path.home() / ".antigravity-agent" / "master_key.hex"
             p_key.parent.mkdir(parents=True, exist_ok=True)
-            tmp_key = p_key.with_name(f".{p_key.name}.tmp")
-            tmp_key.write_text(master_key_hex, encoding="utf-8")
+            tmp_key = p_key.with_name(f".{p_key.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
             try:
-                os.chmod(tmp_key, 0o600)
-            except OSError:
-                pass
-            tmp_key.replace(p_key)
-            try:
-                os.chmod(p_key, 0o600)
-            except OSError:
-                pass
+                tmp_key.write_text(master_key_hex, encoding="utf-8")
+                try:
+                    os.chmod(tmp_key, 0o600)
+                except OSError:
+                    pass
+                tmp_key.replace(p_key)
+                try:
+                    os.chmod(p_key, 0o600)
+                except OSError:
+                    pass
+            finally:
+                tmp_key.unlink(missing_ok=True)
             self.crypto = target_crypto
 
         LOG.info("Imported %d accounts into %s", imported_count, db_path)

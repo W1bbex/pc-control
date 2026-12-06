@@ -883,3 +883,149 @@ def test_antigravity_crypto_topic_entry_buffer_bounds_check():
     corrupted_entry = bytes([0x0A, 100, 0x01, 0x02])
     res = ProtobufHelper.replace_unified_topic_entry(corrupted_entry, "test_sentinel", b"payload")
     assert len(res) > 0
+
+
+def test_antigravity_crypto_rejects_non_dict_and_negative_varint():
+    from core.antigravity_crypto import AntigravityCrypto, ProtobufHelper
+
+    crypto = AntigravityCrypto("11" * 32)
+    assert crypto.decrypt_payload("[1, 2, 3]") is None
+    assert crypto.decrypt_payload(crypto.encrypt_payload([1, 2])) is None
+
+    with pytest.raises(ValueError):
+        ProtobufHelper.encode_varint(-1)
+
+
+def test_antigravity_refresh_loads_oauth_env_lazily_and_handles_bad_expiry(tmp_path, monkeypatch):
+    import core.antigravity_switcher as sw
+
+    db_path = tmp_path / "cloud.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("CREATE TABLE accounts (id TEXT PRIMARY KEY, token_json TEXT)")
+    conn.execute("INSERT INTO accounts VALUES ('a1', '{}')")
+    conn.commit()
+    conn.close()
+
+    mgr = sw.AntigravityAccountManager()
+    mgr.get_cloud_db_path = MagicMock(return_value=db_path)
+    mgr.crypto = MagicMock()
+    mgr.crypto.decrypt_payload.return_value = {
+        "access_token": "old",
+        "refresh_token": "ref",
+        "expiry_timestamp": "not-a-number",
+    }
+    mgr.crypto.encrypt_payload.return_value = "enc-new"
+
+    monkeypatch.setattr(sw, "DEFAULT_CLIENT_ID", "")
+    monkeypatch.setattr(sw, "DEFAULT_CLIENT_SECRET", "")
+    monkeypatch.setenv("ANTIGRAVITY_CLIENT_ID", "lazy-cid")
+    monkeypatch.setenv("ANTIGRAVITY_CLIENT_SECRET", "lazy-csec")
+
+    captured = {}
+    fake_resp = MagicMock()
+    fake_resp.__enter__.return_value = fake_resp
+    fake_resp.read.return_value = b'{"access_token": "fresh_tok", "expires_in": 3600}'
+
+    def fake_urlopen(req, timeout=15):
+        captured["body"] = req.data.decode("utf-8")
+        return fake_resp
+
+    with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+        tok = mgr.refresh_token_if_needed({"id": "a1", "email": "u@example.com", "token_json": "raw"})
+
+    assert tok["access_token"] == "fresh_tok"
+    assert "client_id=lazy-cid" in captured["body"]
+    assert "client_secret=lazy-csec" in captured["body"]
+
+
+def test_antigravity_switch_account_does_not_wipe_storage_on_permission_error(tmp_path):
+    from core.antigravity_switcher import AntigravityAccountManager
+
+    db_path = tmp_path / "cloud.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        "CREATE TABLE accounts (id TEXT PRIMARY KEY, provider TEXT, email TEXT, name TEXT, "
+        "token_json TEXT, quota_json TEXT, device_profile_json TEXT, device_history_json TEXT, "
+        "created_at INTEGER, last_used INTEGER, status TEXT, status_reason TEXT, is_active INTEGER, proxy_url TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO accounts VALUES ('a1', 'google', 'u@example.com', 'User', '{}', NULL, NULL, NULL, 1, 1, 'active', NULL, 0, NULL)"
+    )
+    conn.commit()
+    conn.close()
+
+    storage_path = tmp_path / "storage.json"
+    storage_path.write_text('{"existing": "keep"}', encoding="utf-8")
+    vscdb_path = tmp_path / "state.vscdb"
+    vscdb_path.write_bytes(b"")
+
+    mgr = AntigravityAccountManager()
+    mgr.get_cloud_db_path = MagicMock(return_value=db_path)
+    mgr.get_ide_state_paths = MagicMock(return_value=(vscdb_path, storage_path))
+    mgr.refresh_token_if_needed = MagicMock(return_value={"access_token": "tok"})
+    mgr.is_ide_running = MagicMock(return_value=False)
+
+    orig_read_text = Path.read_text
+
+    def failing_read_text(self, *args, **kwargs):
+        if self == storage_path:
+            raise PermissionError("file locked")
+        return orig_read_text(self, *args, **kwargs)
+
+    with patch.object(Path, "read_text", failing_read_text):
+        with pytest.raises(PermissionError):
+            mgr.switch_account("a1", restart_ide=False)
+
+    assert storage_path.read_text(encoding="utf-8") == '{"existing": "keep"}'
+
+
+def test_antigravity_import_accounts_reencrypts_existing_on_linux(tmp_path, monkeypatch):
+    from core.antigravity_crypto import AntigravityCrypto
+    from core.antigravity_switcher import AntigravityAccountManager
+
+    old_crypto = AntigravityCrypto("11" * 32)
+    new_key_hex = "22" * 32
+    new_crypto = AntigravityCrypto(new_key_hex)
+
+    db_path = tmp_path / "cloud.db"
+    mgr = AntigravityAccountManager(crypto=old_crypto)
+    mgr.get_cloud_db_path = MagicMock(return_value=db_path)
+
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        "CREATE TABLE accounts (id TEXT PRIMARY KEY, provider TEXT NOT NULL, email TEXT NOT NULL, name TEXT, "
+        "avatar_url TEXT, token_json TEXT, quota_json TEXT, device_profile_json TEXT, device_history_json TEXT, "
+        "created_at INTEGER NOT NULL, last_used INTEGER, status TEXT NOT NULL, status_reason TEXT, "
+        "is_active INTEGER DEFAULT 0, proxy_url TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO accounts VALUES ('old1', 'google', 'old@example.com', 'Old', NULL, ?, NULL, NULL, NULL, 1, 1, 'active', NULL, 1, NULL)",
+        (old_crypto.encrypt_payload({"access_token": "old_secret"}),),
+    )
+    conn.commit()
+    conn.close()
+
+    bundle = {
+        "master_key_hex": new_key_hex,
+        "accounts": [
+            {
+                "id": "new1",
+                "email": "new@example.com",
+                "token_json": new_crypto.encrypt_payload({"access_token": "new_secret"}),
+                "is_active": 1,
+            }
+        ],
+    }
+
+    monkeypatch.setattr("core.antigravity_switcher.sys.platform", "linux")
+    monkeypatch.setattr("core.antigravity_switcher.Path.home", lambda: tmp_path)
+    assert mgr.import_accounts(bundle) == 1
+
+    conn = sqlite3.connect(str(db_path))
+    rows = {r[0]: (r[1], r[2]) for r in conn.execute("SELECT id, token_json, is_active FROM accounts").fetchall()}
+    conn.close()
+
+    assert rows["old1"][1] == 0
+    assert rows["new1"][1] == 1
+    assert mgr.crypto.decrypt_payload(rows["old1"][0]) == {"access_token": "old_secret"}
+    assert mgr.crypto.decrypt_payload(rows["new1"][0]) == {"access_token": "new_secret"}
