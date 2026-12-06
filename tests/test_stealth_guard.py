@@ -5,6 +5,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -184,6 +185,7 @@ def test_bot_stealth_callbacks_and_commands(monkeypatch):
     ui.send_message = MagicMock()
     ui.answer_callback = MagicMock()
     mqtt = MagicMock()
+    mqtt.desktop_status = "online"
 
     monitoring = MagicMock()
     monitoring.latest_telemetry = {"stealth_mode": False}
@@ -615,6 +617,7 @@ def test_power_router_tracks_active_stealth_card():
     ui.answer_callback = MagicMock()
     ui.send_message = MagicMock(return_value={"message_id": 777})
     mqtt = MagicMock()
+    mqtt.desktop_status = "online"
 
     monitoring = MagicMock()
     monitoring.latest_telemetry = {"stealth_mode": False}
@@ -1149,3 +1152,57 @@ def test_stealth_guard_win32_ctypes_signatures_configured():
     assert sg.user32.IsWindow.argtypes == [wintypes.HWND]
     assert sg.user32.SetForegroundWindow.restype == wintypes.BOOL
     assert sg.user32.SetCursor.restype == wintypes.HANDLE
+
+
+def test_stealth_guard_loadcursorw_accepts_idc_arrow_and_restores_cursor():
+    import sys
+    if sys.platform != "win32":
+        pytest.skip("Win32 LoadCursorW test applies only to Windows")
+
+    from core.stealth_guard import StealthOverlay, user32
+
+    overlay = StealthOverlay("Win+W+1")
+    overlay._root = None
+    with patch.object(user32, "ClipCursor", return_value=1), \
+         patch.object(user32, "IsWindow", return_value=0), \
+         patch.object(user32, "GetShellWindow", return_value=0), \
+         patch.object(user32, "SetCursorPos", return_value=1), \
+         patch.object(user32, "mouse_event"), \
+         patch.object(user32, "SetCursor") as mock_set_cursor, \
+         patch.object(user32, "ShowCursor", return_value=0) as mock_show_cursor:
+        overlay._cleanup()
+
+    mock_set_cursor.assert_called_once()
+    mock_show_cursor.assert_called_once_with(True)
+
+
+def test_stealth_manager_handles_null_config_and_serializes_concurrent_actions():
+    from core.stealth_guard import StealthManager
+    from desktop.stealth import StealthMixin
+
+    mgr = StealthManager({"stealth_mode": None})
+    assert mgr.default_hotkey == "Win+W+1"
+
+    class DummyStealth(StealthMixin):
+        def __init__(self):
+            self.config = {}
+            self.stealth_mgr = MagicMock()
+            self.stealth_mgr.mute_audio = True
+            self.stealth_mgr.turn_off_displays = False
+            self.stealth_mgr.activate.side_effect = lambda **kw: (time.sleep(0.05), True)[1]
+            self._mute = False
+
+        def get_volume(self):
+            return {"muted": self._mute}
+
+        def set_volume(self, mute=False):
+            self._mute = bool(mute)
+
+    host = DummyStealth()
+    t1 = threading.Thread(target=host.handle_stealth_action, kwargs={"state": "on"})
+    t2 = threading.Thread(target=host.handle_stealth_action, kwargs={"state": "on"})
+    t1.start()
+    t2.start()
+    t1.join(timeout=2)
+    t2.join(timeout=2)
+    assert host._prev_mute_state is False

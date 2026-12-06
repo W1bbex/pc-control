@@ -11,6 +11,7 @@ import argparse
 import ctypes
 import json
 import logging
+import os
 import signal
 import socket
 import subprocess
@@ -26,8 +27,7 @@ from core.atomic_files import write_json_atomic
 
 LOG = logging.getLogger("stealth_guard")
 
-user32 = ctypes.windll.user32
-kernel32 = ctypes.windll.kernel32
+user32 = ctypes.windll.user32 if (os.name == "nt" and hasattr(ctypes, "windll")) else None
 
 try:
     user32.ClipCursor.argtypes = [ctypes.POINTER(wintypes.RECT)]
@@ -67,7 +67,7 @@ try:
     user32.SetForegroundWindow.restype = wintypes.BOOL
     user32.GetShellWindow.argtypes = []
     user32.GetShellWindow.restype = wintypes.HWND
-    user32.LoadCursorW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR]
+    user32.LoadCursorW.argtypes = [wintypes.HINSTANCE, ctypes.c_void_p]
     user32.LoadCursorW.restype = wintypes.HANDLE
     user32.SetCursor.argtypes = [wintypes.HANDLE]
     user32.SetCursor.restype = wintypes.HANDLE
@@ -635,8 +635,10 @@ class StealthManager:
     """Manages the background stealth overlay process and lifecycle."""
 
     def __init__(self, config: Optional[dict] = None):
-        self.config = config or {}
-        stealth_cfg = self.config.get("stealth_mode", {})
+        self.config = config if isinstance(config, dict) else {}
+        stealth_cfg = self.config.get("stealth_mode")
+        if not isinstance(stealth_cfg, dict):
+            stealth_cfg = {}
         self.default_hotkey = stealth_cfg.get("secret_hotkey", "Win+W+1")
         self.default_timeout_minutes = stealth_cfg.get("watchdog_timeout_minutes", 240)
         self.default_offline_timeout_minutes = stealth_cfg.get("offline_timeout_minutes", 10)

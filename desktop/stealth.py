@@ -119,8 +119,19 @@ class StealthMixin:
         LOG.warning("Both display wake-up methods failed")
         return {"displays": "unknown", "error": "wake_failed"}
 
+    def _get_stealth_op_lock(self):
+        lock = getattr(self, "_stealth_op_lock", None)
+        if lock is None:
+            lock = threading.RLock()
+            self._stealth_op_lock = lock
+        return lock
+
     def handle_stealth_action(self, state: str = "toggle", hotkey=None, timeout=None) -> dict:
         """Handle stealth / blackout mode activation or deactivation."""
+        with self._get_stealth_op_lock():
+            return self._handle_stealth_action_serialized(state=state, hotkey=hotkey, timeout=timeout)
+
+    def _handle_stealth_action_serialized(self, state: str = "toggle", hotkey=None, timeout=None) -> dict:
         stealth_lock = self._get_stealth_lock()
         with stealth_lock:
             if state == "toggle":
@@ -276,7 +287,11 @@ class StealthMixin:
 
             is_offline = not getattr(self, "mqtt_online", False)
             if is_offline:
-                offline_timeout_min = int(self.config.get("stealth_mode", {}).get("offline_timeout_minutes", 10))
+                stealth_cfg = self.config.get("stealth_mode")
+                if not isinstance(stealth_cfg, dict):
+                    stealth_cfg = {}
+                raw_min = stealth_cfg.get("offline_timeout_minutes")
+                offline_timeout_min = int(raw_min if raw_min is not None else 10)
                 if offline_timeout_min <= 0:
                     self._stealth_offline_since = None
                     return
