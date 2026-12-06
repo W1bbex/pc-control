@@ -47,6 +47,7 @@ from system.session_manager import (
     active_console_session,
     find_active_interactive_session_id,  # noqa: F401
     get_boot_info,
+    release_single_instance,
 )
 
 patch_paho_sockpair(LOG)
@@ -217,9 +218,16 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
                 raise
             return True
 
-    def status_payload(self):
+    def _get_status_lock(self):
+        lock = getattr(self, "_status_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._status_lock = lock
+        return lock
+
+    def status_payload(self, allow_boot_subprocess=True):
         session = active_console_session()
-        boot_info = get_boot_info()
+        boot_info = get_boot_info(allow_subprocess=allow_boot_subprocess)
         return {
             "state": "online",
             "session": session["session"],
@@ -243,29 +251,33 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
         except Exception:
             pass
 
-    def publish_status(self, force=False):
+    def publish_status(self, force=False, allow_boot_subprocess=True):
         if not self.mqtt_online:
             return
         try:
-            status = self.status_payload()
+            status = self.status_payload(allow_boot_subprocess=allow_boot_subprocess)
             session_key = (
                 status["session"],
                 status["session_id"],
                 status["user_logged_in"],
             )
-            if (
-                force
-                or session_key != self.last_session
-                or time.time() - self.last_status_publish >= 5
-            ):
+            with self._get_status_lock():
+                now = time.time()
+                should_publish = (
+                    force
+                    or session_key != self.last_session
+                    or now - self.last_status_publish >= 5
+                )
+                if should_publish:
+                    self.last_session = session_key
+                    self.last_status_publish = now
+            if should_publish:
                 self.mqtt.publish(
                     TOPIC_STATUS,
                     json.dumps(status, ensure_ascii=False),
                     qos=1,
                     retain=True,
                 )
-                self.last_session = session_key
-                self.last_status_publish = time.time()
         except Exception:
             LOG.exception("System status publication failed")
 
@@ -275,7 +287,7 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
             return
         self.mqtt_online = True
         client.subscribe(TOPIC_COMMAND, qos=1)
-        self.publish_status(force=True)
+        self.publish_status(force=True, allow_boot_subprocess=False)
         LOG.info("System MQTT connected")
 
     def on_disconnect(
@@ -339,16 +351,20 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
         if not isinstance(command, dict):
             LOG.warning("Ignoring non-object system command payload")
             return
-        command_id = str(command.get("id", ""))
-        action = str(command.get("action", ""))
+        raw_id = command.get("id")
+        command_id = str(raw_id).strip() if raw_id is not None else ""
+        raw_action = command.get("action")
+        action = str(raw_action) if raw_action is not None else ""
         try:
-            expires = int(command.get("expires", 0))
+            raw_exp = command.get("expires")
+            expires = int(raw_exp if raw_exp is not None else 0)
         except (TypeError, ValueError):
             LOG.warning("Ignoring system command with invalid expiry: %s", command_id)
             if command_id and len(command_id) <= MAX_COMMAND_ID_LENGTH:
                 self.acknowledge(command_id, "invalid_command")
             return
-        args = command.get("args", {})
+        raw_args = command.get("args")
+        args = {} if raw_args is None else raw_args
         if not isinstance(args, dict):
             LOG.warning("Ignoring system command with invalid args: %s", command_id)
             if command_id and len(command_id) <= MAX_COMMAND_ID_LENGTH:
@@ -561,15 +577,7 @@ def main():
     try:
         agent.run()
     finally:
-        if mutex:
-            try:
-                ctypes.windll.kernel32.ReleaseMutex(mutex)
-            except Exception:
-                pass
-            try:
-                ctypes.windll.kernel32.CloseHandle(mutex)
-            except Exception:
-                pass
+        release_single_instance(mutex)
 
 
 if __name__ == "__main__":

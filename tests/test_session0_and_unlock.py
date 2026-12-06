@@ -265,9 +265,13 @@ def test_type_password_mutex_and_keyboard_layout_ctypes_signatures():
     assert tp.user32.ActivateKeyboardLayout.restype == wintypes.HKL
 
 
-def test_type_password_attaches_to_input_desktop_handle():
+def test_type_password_attaches_to_input_desktop_handle(tmp_path, monkeypatch):
     """Verify run_unlock attaches to OpenInputDesktop handle via SetThreadDesktop."""
     import scripts.type_password as tp
+
+    monkeypatch.setattr(tp, "LOG_DIR", tmp_path / "logs")
+    monkeypatch.setattr(tp, "LOG_PATH", tmp_path / "logs" / "type_password.log")
+    monkeypatch.setattr(tp, "CONFIG_PATH", tmp_path / "missing_config.json")
 
     fake_hdesk = 0xCAFE
     with patch.object(tp.kernel32, "CreateMutexW", return_value=0x1111), \
@@ -299,9 +303,18 @@ def test_type_password_mutex_closes_handle_on_existing_mutex():
 
 def test_restart_system_agent_script_syntax_and_structure():
     """Verify restart_system_agent.ps1 is valid PowerShell syntax and uses dynamic process matching."""
+    import shutil
     import subprocess
+    import sys
+
+    if sys.platform != "win32" or not shutil.which("powershell"):
+        pytest.skip("PowerShell syntax verification requires Windows PowerShell")
+
     ps1_path = ROOT_DIR / "scripts" / "install" / "restart_system_agent.ps1"
     assert ps1_path.exists()
+    content = ps1_path.read_text(encoding="utf-8")
+    assert "boot_agent" in content
+    assert "$PSScriptRoot" in content or "PSScriptRoot" in content
     cmd = [
         "powershell",
         "-NoProfile",
@@ -450,3 +463,40 @@ def test_send_key_esc_reports_false_when_both_methods_fail():
         res = LauncherMixin.send_key_esc(count=1)
         assert res["success"] is False
         assert res["sent"] == 0
+
+
+def test_system_agent_on_connect_avoids_blocking_wevtutil_subprocess():
+    sa = boot_agent.SystemAgent.__new__(boot_agent.SystemAgent)
+    sa.mqtt_online = False
+    sa.last_session = None
+    sa.last_status_publish = 0.0
+    sa.mqtt = MagicMock()
+    client = MagicMock()
+    reason = MagicMock(is_failure=False)
+
+    with patch("boot_agent.active_console_session", return_value={
+        "session": "login_screen", "session_id": 1, "user_logged_in": False, "source": "test"
+    }), patch("boot_agent.get_boot_info", return_value={
+        "boot_type": "unknown", "boot_label": "test", "fast_startup_enabled": True
+    }) as mock_boot_info:
+        sa.on_connect(client, None, None, reason, None)
+
+    mock_boot_info.assert_called_once_with(allow_subprocess=False)
+    sa.mqtt.publish.assert_called_once()
+
+
+def test_active_console_session_returns_copy_and_uses_monotonic(monkeypatch):
+    import sys
+    if sys.platform != "win32":
+        pytest.skip("Win32 session test applies only to Windows")
+    import system.session_manager as sm
+
+    with sm._console_session_cache_lock:
+        sm._console_session_cache = {"session": "unlocked", "session_id": 1, "user_logged_in": True, "source": "cache"}
+        sm._console_session_cache_time = 100.0
+
+    with patch("system.session_manager.time.monotonic", return_value=100.1):
+        res1 = sm.active_console_session(ttl=0.5)
+        res1["session"] = "tampered"
+        res2 = sm.active_console_session(ttl=0.5)
+        assert res2["session"] == "unlocked"

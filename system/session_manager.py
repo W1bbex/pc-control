@@ -10,7 +10,7 @@ import psutil
 from system.constants import LOG
 
 
-def acquire_single_instance():
+def _configure_kernel32():
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
     kernel32.CreateMutexW.restype = wintypes.HANDLE
@@ -18,6 +18,11 @@ def acquire_single_instance():
     kernel32.CloseHandle.restype = wintypes.BOOL
     kernel32.ReleaseMutex.argtypes = [wintypes.HANDLE]
     kernel32.ReleaseMutex.restype = wintypes.BOOL
+    return kernel32
+
+
+def acquire_single_instance():
+    kernel32 = _configure_kernel32()
 
     mutex = kernel32.CreateMutexW(
         None,
@@ -42,37 +47,78 @@ def acquire_single_instance():
     return mutex
 
 
+def release_single_instance(mutex):
+    if not mutex:
+        return
+    try:
+        kernel32 = _configure_kernel32()
+        try:
+            kernel32.ReleaseMutex(mutex)
+        except Exception:
+            pass
+        try:
+            kernel32.CloseHandle(mutex)
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+
 _console_session_cache = None
 _console_session_cache_time = 0.0
 _console_session_cache_lock = threading.Lock()
 
 _cached_boot_info = None
 _cached_boot_info_time = 0.0
+_boot_info_lock = threading.Lock()
+_boot_info_refresh_in_flight = False
 
 
-def get_boot_info():
-    """Detect boot type (cold_boot, hybrid_boot, resume) from Windows Event Log and registry (cached)."""
-    global _cached_boot_info, _cached_boot_info_time
-    if _cached_boot_info is not None:
-        if _cached_boot_info.get("boot_type") != "unknown":
-            return _cached_boot_info
-        if (time.monotonic() - _cached_boot_info_time) < 60.0:
-            return _cached_boot_info
-
-    boot_type = "unknown"
-    boot_code = None
-    boot_label = "Неизвестный тип запуска"
-    fast_startup_enabled = None
-
+def _query_fast_startup_enabled():
     try:
         import winreg
         with winreg.OpenKey(
             winreg.HKEY_LOCAL_MACHINE,
             r"SYSTEM\CurrentControlSet\Control\Session Manager\Power"
         ) as key:
-            fast_startup_enabled = bool(winreg.QueryValueEx(key, "HiberbootEnabled")[0])
+            return bool(winreg.QueryValueEx(key, "HiberbootEnabled")[0])
     except Exception:
-        pass
+        return None
+
+
+def _refresh_boot_info_bg():
+    global _boot_info_refresh_in_flight
+    try:
+        get_boot_info(allow_subprocess=True)
+    finally:
+        with _boot_info_lock:
+            _boot_info_refresh_in_flight = False
+
+
+def get_boot_info(allow_subprocess: bool = True):
+    """Detect boot type (cold_boot, hybrid_boot, resume) from Windows Event Log and registry (cached)."""
+    global _cached_boot_info, _cached_boot_info_time, _boot_info_refresh_in_flight
+    with _boot_info_lock:
+        if _cached_boot_info is not None:
+            if _cached_boot_info.get("boot_type") != "unknown":
+                return dict(_cached_boot_info)
+            if (time.monotonic() - _cached_boot_info_time) < 60.0:
+                return dict(_cached_boot_info)
+        if not allow_subprocess:
+            if not _boot_info_refresh_in_flight:
+                _boot_info_refresh_in_flight = True
+                threading.Thread(target=_refresh_boot_info_bg, name="boot-info-refresh", daemon=True).start()
+            return {
+                "boot_type": "unknown",
+                "boot_code": None,
+                "boot_label": "Неизвестный тип запуска",
+                "fast_startup_enabled": _query_fast_startup_enabled(),
+            }
+
+    boot_type = "unknown"
+    boot_code = None
+    boot_label = "Неизвестный тип запуска"
+    fast_startup_enabled = _query_fast_startup_enabled()
 
     try:
         out = subprocess.run(
@@ -115,14 +161,15 @@ def get_boot_info():
     except Exception as e:
         LOG.warning("Could not read boot type from event log: %s", e)
 
-    _cached_boot_info_time = time.monotonic()
-    _cached_boot_info = {
-        "boot_type": boot_type,
-        "boot_code": boot_code,
-        "boot_label": boot_label,
-        "fast_startup_enabled": fast_startup_enabled,
-    }
-    return _cached_boot_info
+    with _boot_info_lock:
+        _cached_boot_info_time = time.monotonic()
+        _cached_boot_info = {
+            "boot_type": boot_type,
+            "boot_code": boot_code,
+            "boot_label": boot_label,
+            "fast_startup_enabled": fast_startup_enabled,
+        }
+        return dict(_cached_boot_info)
 
 
 class WTSINFOEX_LEVEL1_W(ctypes.Structure):
@@ -148,10 +195,17 @@ def active_console_session(ttl=0.5):
     Compatible with Session 0 service isolation.
     """
     global _console_session_cache, _console_session_cache_time
-    now = time.time()
+    now = time.monotonic()
     with _console_session_cache_lock:
         if _console_session_cache is not None and (now - _console_session_cache_time) < ttl:
-            return _console_session_cache
+            return dict(_console_session_cache)
+
+    def _cache_and_return(payload):
+        global _console_session_cache, _console_session_cache_time
+        with _console_session_cache_lock:
+            _console_session_cache = dict(payload)
+            _console_session_cache_time = time.monotonic()
+        return dict(payload)
 
     kernel32 = ctypes.windll.kernel32
     wtsapi32 = ctypes.windll.wtsapi32
@@ -172,16 +226,12 @@ def active_console_session(ttl=0.5):
     kernel32.WTSGetActiveConsoleSessionId.argtypes = []
     session_id = int(kernel32.WTSGetActiveConsoleSessionId())
     if session_id in (0xFFFFFFFF, -1):
-        res = {
+        return _cache_and_return({
             "session": "no_console",
             "session_id": None,
             "user_logged_in": False,
             "source": "WTSGetActiveConsoleSessionId=0xFFFFFFFF",
-        }
-        with _console_session_cache_lock:
-            _console_session_cache = res
-            _console_session_cache_time = now
-        return res
+        })
 
     # 1. Query Username
     username_buf = ctypes.c_void_p()
@@ -240,29 +290,21 @@ def active_console_session(ttl=0.5):
 
     # Conflict / error check
     if not user_query_ok:
-        res = {
+        return _cache_and_return({
             "session": "unknown",
             "session_id": session_id,
             "user_logged_in": False,
             "source": "WTSQuerySessionInformation_failed",
-        }
-        with _console_session_cache_lock:
-            _console_session_cache = res
-            _console_session_cache_time = now
-        return res
+        })
 
     # If no user is logged in, this is definitively the logon screen
     if not username:
-        res = {
+        return _cache_and_return({
             "session": "login_screen",
             "session_id": session_id,
             "user_logged_in": False,
             "source": f"no_user(connect_state={connect_state})",
-        }
-        with _console_session_cache_lock:
-            _console_session_cache = res
-            _console_session_cache_time = now
-        return res
+        })
 
     # 4. Query SessionFlags via WTSSessionInfoEx (25) - works across session boundaries / Session 0!
     session_flags = None
@@ -322,16 +364,12 @@ def active_console_session(ttl=0.5):
             state = "locked"
             source = f"input_desktop_denied(err={err_desk})"
 
-    res = {
+    return _cache_and_return({
         "session": state,
         "session_id": session_id,
         "user_logged_in": bool(username),
         "source": source,
-    }
-    with _console_session_cache_lock:
-        _console_session_cache = res
-        _console_session_cache_time = now
-    return res
+    })
 
 
 def find_active_interactive_session_id():
