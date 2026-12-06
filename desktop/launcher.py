@@ -3,6 +3,7 @@
 import ctypes
 import glob
 import logging
+import math
 import os
 import shutil
 import subprocess
@@ -45,7 +46,10 @@ class LauncherMixin:
         Works in desktop applications, fullscreen DirectX/DirectInput games (GTA, Roblox), etc.
         """
         count = max(1, min(int(count), 50))
-        delay = max(0.05, float(delay))
+        delay = float(delay)
+        if not math.isfinite(delay):
+            delay = 0.3
+        delay = max(0.05, min(delay, 5.0))
         user32 = ctypes.windll.user32
 
         VK_ESCAPE = 0x1B
@@ -301,9 +305,10 @@ class LauncherMixin:
                     if progress_callback:
                         progress_callback({"step_id": step_id, "app": label, "state": "starting"})
                     try:
+                        raw_to = verification.get("timeout") if isinstance(verification, dict) else None
                         result = diagnose_codex_launch(
                             "2", executable, self._find_visible_window,
-                            timeout=float(verification.get("timeout", 20.0)) if isinstance(verification, dict) else 20.0,
+                            timeout=float(raw_to) if raw_to is not None else 20.0,
                             allow_existing=True, cancel_event=cancel_event,
                         )
                     except (OSError, ValueError) as error:
@@ -528,7 +533,8 @@ class LauncherMixin:
                 else:
                     time.sleep(0.5)
                     target_names = targets if targets else [Path(executable).name.lower()]
-                    ver_timeout = float(verification.get("timeout", 1.0)) if isinstance(verification, dict) else 1.0
+                    raw_ver_to = verification.get("timeout") if isinstance(verification, dict) else None
+                    ver_timeout = float(raw_ver_to) if raw_ver_to is not None else 1.0
                     ver_deadline = time.time() + max(0.5, ver_timeout)
                     process_verified = False
                     is_bootstrap_loader = (
@@ -556,6 +562,7 @@ class LauncherMixin:
                             "launched": launched,
                             "verified_steps": verified_steps,
                             "failed_step": None,
+                            "cancelled": True,
                             "success": False,
                             "reason": "cancelled",
                             "desktop_minimized": False,

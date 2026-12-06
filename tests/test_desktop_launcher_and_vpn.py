@@ -957,6 +957,7 @@ def test_desktop_launcher_cancel_event_returns_cancelled_reason():
 
         res = launcher.launch_app("TestApp", workspace_id=ws_id)
         assert res.get("success") is False
+        assert res.get("cancelled") is True
         assert res.get("reason") == "cancelled"
 
 def test_vpn_manager_get_incy_servers_filters_dead_servers(tmp_path):
@@ -985,3 +986,36 @@ def test_vpn_manager_get_incy_servers_filters_dead_servers(tmp_path):
         assert dead_srv["latency"] == 9999
         # s1 (45ms) must come before s3 (9999ms)
         assert ids.index("s1") < ids.index("s3")
+
+
+def test_desktop_action_dispatcher_handles_null_ids_and_numeric_args():
+    from desktop.action_dispatcher import ActionDispatcherMixin
+
+    class DummyDispatcher(ActionDispatcherMixin):
+        def __init__(self):
+            self.acked = []
+            self.executed = []
+            self.processed_ids = []
+
+        def remember_command(self, cid):
+            if cid in self.processed_ids:
+                return False
+            self.processed_ids.append(cid)
+            return True
+
+        def acknowledge(self, command_id, result, data=None):
+            self.acked.append((command_id, result, data))
+
+        def send_key_esc(self, count=1, delay=0.3):
+            self.executed.append(("esc", count, delay))
+            return {"success": True}
+
+    disp = DummyDispatcher()
+    disp.process_command({"id": None, "action": "press_esc", "expires": int(time.time()) + 60})
+    assert disp.processed_ids == []
+
+    fut_exp = int(time.time()) + 60
+    disp.execute_action("cmd-1", "press_esc", {"count": None, "delay": None})
+    disp.execute_action("cmd-2", "press_esc", {"count": 1, "delay": float("inf")})
+    assert disp.acked[0][1] == "executed"
+    assert disp.acked[1][1] == "executed"

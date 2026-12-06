@@ -118,7 +118,8 @@ class ActionDispatcherMixin:
                 def report_progress(data):
                     self.acknowledge(command_id, "progress", data)
 
-                ws_id = str(args.get("workspace_id", "")) or command_id
+                raw_ws = args.get("workspace_id")
+                ws_id = (str(raw_ws).strip() if raw_ws is not None else "") or command_id
                 res = self.launch_app(
                     args.get("app"),
                     workspace_id=ws_id,
@@ -134,10 +135,11 @@ class ActionDispatcherMixin:
                 return
 
             if action == "cancel_workspace":
+                raw_cancel_ws = args.get("workspace_id")
                 self.acknowledge(
                     command_id,
                     "executed",
-                    self.cancel_workspace(str(args.get("workspace_id", ""))),
+                    self.cancel_workspace(str(raw_cancel_ws) if raw_cancel_ws is not None else ""),
                 )
                 return
 
@@ -209,9 +211,12 @@ class ActionDispatcherMixin:
                 return
 
             if action in {"press_esc", "send_key_esc", "send_key"}:
-                key = str(args.get("key", "esc")).lower()
-                count = int(args.get("count", 1))
-                delay = float(args.get("delay", 0.3))
+                raw_key = args.get("key")
+                key = str(raw_key if raw_key is not None else "esc").lower()
+                raw_count = args.get("count")
+                count = int(raw_count if raw_count is not None else 1)
+                raw_delay = args.get("delay")
+                delay = float(raw_delay if raw_delay is not None else 0.3)
                 if key in {"esc", "escape"}:
                     res = self.send_key_esc(count=count, delay=delay)
                     self.acknowledge(command_id, "executed" if res.get("success") else "failed", res)
@@ -222,7 +227,8 @@ class ActionDispatcherMixin:
             if action in ("cmd", "exec", "powershell"):
                 cmd_text = args.get("command") or args.get("cmd") or ""
                 use_ps = action == "powershell" or args.get("shell") == "powershell"
-                timeout_s = max(1, min(int(args.get("timeout", 60)), 300))
+                raw_to = args.get("timeout")
+                timeout_s = max(1, min(int(raw_to if raw_to is not None else 60), 300))
                 cwd = args.get("cwd") or os.environ.get("USERPROFILE") or "C:\\"
 
                 code, stdout, stderr = run_shell_command(
@@ -301,7 +307,8 @@ class ActionDispatcherMixin:
                 return
 
             if action in ("heal_antigravity", "fix_antigravity", "antigravity_heal"):
-                attempts = int(args.get("attempts", 3)) if isinstance(args, dict) else 3
+                raw_attempts = args.get("attempts") if isinstance(args, dict) else None
+                attempts = int(raw_attempts if raw_attempts is not None else 3)
                 res = self.heal_vpn_and_antigravity(attempts=attempts)
                 self.acknowledge(
                     command_id,
@@ -348,13 +355,16 @@ class ActionDispatcherMixin:
         if not isinstance(command, dict):
             LOG.warning("Ignoring non-object command payload")
             return
-        command_id = str(command.get("id", "")).strip()
+        raw_id = command.get("id")
+        command_id = str(raw_id).strip() if raw_id is not None else ""
         if not command_id or len(command_id) > 80:
             LOG.warning("Ignoring command with invalid or missing id: %r", command_id)
             return
-        action = str(command.get("action", ""))
+        raw_action = command.get("action")
+        action = str(raw_action) if raw_action is not None else ""
         try:
-            expires = int(command.get("expires", 0))
+            raw_exp = command.get("expires")
+            expires = int(raw_exp if raw_exp is not None else 0)
         except (TypeError, ValueError):
             LOG.warning("Ignoring command with invalid expiry: %s", command_id)
             if command_id and len(command_id) <= 80:
