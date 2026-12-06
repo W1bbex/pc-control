@@ -239,6 +239,8 @@ def test_power_router_publish_failure_answers_toast():
     app.mqtt.publish_desktop_action.return_value = None
     app.mqtt.publish_system_action.return_value = None
     app.mqtt.publish_esp_action.return_value = None
+    app.mqtt.system_status = "online"
+    app.mqtt.desktop_status = "online"
     app.mqtt.esp_status = "online"
     app.ui.answer_callback = MagicMock()
 
@@ -246,6 +248,12 @@ def test_power_router_publish_failure_answers_toast():
     handled = route_power_callback(app, "lock_windows", 123, 456, callback_id="cb-lock")
     assert handled is True
     app.ui.answer_callback.assert_called_with("cb-lock", "❌ Не удалось отправить команду блокировки: MQTT недоступен", alert=True)
+
+    # Lock offline guard
+    app.mqtt.system_status = "offline"
+    app.mqtt.desktop_status = "offline"
+    assert route_power_callback(app, "lock_windows", 123, 456, callback_id="cb-lock-off") is True
+    assert app.ui.answer_callback.call_args.kwargs["alert"] is True
 
     # Emergency power off failure
     handled = route_power_callback(app, "emergency_power_off_confirm", 123, 456, callback_id="cb-emerg")

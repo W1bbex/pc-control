@@ -20,8 +20,10 @@ try:
         apply_led_preset,
         apply_stealth_state,
     )
+    from vds_bot.power_scheduler import get_app_state_lock
 except ImportError:
     from action_helpers import apply_led_power, apply_led_preset, apply_stealth_state
+    from power_scheduler import get_app_state_lock
 
 
 def _handle_player_command(app, chat_id: int, incoming_msg_id=None) -> None:
@@ -62,12 +64,15 @@ def route_message(app, message: dict) -> None:
     from_id = message.get("from", {}).get("id") if isinstance(message.get("from"), dict) else None
     text = (message.get("text") or "").strip()
     allowed_id = _get_allowed_user_id(app)
+    if not allowed_id:
+        return
 
     # Group chats support: only allow authorized user to trigger player
     if chat_type != "private":
         if from_id != allowed_id:
             return
-        if text.lower().startswith(("/player", "плеер")):
+        cmd_token = text.lower().split(None, 1)[0] if text else ""
+        if cmd_token in {"/player", "плеер"} or cmd_token.startswith("/player@"):
             _handle_player_command(app, chat_id, message.get("message_id"))
         return
 
@@ -86,6 +91,7 @@ def route_message(app, message: dict) -> None:
             from vds_bot.routers.antigravity_router import route_antigravity_command
 
     if route_antigravity_command(app, chat_id, text):
+        app.awaiting_shutdown_time_chat_id = None
         return
 
     # 1. Main Menu / Dashboard
@@ -124,7 +130,10 @@ def route_message(app, message: dict) -> None:
             return
 
     # 3. Direct CMD & PowerShell execution
-    if lower_text.startswith("/cmd"):
+    cmd_parts = lower_text.split()
+    cmd_head = cmd_parts[0] if cmd_parts else ""
+    if cmd_head == "/cmd" or cmd_head.startswith("/cmd@"):
+        app.awaiting_shutdown_time_chat_id = None
         parts = text.split(None, 1)
         if len(parts) > 1 and parts[1].strip():
             app.console.execute_console_command(chat_id, parts[1].strip(), target=app.console_target, shell="cmd")
@@ -132,7 +141,8 @@ def route_message(app, message: dict) -> None:
             app.ui.send_message(chat_id, "ℹ️ Использование: <code>/cmd &lt;команда&gt;</code>\nНапример: <code>/cmd dir C:\\</code>")
         return
 
-    if lower_text.startswith("/ps"):
+    if cmd_head == "/ps" or cmd_head.startswith("/ps@"):
+        app.awaiting_shutdown_time_chat_id = None
         parts = text.split(None, 1)
         if len(parts) > 1 and parts[1].strip():
             app.console.execute_console_command(chat_id, parts[1].strip(), target=app.console_target, shell="powershell")
@@ -141,8 +151,8 @@ def route_message(app, message: dict) -> None:
         return
 
     # 4. Hardware ESC key simulation
-    cmd_parts = lower_text.split()
-    if cmd_parts and cmd_parts[0] in ("/esc", "esc"):
+    if cmd_head in ("/esc", "esc") or cmd_head.startswith("/esc@"):
+        app.awaiting_shutdown_time_chat_id = None
         count = 1
         if len(cmd_parts) > 1 and cmd_parts[1].isdigit():
             count = max(1, min(int(cmd_parts[1]), 20))
@@ -151,9 +161,9 @@ def route_message(app, message: dict) -> None:
         return
 
     # 5. Stealth Mode (Blackout)
-    if lower_text.startswith(("/stealth", "скрытность")):
-        parts = lower_text.split()
-        subcmd = parts[1] if len(parts) > 1 else ""
+    if cmd_head in ("/stealth", "скрытность") or cmd_head.startswith("/stealth@"):
+        app.awaiting_shutdown_time_chat_id = None
+        subcmd = cmd_parts[1] if len(cmd_parts) > 1 else ""
         if subcmd in ("on", "1", "вкл", "включить"):
             apply_stealth_state(app, chat_id, "on", is_command=True)
         elif subcmd in ("off", "0", "выкл", "отключить"):
@@ -205,12 +215,14 @@ def route_message(app, message: dict) -> None:
         return
 
     # 7. Media player
-    if lower_text.startswith("/player") or lower_text == "плеер":
+    if cmd_head in ("/player", "плеер") or cmd_head.startswith("/player@"):
+        app.awaiting_shutdown_time_chat_id = None
         _handle_player_command(app, chat_id, message.get("message_id"))
         return
 
     # 8. Activity summary
-    if lower_text.startswith("/activity") or lower_text == "активность":
+    if cmd_head in ("/activity", "активность") or cmd_head.startswith("/activity@"):
+        app.awaiting_shutdown_time_chat_id = None
         if getattr(app.mqtt, "desktop_status", None) != "online":
             app.ui.send_message(
                 chat_id,
@@ -218,23 +230,29 @@ def route_message(app, message: dict) -> None:
             )
             return
         today_str = datetime.now(MOSCOW).strftime("%Y-%m-%d")
-        app.pending_activity_chat_id = chat_id
-        app.pending_activity_requested_at = time.time()
+        res = app.ui.send_message(chat_id, f"📊 Запрашиваю статистику за {today_str}...")
+        msg_id = res["message_id"] if res and isinstance(res, dict) and "message_id" in res else None
+        app_lock = get_app_state_lock(app)
+        with app_lock:
+            app.pending_activity_chat_id = chat_id
+            app.pending_activity_msg_id = msg_id
+            app.pending_activity_requested_at = time.time()
         sent = app.mqtt.query_activity("summary", today_str)
         if not sent:
-            app.pending_activity_chat_id = None
-            app.pending_activity_requested_at = None
-            app.ui.send_message(chat_id, "❌ <b>Не удалось запросить активность:</b> MQTT недоступен.")
-            return
-        res = app.ui.send_message(chat_id, f"📊 Запрашиваю статистику за {today_str}...")
-        if res and isinstance(res, dict) and "message_id" in res:
-            app.pending_activity_msg_id = res["message_id"]
-        else:
-            app.pending_activity_msg_id = None
+            with app_lock:
+                app.pending_activity_chat_id = None
+                app.pending_activity_msg_id = None
+                app.pending_activity_requested_at = None
+            app.ui.send_message(
+                chat_id,
+                "❌ <b>Не удалось запросить активность:</b> MQTT недоступен.",
+                message_id=msg_id,
+            )
         return
 
     # 9. Legacy LED commands (backward compatibility)
     if lower_text.startswith(("/led ", "подсветка ")):
+        app.awaiting_shutdown_time_chat_id = None
         if getattr(app.mqtt, "esp_status", None) != "online":
             app.ui.send_message(chat_id, "❌ Модуль управления кулером (ESP8266) не в сети!")
             return
@@ -249,6 +267,7 @@ def route_message(app, message: dict) -> None:
         return
 
     if lower_text in {"/led_on", "включить подсветку"}:
+        app.awaiting_shutdown_time_chat_id = None
         if getattr(app.mqtt, "esp_status", None) != "online":
             app.ui.send_message(chat_id, "❌ Модуль управления кулером (ESP8266) не в сети!")
             return
@@ -260,6 +279,7 @@ def route_message(app, message: dict) -> None:
         return
 
     if lower_text in {"/led_off", "выключить подсветку"}:
+        app.awaiting_shutdown_time_chat_id = None
         if getattr(app.mqtt, "esp_status", None) != "online":
             app.ui.send_message(chat_id, "❌ Модуль управления кулером (ESP8266) не в сети!")
             return

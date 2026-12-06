@@ -15,19 +15,23 @@ except Exception:
 
 try:
     from vds_bot.action_helpers import (
+        LED_WHITE_PRESETS,
         apply_led_power,
         apply_led_preset,
         led_brightness_percent,
     )
     from vds_bot.power_flow import PowerFlowStage
+    from vds_bot.power_scheduler import get_app_state_lock
     from vds_bot.telegram_ui import ICONS
 except ImportError:
     from action_helpers import (
+        LED_WHITE_PRESETS,
         apply_led_power,
         apply_led_preset,
         led_brightness_percent,
     )
     from power_flow import PowerFlowStage
+    from power_scheduler import get_app_state_lock
     from telegram_ui import ICONS
 
 LOG = logging.getLogger("pc-control-bot.routers.monitoring")
@@ -97,14 +101,17 @@ def route_monitoring_callback(app, data: str, chat_id: int, message_id: int, cal
             )
             return True
         today_str = datetime.now(MOSCOW).strftime("%Y-%m-%d")
-        app.pending_activity_chat_id = chat_id
-        app.pending_activity_msg_id = message_id
-        app.pending_activity_requested_at = time.time()
+        app_lock = get_app_state_lock(app)
+        with app_lock:
+            app.pending_activity_chat_id = chat_id
+            app.pending_activity_msg_id = message_id
+            app.pending_activity_requested_at = time.time()
         sent = app.mqtt.query_activity("summary", today_str)
         if not sent:
-            app.pending_activity_chat_id = None
-            app.pending_activity_msg_id = None
-            app.pending_activity_requested_at = None
+            with app_lock:
+                app.pending_activity_chat_id = None
+                app.pending_activity_msg_id = None
+                app.pending_activity_requested_at = None
             app.ui.answer_callback(callback_id, "MQTT недоступен", alert=True)
             app.ui.send_message(
                 chat_id,
@@ -128,13 +135,16 @@ def route_monitoring_callback(app, data: str, chat_id: int, message_id: int, cal
             app.ui.answer_callback(callback_id, "Desktop-агент недоступен — скриншот сделать нельзя.", alert=True)
             return True
         app.ui.answer_callback(callback_id, "Делаю скриншот...")
+        app_lock = get_app_state_lock(app)
         gen_id = getattr(type(app.mqtt), "generate_command_id", None)
         if callable(gen_id):
             cmd_id = app.mqtt.generate_command_id("desk")
-            app.pending_screenshots[cmd_id] = {"chat_id": chat_id, "requested_at": time.time()}
+            with app_lock:
+                app.pending_screenshots[cmd_id] = {"chat_id": chat_id, "requested_at": time.time()}
             sent_id = app.mqtt.publish_desktop_action("screenshot", timeout=35, command_id=cmd_id)
             if not sent_id:
-                app.pending_screenshots.pop(cmd_id, None)
+                with app_lock:
+                    app.pending_screenshots.pop(cmd_id, None)
                 app.ui.send_message(chat_id, "❌ Не удалось отправить запрос скриншота: MQTT недоступен.")
             return True
         try:
@@ -144,7 +154,8 @@ def route_monitoring_callback(app, data: str, chat_id: int, message_id: int, cal
         if not cmd_id:
             app.ui.send_message(chat_id, "❌ Не удалось отправить запрос скриншота: MQTT недоступен.")
             return True
-        app.pending_screenshots[cmd_id] = {"chat_id": chat_id, "requested_at": time.time()}
+        with app_lock:
+            app.pending_screenshots[cmd_id] = {"chat_id": chat_id, "requested_at": time.time()}
         return True
 
     # 6. Telemetry History Menu
@@ -303,15 +314,15 @@ def route_monitoring_callback(app, data: str, chat_id: int, message_id: int, cal
                 app.ui.answer_callback(callback_id, "❌ Не удалось изменить яркость: сбой MQTT", alert=True)
         elif action.startswith("preset:"):
             preset_id = action.split(":", 1)[1]
+            if preset_id not in LED_WHITE_PRESETS:
+                app.ui.answer_callback(callback_id, "Неизвестный пресет", alert=True)
+                return True
             applied = apply_led_preset(app, preset_id)
             if applied:
-                rgb, name, cmd_id = applied
-                if cmd_id:
-                    app.ui.answer_callback(callback_id, f"#{preset_id}: {name} ({rgb})")
-                else:
-                    app.ui.answer_callback(callback_id, "❌ Не удалось применить пресет: сбой MQTT", alert=True)
+                rgb, name, _cmd_id = applied
+                app.ui.answer_callback(callback_id, f"#{preset_id}: {name} ({rgb})")
             else:
-                app.ui.answer_callback(callback_id, "Неизвестный пресет", alert=True)
+                app.ui.answer_callback(callback_id, "❌ Не удалось применить пресет: сбой MQTT", alert=True)
         else:
             app.ui.answer_callback(callback_id, "Неизвестное действие подсветки", alert=True)
         return True

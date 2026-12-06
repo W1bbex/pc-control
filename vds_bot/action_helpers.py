@@ -3,6 +3,11 @@
 
 import logging
 
+try:
+    from .power_scheduler import get_app_state_lock
+except ImportError:
+    from power_scheduler import get_app_state_lock
+
 LOG = logging.getLogger("pc-control-bot.action_helpers")
 
 LED_WHITE_PRESETS = {
@@ -35,8 +40,10 @@ def led_brightness_percent(level: int) -> int:
 def apply_led_power(app, turn_on: bool):
     """Apply LED on/off state and publish corresponding ESP MQTT command."""
     state = "on" if turn_on else "off"
+    app_lock = get_app_state_lock(app)
+    with app_lock:
+        color = getattr(app, "user_led_color", None) if turn_on else None
     if turn_on:
-        color = getattr(app, "user_led_color", None)
         cmd_id = app.mqtt.publish_esp_action("LED_COLOR", value=color) if color else app.mqtt.publish_esp_action("LED_ON")
     else:
         cmd_id = app.mqtt.publish_esp_action("LED_OFF")
@@ -45,8 +52,10 @@ def apply_led_power(app, turn_on: bool):
         LOG.warning("Failed to publish LED action to ESP via MQTT")
         return None
 
-    app.user_led_state = state
-    app.last_auto_led_state = state
+    with app_lock:
+        app.user_led_state = state
+        app.last_auto_led_state = state
+        app._auto_led_seq = getattr(app, "_auto_led_seq", 0) + 1
     if hasattr(app, "save_state"):
         app.save_state()
     return cmd_id
@@ -63,20 +72,36 @@ def apply_led_preset(app, preset_id: str):
         LOG.warning("Failed to publish LED_COLOR to ESP via MQTT")
         return None
 
-    app.user_led_state = "on"
-    app.last_auto_led_state = "on"
-    app.user_led_color = rgb
+    with get_app_state_lock(app):
+        app.user_led_state = "on"
+        app.last_auto_led_state = "on"
+        app.user_led_color = rgb
+        app._auto_led_seq = getattr(app, "_auto_led_seq", 0) + 1
     if hasattr(app, "save_state"):
         app.save_state()
     return rgb, name, cmd_id
 
 
-def apply_stealth_state(app, chat_id: int, state: str, message_id=None, is_command: bool = False):
+def apply_stealth_state(app, chat_id: int, state: str, message_id=None, is_command: bool = False, callback_id=None):
     """Dispatch stealth_mode change and update/send the stealth control card."""
+    if state in ("on", "off"):
+        if getattr(app.mqtt, "desktop_status", None) != "online":
+            err_msg = "Desktop-агент не в сети."
+            if callback_id:
+                app.ui.answer_callback(callback_id, err_msg, alert=True)
+            else:
+                app.ui.send_message(chat_id, f"❌ {err_msg} Режим скрытности недоступен.")
+            return None
+
     if state == "on":
         if not app.mqtt.publish_desktop_action("stealth_mode", {"state": "on"}):
-            app.ui.send_message(chat_id, "Не удалось отправить команду скрытности. MQTT недоступен.")
+            if callback_id:
+                app.ui.answer_callback(callback_id, "Не удалось отправить команду скрытности: MQTT недоступен.", alert=True)
+            else:
+                app.ui.send_message(chat_id, "Не удалось отправить команду скрытности. MQTT недоступен.")
             return None
+        if callback_id:
+            app.ui.answer_callback(callback_id, "Команда скрытности отправлена.")
         hint = (
             "<i>Снятие режима: /stealth off или кнопка ниже.\n"
             "Локальный выход: <code>Win+W+1</code></i>"
@@ -103,8 +128,13 @@ def apply_stealth_state(app, chat_id: int, state: str, message_id=None, is_comma
 
     if state == "off":
         if not app.mqtt.publish_desktop_action("stealth_mode", {"state": "off"}):
-            app.ui.send_message(chat_id, "Не удалось отправить команду скрытности. MQTT недоступен.")
+            if callback_id:
+                app.ui.answer_callback(callback_id, "Не удалось отправить команду скрытности: MQTT недоступен.", alert=True)
+            else:
+                app.ui.send_message(chat_id, "Не удалось отправить команду скрытности. MQTT недоступен.")
             return None
+        if callback_id:
+            app.ui.answer_callback(callback_id, "Команда скрытности отправлена.")
         app.active_stealth_card = None
         text = (
             "<b>🔓 Режим скрытности отключен</b>\n\n"

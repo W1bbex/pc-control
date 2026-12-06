@@ -126,6 +126,17 @@ def route_power_callback(app, data: str, chat_id: int, message_id: int, callback
 
     # 3. Manual Actions (Lock / Unlock / Screen / Minimize)
     if data in {"unlock_windows_manual", "unlock_start:incy", "unlock_start:happ", "unlock_start:plain"}:
+        try:
+            from vds_bot.power_state import PowerFlowStage
+        except ImportError:
+            from power_state import PowerFlowStage
+        if getattr(app.power_flow, "stage", None) in (
+            PowerFlowStage.POWERING_ON,
+            PowerFlowStage.REBOOTING,
+            PowerFlowStage.WORKSPACE_RUNNING,
+        ):
+            app.ui.answer_callback(callback_id, "ℹ️ Сценарий питания или запуска уже выполняется.", alert=True)
+            return True
         pc_state = app.mqtt.health.evaluate_pc_state(app.monitoring.telemetry_age())
         if pc_state.state in ("SHUTDOWN_OBSERVED", "UNREACHABLE") or app.mqtt.system_status != "online":
             app.ui.answer_callback(callback_id, "ПК недоступен. Сначала включи его.", alert=True)
@@ -143,8 +154,11 @@ def route_power_callback(app, data: str, chat_id: int, message_id: int, callback
         return True
 
     if data == "lock_windows":
-        d_cmd = app.mqtt.publish_desktop_action("lock")
-        s_cmd = app.mqtt.publish_system_action("lock")
+        if not _is_pc_agent_online(app):
+            app.ui.answer_callback(callback_id, "ПК не в сети. Блокировка невозможна.", alert=True)
+            return True
+        d_cmd = app.mqtt.publish_desktop_action("lock") if getattr(app.mqtt, "desktop_status", None) == "online" else None
+        s_cmd = app.mqtt.publish_system_action("lock") if getattr(app.mqtt, "system_status", None) == "online" else None
         if d_cmd or s_cmd:
             app.ui.answer_callback(callback_id, "Блокирую...")
         else:
@@ -152,6 +166,9 @@ def route_power_callback(app, data: str, chat_id: int, message_id: int, callback
         return True
 
     if data == "toggle_screen":
+        if getattr(app.mqtt, "desktop_status", None) != "online":
+            app.ui.answer_callback(callback_id, "Desktop-агент не в сети.", alert=True)
+            return True
         cmd_id = app.mqtt.publish_desktop_action("screen_off")
         if cmd_id:
             app.ui.answer_callback(callback_id, "Переключаю экран...")
@@ -160,6 +177,9 @@ def route_power_callback(app, data: str, chat_id: int, message_id: int, callback
         return True
 
     if data == "minimize_windows":
+        if getattr(app.mqtt, "desktop_status", None) != "online":
+            app.ui.answer_callback(callback_id, "Desktop-агент не в сети.", alert=True)
+            return True
         cmd_id = app.mqtt.publish_desktop_action("minimize_all")
         if cmd_id:
             app.ui.answer_callback(callback_id, "Сворачиваю окна...")
@@ -169,6 +189,9 @@ def route_power_callback(app, data: str, chat_id: int, message_id: int, callback
 
     # 4. Stealth Mode (Blackout)
     if data in ("toggle_stealth", "stealth_toggle"):
+        if getattr(app.mqtt, "desktop_status", None) != "online":
+            app.ui.answer_callback(callback_id, "Desktop-агент не в сети.", alert=True)
+            return True
         cmd_id = app.mqtt.publish_desktop_action("stealth_mode", {"state": "toggle"})
         if cmd_id:
             app.ui.answer_callback(callback_id, "Переключаю режим скрытности...")
@@ -181,11 +204,7 @@ def route_power_callback(app, data: str, chat_id: int, message_id: int, callback
             from vds_bot.action_helpers import apply_stealth_state
         except ImportError:
             from action_helpers import apply_stealth_state
-        result = apply_stealth_state(app, chat_id, "on", message_id=message_id, is_command=False)
-        if result:
-            app.ui.answer_callback(callback_id, "Команда скрытности отправлена.")
-        else:
-            app.ui.answer_callback(callback_id, "Не удалось обновить карточку скрытности.", alert=True)
+        apply_stealth_state(app, chat_id, "on", message_id=message_id, is_command=False, callback_id=callback_id)
         return True
 
     if data == "stealth_off":
@@ -193,11 +212,7 @@ def route_power_callback(app, data: str, chat_id: int, message_id: int, callback
             from vds_bot.action_helpers import apply_stealth_state
         except ImportError:
             from action_helpers import apply_stealth_state
-        result = apply_stealth_state(app, chat_id, "off", message_id=message_id, is_command=False)
-        if result:
-            app.ui.answer_callback(callback_id, "Команда скрытности отправлена.")
-        else:
-            app.ui.answer_callback(callback_id, "Не удалось обновить карточку скрытности.", alert=True)
+        apply_stealth_state(app, chat_id, "off", message_id=message_id, is_command=False, callback_id=callback_id)
         return True
 
     # 5. Sleep & Hibernate
@@ -357,9 +372,14 @@ def route_power_callback(app, data: str, chat_id: int, message_id: int, callback
         return True
 
     if data == "shutdown_schedule_cancel":
+        try:
+            from vds_bot.power_scheduler import get_app_state_lock
+        except ImportError:
+            from power_scheduler import get_app_state_lock
         app.ui.answer_callback(callback_id, "Таймер отменён")
-        app.scheduled_shutdown_ts = None
-        app.shutdown_candidate_ts = None
+        with get_app_state_lock(app):
+            app.scheduled_shutdown_ts = None
+            app.shutdown_candidate_ts = None
         app.save_state()
         app.ui.send_message(
             chat_id,

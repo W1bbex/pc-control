@@ -37,7 +37,7 @@ def _resolve_account_id(app, account_id: str) -> str:
         return account_id
     target_hash = account_id[1:]
     data = getattr(app, "latest_antigravity_data", None) or {}
-    for acc in data.get("accounts", []):
+    for acc in (data.get("accounts") or []):
         raw_id = str(acc.get("id", ""))
         if hashlib.sha256(raw_id.encode("utf-8")).hexdigest()[:16] == target_hash:
             return raw_id
@@ -80,6 +80,10 @@ def route_antigravity_callback(app, data: str, chat_id: int, message_id: int, ca
     """Handle inline button callbacks for Antigravity menu."""
     if data == "ag_noop":
         app.ui.answer_callback(callback_id, "Этот профиль уже активен.")
+        return True
+
+    if data == "ag_overflow_info":
+        app.ui.answer_callback(callback_id, "Показаны первые 25 аккаунтов.")
         return True
 
     if data in {"antigravity_menu", "ag_refresh"}:
@@ -206,6 +210,11 @@ def heal_antigravity(app, chat_id: int, message_id: Optional[int] = None) -> Non
         app.ui.send_message(chat_id, "❌ Desktop-агент не в сети. Лечение недоступно при выключенном ПК.", reply_markup=back_markup, message_id=message_id)
         return
 
+    cmd_id = _publish_ag_cmd(app, "heal_antigravity", {"attempts": 3}, (chat_id, message_id, "heal"))
+    if not cmd_id:
+        app.ui.send_message(chat_id, "❌ Не удалось запустить лечение: MQTT недоступен.", reply_markup=back_markup, message_id=message_id)
+        return
+
     app.ui.send_message(
         chat_id,
         "🔄 <b>Запущено авто-лечение Antigravity & VPN:</b>\n"
@@ -216,6 +225,3 @@ def heal_antigravity(app, chat_id: int, message_id: Optional[int] = None) -> Non
         reply_markup=back_markup,
         message_id=message_id,
     )
-    cmd_id = _publish_ag_cmd(app, "heal_antigravity", {"attempts": 3}, (chat_id, message_id, "heal"))
-    if not cmd_id:
-        app.ui.send_message(chat_id, "❌ Не удалось запустить лечение: MQTT недоступен.", reply_markup=back_markup, message_id=message_id)

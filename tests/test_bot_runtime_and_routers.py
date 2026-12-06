@@ -917,6 +917,7 @@ def test_apply_stealth_state_preserves_message_id_in_menu():
     from vds_bot.action_helpers import apply_stealth_state
 
     app = MagicMock()
+    app.mqtt.desktop_status = "online"
     app.ui.stealth_menu_markup.return_value = {"inline_keyboard": []}
     app.ui.send_message.return_value = {"message_id": 999}
 
@@ -951,3 +952,81 @@ def test_import_vds_bot_package_clean_resolution():
 
     assert hasattr(vds_bot.monitoring, "MonitoringManager")
     assert hasattr(vds_bot.bot, "PcControlBotApp")
+
+
+def test_poll_updates_does_not_persist_offset_when_executor_shutdown():
+    from vds_bot.bot import PcControlBotApp
+
+    app = PcControlBotApp.create_for_tests(
+        ui=MagicMock(),
+        mqtt=MagicMock(),
+        power_flow=MagicMock(),
+        physical_btn=MagicMock(),
+        monitoring=MagicMock(),
+        allowed_user_id=123,
+        async_dispatch=True,
+    )
+    app.offset = 50
+    app.save_state = MagicMock()
+    app._executor = MagicMock()
+    app._executor.submit.side_effect = RuntimeError("cannot schedule new futures after shutdown")
+    app.polling_session = MagicMock()
+    app.polling_session.get.return_value = MagicMock(
+        status_code=200,
+        json=lambda: {"ok": True, "result": [{"update_id": 50, "message": {"text": "/menu"}}]},
+    )
+
+    app.poll_updates()
+    assert app.offset == 50
+    app.save_state.assert_not_called()
+
+
+def test_command_router_boundaries_activity_order_and_shutdown_time_reset():
+    from vds_bot.routers.command_router import route_message
+    from vds_bot.routers.console_router import route_console_callback
+
+    app = MagicMock()
+    app.allowed_user_id = 123
+    app.state_lock = threading.RLock()
+    app.mqtt.desktop_status = "online"
+    app.console_active_chat_id = None
+    app.awaiting_shutdown_time_chat_id = 123
+
+    # /cmdfoo must not execute /cmd
+    route_message(app, {"chat": {"id": 123, "type": "private"}, "from": {"id": 123}, "text": "/cmdfoo echo 1"})
+    app.console.execute_console_command.assert_not_called()
+
+    # console_open clears awaiting_shutdown_time_chat_id
+    route_console_callback(app, "console_open", 123, 10, "cb1")
+    assert app.awaiting_shutdown_time_chat_id is None
+
+    # /activity sends placeholder before publishing query_activity
+    events = []
+    app.ui.send_message.side_effect = lambda *a, **kw: events.append("send_message") or {"message_id": 777}
+    app.mqtt.query_activity.side_effect = lambda *a, **kw: events.append(("query_activity", app.pending_activity_msg_id)) or True
+    app.awaiting_shutdown_time_chat_id = 123
+    route_message(app, {"chat": {"id": 123, "type": "private"}, "from": {"id": 123}, "text": "/activity"})
+    assert app.awaiting_shutdown_time_chat_id is None
+    assert events == ["send_message", ("query_activity", 777)]
+
+
+def test_bot_app_allowed_user_zero_and_null_callback_chat():
+    from vds_bot.bot import PcControlBotApp
+
+    app = PcControlBotApp.create_for_tests(ui=MagicMock(), allowed_user_id=0)
+    assert app.allowed_user_id == 0
+    app.handle_callback({"id": "cb1", "from": {"id": 999}, "message": {"chat": None}, "data": "menu"})
+    app.ui.answer_callback.assert_called_once()
+
+
+def test_heal_antigravity_skips_optimistic_message_when_mqtt_offline():
+    from vds_bot.routers.antigravity_router import heal_antigravity
+
+    app = MagicMock()
+    app.state_lock = threading.RLock()
+    app.mqtt.desktop_status = "online"
+    app.mqtt.publish_desktop_action.return_value = None
+
+    heal_antigravity(app, chat_id=123, message_id=None)
+    app.ui.send_message.assert_called_once()
+    assert "MQTT недоступен" in app.ui.send_message.call_args[0][1]

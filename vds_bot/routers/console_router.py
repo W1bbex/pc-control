@@ -21,7 +21,12 @@ def route_console_callback(app, data: str, chat_id: int, message_id: int, callba
     """Handle console callback queries. Returns True if handled, False otherwise."""
     # 1. Open Console
     if data == "console_open":
-        _update_console_state(app, console_active_chat_id=chat_id, current_menu_view="console")
+        _update_console_state(
+            app,
+            console_active_chat_id=chat_id,
+            awaiting_shutdown_time_chat_id=None,
+            current_menu_view="console",
+        )
         app.ui.answer_callback(callback_id)
         text = app.ui.console_card_text(target=app.console_target, shell=app.console_shell)
         markup = app.ui.console_menu_markup(target=app.console_target, shell=app.console_shell)

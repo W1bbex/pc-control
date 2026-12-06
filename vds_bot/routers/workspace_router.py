@@ -201,18 +201,25 @@ def route_workspace_callback(app, data: str, chat_id: int, message_id: int, call
         parts = data.split(":")
         game_key = parts[1] if len(parts) > 1 else "gta5"
         selected_vpn = parts[2] if len(parts) > 2 else "incy"
+        sys_status = getattr(app.mqtt, "system_status", None)
         sess_status = getattr(app.mqtt, "system_session", None)
-        if sess_status != "unlocked":
-            app.ui.answer_callback(callback_id, "🔒 Windows заблокирована. Сначала разблокируйте ПК.", alert=True)
+        if sys_status != "online" or sess_status != "unlocked":
+            app.ui.answer_callback(callback_id, "🔒 Windows заблокирована или недоступна. Сначала разблокируйте ПК.", alert=True)
             return True
         if getattr(app.power_flow, "stage", None) == PowerFlowStage.WORKSPACE_RUNNING:
+            app.ui.answer_callback(callback_id, "ℹ️ Сценарий уже запускается.", alert=True)
+            return True
+        try:
+            ws_id = app.power_flow.start_direct_setup(chat_id, message_id=message_id, prefix="game", reject_if_running=True)
+        except TypeError:
+            ws_id = app.power_flow.start_direct_setup(chat_id, message_id=message_id, prefix="game")
+        if not ws_id:
             app.ui.answer_callback(callback_id, "ℹ️ Сценарий уже запускается.", alert=True)
             return True
         g_info = GAME_INFO.get(game_key, {})
         game_name = g_info.get("name", game_key)
         vpn_name = "INCY" if selected_vpn == "incy" else "Happ"
         app.ui.answer_callback(callback_id, f"Запускаю {game_name} ({vpn_name} VPN)...")
-        ws_id = app.power_flow.start_direct_setup(chat_id, message_id=message_id, prefix="game")
         app.workspace.start_async_game_setup(
             chat_id,
             card_message_id=message_id,
@@ -230,11 +237,19 @@ def route_workspace_callback(app, data: str, chat_id: int, message_id: int, call
 
     if data in {"workspace_vpn:incy", "workspace_vpn:happ"}:
         selected_vpn = data.split(":", 1)[1]
+        sys_status = getattr(app.mqtt, "system_status", None)
         sess_status = getattr(app.mqtt, "system_session", None)
-        if sess_status != "unlocked":
-            app.ui.answer_callback(callback_id, "🔒 Windows заблокирована. Сначала разблокируйте ПК.", alert=True)
+        if sys_status != "online" or sess_status != "unlocked":
+            app.ui.answer_callback(callback_id, "🔒 Windows заблокирована или недоступна. Сначала разблокируйте ПК.", alert=True)
             return True
         if getattr(app.power_flow, "stage", None) == PowerFlowStage.WORKSPACE_RUNNING:
+            app.ui.answer_callback(callback_id, "ℹ️ Сценарий уже запускается.", alert=True)
+            return True
+        try:
+            ws_id = app.power_flow.start_direct_setup(chat_id, message_id=message_id, prefix="ws", reject_if_running=True)
+        except TypeError:
+            ws_id = app.power_flow.start_direct_setup(chat_id, message_id=message_id, prefix="ws")
+        if not ws_id:
             app.ui.answer_callback(callback_id, "ℹ️ Сценарий уже запускается.", alert=True)
             return True
         app.chosen_vpn = selected_vpn
@@ -242,7 +257,6 @@ def route_workspace_callback(app, data: str, chat_id: int, message_id: int, call
             app.save_state()
         vpn_name = "INCY" if selected_vpn == "incy" else "Happ"
         app.ui.answer_callback(callback_id, f"Выбран {vpn_name} VPN! Запускаю...")
-        ws_id = app.power_flow.start_direct_setup(chat_id, message_id=message_id, prefix="ws")
         app.workspace.start_async_workspace_setup(
             chat_id,
             card_message_id=message_id,
