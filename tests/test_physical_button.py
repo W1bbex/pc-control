@@ -14,6 +14,7 @@ class TestPhysicalButtonManager(unittest.TestCase):
     def setUp(self):
         self.mock_ui = MagicMock()
         self.mock_mqtt = MagicMock()
+        self.mock_mqtt.esp_status = "online"
         self.mgr = PhysicalButtonManager(self.mock_ui, self.mock_mqtt)
 
     def test_morse_unlock_ineligible_by_default(self):
@@ -327,3 +328,27 @@ def test_physical_button_dead_builder_methods_purged():
     pbtn = PhysicalButtonManager(MagicMock(), MagicMock())
     assert not hasattr(pbtn, "physical_builder_text")
     assert not hasattr(pbtn, "physical_builder_markup")
+
+
+def test_physical_router_enforces_esp_online_and_minimum_lengths():
+    from vds_bot.physical_button import PhysicalButtonManager
+    from vds_bot.routers.physical_router import route_physical_callback
+
+    app = MagicMock()
+    app.mqtt.esp_status = "stale"
+    app.physical_btn = PhysicalButtonManager(app.ui, app.mqtt)
+    assert route_physical_callback(app, "physical_test", 123, 42, "cb1") is True
+    assert app.physical_btn.mode is None
+    assert app.ui.answer_callback.call_args.kwargs["alert"] is True
+
+    app.mqtt.esp_status = "online"
+    app.physical_btn.password_draft = ["C", "H"]
+    assert route_physical_callback(app, "physical_save", 123, 42, "cb2") is True
+    assert app.ui.answer_callback.call_args.kwargs["alert"] is True
+    app.mqtt.publish_esp_action.assert_not_called()
+
+    app.physical_btn.unlock_draft = ["C"]
+    app.physical_btn.saved_unlock_pattern = "CC"
+    assert route_physical_callback(app, "unlock_pat_save", 123, 42, "cb3") is True
+    assert app.ui.answer_callback.call_args.kwargs["alert"] is True
+    assert app.physical_btn.saved_unlock_pattern == "CC"

@@ -159,6 +159,7 @@ def test_bot_callback_workflow():
     user_id = bot.ALLOWED_USER_ID
     ui = MagicMock()
     mqtt = MagicMock()
+    mqtt.esp_status = "online"
     app = bot.PcControlBotApp.create_for_tests(
         ui=ui,
         mqtt=mqtt,

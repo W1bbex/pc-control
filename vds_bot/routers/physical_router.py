@@ -27,6 +27,9 @@ def route_physical_callback(app, data: str, chat_id: int, message_id: int, callb
 
     # 2. Button Diagnostics / Test
     if data == "physical_test":
+        if getattr(app.mqtt, "esp_status", None) != "online":
+            app.ui.answer_callback(callback_id, "❌ Контроллер ESP8266 не в сети!", alert=True)
+            return True
         with pbtn._lock:
             pbtn.mode = "test"
             pbtn.input_entries = ["Ожидаю нажатия на кнопку..."]
@@ -53,8 +56,7 @@ def route_physical_callback(app, data: str, chat_id: int, message_id: int, callb
 
     # 3. Begin Password Recording
     if data == "physical_record_begin":
-        esp_status = getattr(app.mqtt, "esp_status", None)
-        if esp_status == "offline":
+        if getattr(app.mqtt, "esp_status", None) != "online":
             app.ui.answer_callback(callback_id, "❌ Контроллер ESP8266 не в сети!", alert=True)
             return True
         cmd_id = app.mqtt.publish_esp_action("START_PHYSICAL_RECORDING")
@@ -130,11 +132,14 @@ def route_physical_callback(app, data: str, chat_id: int, message_id: int, callb
 
     # 8. Save Password Draft
     if data == "physical_save":
-        app.ui.answer_callback(callback_id, "Сохраняю...")
         with pbtn._lock:
+            seq = "".join(pbtn.password_draft)
+            if len(seq) < 4:
+                app.ui.answer_callback(callback_id, "⚠️ Минимум 4 нажатия для физического пароля.", alert=True)
+                return True
             pbtn.mode = None
             pbtn.active_message_id = None
-            seq = "".join(pbtn.password_draft)
+        app.ui.answer_callback(callback_id, "Сохраняю...")
         pbtn.start_save_password(seq, chat_id, message_id=message_id)
         return True
 
@@ -251,14 +256,17 @@ def route_physical_callback(app, data: str, chat_id: int, message_id: int, callb
 
     # 16. Save Unlock Pattern
     if data == "unlock_pat_save":
-        app.ui.answer_callback(callback_id, "Сохраняю...")
         with pbtn._lock:
+            seq = "".join(pbtn.unlock_draft)
+            if len(seq) < 2:
+                app.ui.answer_callback(callback_id, "⚠️ Минимум 2 нажатия для жеста разблокировки.", alert=True)
+                return True
             pbtn.mode = None
             pbtn.active_message_id = None
-            seq = "".join(pbtn.unlock_draft)
             pbtn.saved_unlock_pattern = seq
             markup = pbtn.physical_control_markup()
             pat_disp = pbtn.format_password_display(seq)
+        app.ui.answer_callback(callback_id, "Сохраняю...")
         app.save_state()
         text = (
             f"<b>✅ Жест разблокировки сохранён!</b>\n\n<blockquote><b>{pat_disp}</b></blockquote>\n"

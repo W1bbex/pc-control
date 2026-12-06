@@ -178,6 +178,7 @@ int buttonStableState = HIGH;
 unsigned long buttonLastChangeMs = 0;
 unsigned long buttonPressedAtMs = 0;
 bool buttonIsPressed = false;
+bool buttonDebouncePending = false;
 
 unsigned long relayOnUntilMs = 0;
 bool relayActive = false;
@@ -497,6 +498,23 @@ void publishPhysicalButtonPress(const unsigned long durationMs) {
   }
 }
 
+void _applyDebouncedButtonTransition(const int nextState, const unsigned long evtTime) {
+  buttonStableState = nextState;
+  buttonLastChangeMs = evtTime;
+
+  if (buttonStableState == LOW) {
+    buttonIsPressed = true;
+    buttonPressedAtMs = evtTime;
+  } else if (buttonIsPressed) {
+    buttonIsPressed = false;
+    unsigned long durationMs = evtTime - buttonPressedAtMs;
+    publishPhysicalButtonPress(durationMs);
+    if (!physicalTestMode) {
+      processPhysicalSymbol(durationMs >= HOLD_THRESHOLD_MS ? 'H' : 'C', evtTime);
+    }
+  }
+}
+
 void processInterruptQueue() {
   if (isrQueueOverflow) {
     noInterrupts();
@@ -505,6 +523,7 @@ void processInterruptQueue() {
     isrQueueTail = 0;
     buttonIsPressed = false;
     interrupts();
+    buttonDebouncePending = false;
     buttonStableState = digitalRead(PHYSICAL_BUTTON_PIN);
     buttonLastChangeMs = millis();
     resetPhysicalAttempt();
@@ -515,25 +534,24 @@ void processInterruptQueue() {
     unsigned long evtTime = isrTimeQueue[isrQueueTail];
     int evtState = isrStateQueue[isrQueueTail];
     isrQueueTail = (isrQueueTail + 1) % ISR_QUEUE_SIZE;
-    
+
     if (evtTime - buttonLastChangeMs >= BUTTON_DEBOUNCE_MS) {
+      buttonDebouncePending = false;
       if (evtState != buttonStableState) {
-        buttonStableState = evtState;
-        buttonLastChangeMs = evtTime;
-        
-        if (buttonStableState == LOW) {
-          buttonIsPressed = true;
-          buttonPressedAtMs = evtTime;
-        } else {
-          if (buttonIsPressed) {
-            buttonIsPressed = false;
-            unsigned long durationMs = evtTime - buttonPressedAtMs;
-            publishPhysicalButtonPress(durationMs);
-            if (!physicalTestMode) {
-              processPhysicalSymbol(durationMs >= HOLD_THRESHOLD_MS ? 'H' : 'C', evtTime);
-            }
-          }
-        }
+        _applyDebouncedButtonTransition(evtState, evtTime);
+      }
+    } else {
+      buttonDebouncePending = true;
+    }
+  }
+
+  if (buttonDebouncePending) {
+    const unsigned long nowMs = millis();
+    if (nowMs - buttonLastChangeMs >= BUTTON_DEBOUNCE_MS) {
+      buttonDebouncePending = false;
+      const int settledState = digitalRead(PHYSICAL_BUTTON_PIN);
+      if (settledState != buttonStableState) {
+        _applyDebouncedButtonTransition(settledState, nowMs);
       }
     }
   }
@@ -638,7 +656,7 @@ void onMqttMessage(char* topic, byte* bytes, unsigned int length) {
     memset(&physicalConfig.password, 0, sizeof(physicalConfig.password));
     for (uint8_t i = 0; i < value.length(); ++i) physicalConfig.password[i] = value[i];
     physicalConfig.passwordLength = value.length(); physicalConfig.failedAttempts = 0; physicalConfig.locked = 0;
-    savePhysicalConfig(); rememberCommandId(id); publishAck(id, "executed"); return;
+    resetPhysicalAttempt(); savePhysicalConfig(); rememberCommandId(id); publishAck(id, "executed"); return;
   }
   if (action == "DELETE_PHYSICAL_PASSWORD") {
     memset(&physicalConfig.password, 0, sizeof(physicalConfig.password)); physicalConfig.passwordLength = 0; physicalConfig.failedAttempts = 0; physicalConfig.locked = 0;
