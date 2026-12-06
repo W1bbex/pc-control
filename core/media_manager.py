@@ -165,7 +165,7 @@ class MediaManager:
         yandex_uid: Optional[int] = None,
     ):
         defaults = _resolve_media_defaults()
-        self.token = token or defaults["default_token"]
+        self.token = token if token is not None else defaults["default_token"]
         try:
             self.user_id = int(user_id if user_id is not None else defaults["default_user_id"])
         except (TypeError, ValueError) as error:
@@ -180,7 +180,7 @@ class MediaManager:
         self._stop_event = threading.Event()
 
         # Yandex Music Account & Likes
-        self.yandex_token = yandex_token or defaults["yandex_token"]
+        self.yandex_token = yandex_token if yandex_token is not None else defaults["yandex_token"]
         try:
             self.yandex_uid = int(yandex_uid if yandex_uid is not None else defaults["yandex_uid"])
         except (TypeError, ValueError) as error:
@@ -396,6 +396,9 @@ class MediaManager:
         self._resolve_cache[cache_key] = res
 
     def _toggle_like(self) -> bool:
+        if not getattr(self, "yandex_token", None) or not getattr(self, "yandex_uid", None):
+            LOG.warning("Cannot toggle like: Yandex Music credentials are missing")
+            return False
         lock = self._get_lock()
         with lock:
             track_id = self.current_track_id
@@ -468,9 +471,11 @@ class MediaManager:
                             c[4] if len(c) > 4 else None,
                         )
                 last_st = getattr(self, "last_state", None)
-                if last_st is not None and current_track_matches:
-                    last_st["is_liked"] = new_liked_state
-                    state_copy = dict(last_st)
+                if isinstance(last_st, dict) and current_track_matches:
+                    updated_state = dict(last_st)
+                    updated_state["is_liked"] = new_liked_state
+                    self.last_state = updated_state
+                    state_copy = dict(updated_state)
                 else:
                     state_copy = None
 
@@ -542,7 +547,8 @@ class MediaManager:
 
             # Local playback clock anchor for continuous smooth ticking
             now = time.time()
-            track_changed = (title != self._last_title or artist != getattr(self, "_last_artist", ""))
+            with self._get_lock():
+                track_changed = (title != self._last_title or artist != getattr(self, "_last_artist", ""))
             if track_changed:
                 resolved_title, resolved_artist, tid, is_liked, cover_url = await asyncio.to_thread(
                     self._resolve_track, title, artist, duration
@@ -571,26 +577,25 @@ class MediaManager:
                     artist = getattr(self, "_resolved_artist", artist)
                     if getattr(self, "current_track_id", None):
                         self.current_is_liked = (str(self.current_track_id) in self.liked_track_ids)
-                if is_playing != self._last_playing:
-                    self._last_playing = is_playing
-                    self._anchor_time = now
-                    self._anchor_pos = position
-                    self._last_raw_position = position
-                elif position != getattr(self, "_last_raw_position", -1.0):
-                    self._last_raw_position = position
-                    self._anchor_time = now
-                    self._anchor_pos = position
-
-            if is_playing:
-                calculated_pos = self._anchor_pos + (now - self._anchor_time)
-                if duration > 0:
-                    calculated_pos = min(duration, max(0.0, calculated_pos))
-            else:
-                calculated_pos = position
-                self._anchor_time = now
-                self._anchor_pos = position
+                    if is_playing != self._last_playing:
+                        self._last_playing = is_playing
+                        self._anchor_time = now
+                        self._anchor_pos = position
+                        self._last_raw_position = position
+                    elif position != getattr(self, "_last_raw_position", -1.0):
+                        self._last_raw_position = position
+                        self._anchor_time = now
+                        self._anchor_pos = position
 
             with self._get_lock():
+                if is_playing:
+                    calculated_pos = self._anchor_pos + (now - self._anchor_time)
+                    if duration > 0:
+                        calculated_pos = min(duration, max(0.0, calculated_pos))
+                else:
+                    calculated_pos = position
+                    self._anchor_time = now
+                    self._anchor_pos = position
                 cover_snapshot = getattr(self, "current_cover_url", None)
                 liked_snapshot = bool(self.current_is_liked)
 
@@ -701,11 +706,11 @@ class MediaManager:
                 if changed:
                     self._last_published_pos = state.get("position", 0.0)
                     self._last_published_time = now
-                    self.last_state = state
+                    self.last_state = dict(state)
 
             if changed and self.on_status_change:
                 try:
-                    self.on_status_change(state)
+                    self.on_status_change(dict(state))
                 except Exception as e:
                     LOG.error("Error in on_status_change callback: %s", e)
 
@@ -740,6 +745,9 @@ class MediaManager:
                     self._loop.close()
                 except Exception:
                     pass
+                self._loop = None
+                self._async_poll_lock = None
+                self._session_manager = None
 
         self._thread = threading.Thread(
             target=_target,

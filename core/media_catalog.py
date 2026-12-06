@@ -33,9 +33,11 @@ def resolve_catalog_track(title, artist, duration, *, request, get_headers, snap
                 LOG.warning("Yandex search query '%s' returned HTTP %s", q, status)
                 continue
             r = resp.json()
-            res = r.get("result", r) if isinstance(r, dict) else {}
-            tracks_data = res.get("tracks", {})
-            found = tracks_data.get("results", tracks_data.get("items", []))
+            raw_res = r.get("result") if isinstance(r, dict) else None
+            res = raw_res if isinstance(raw_res, dict) else (r if isinstance(r, dict) else {})
+            raw_tracks = res.get("tracks")
+            tracks_data = raw_tracks if isinstance(raw_tracks, dict) else {}
+            found = tracks_data.get("results") or tracks_data.get("items") or []
             if found:
                 tracks.extend(found)
                 break
@@ -60,9 +62,11 @@ def resolve_catalog_track(title, artist, duration, *, request, get_headers, snap
         if clean_title and not t_matched:
             continue
 
-        t_id = str(t.get("id"))
-        t_real_id = str(t.get("realId"))
-        t_liked = (t_id in liked_ids or t_real_id in liked_ids)
+        raw_t_id = t.get("id")
+        raw_t_real_id = t.get("realId")
+        t_id = str(raw_t_id) if raw_t_id is not None else None
+        t_real_id = str(raw_t_real_id) if raw_t_real_id is not None else None
+        t_liked = bool((t_id and t_id in liked_ids) or (t_real_id and t_real_id in liked_ids))
 
         bonus = 0.0
         if t_matched:
@@ -106,11 +110,13 @@ def resolve_catalog_track(title, artist, duration, *, request, get_headers, snap
             real_title = f"{real_title} ({version})"
         artists_list = [a for a in (best_track.get("artists") or []) if isinstance(a, dict)]
         real_artist = ", ".join((a.get("name") or "") for a in artists_list if a.get("name")) if artists_list else artist
-        tid = str(best_track.get("id"))
-        real_id = str(best_track.get("realId"))
+        raw_tid = best_track.get("id")
+        raw_real_id = best_track.get("realId")
+        tid = str(raw_tid) if raw_tid is not None else None
+        real_id = str(raw_real_id) if raw_real_id is not None else None
 
         # Check if this ID, realId, or ANY matching version in search is in likes
-        is_liked = (tid in liked_ids) or (real_id in liked_ids)
+        is_liked = bool((tid and tid in liked_ids) or (real_id and real_id in liked_ids))
         if not is_liked:
             for cand in tracks:
                 c_title = (cand.get("title") or "").lower()
@@ -122,11 +128,13 @@ def resolve_catalog_track(title, artist, duration, *, request, get_headers, snap
                 c_t_matched = bool(clean_title and clean_title.lower() in c_title)
                 c_a_matched = bool(clean_artist and any(clean_artist.lower() in a for a in c_artists))
                 if c_t_matched and (not clean_artist or c_a_matched):
-                    c_id = str(cand.get("id"))
-                    c_real = str(cand.get("realId"))
-                    if c_id in liked_ids or c_real in liked_ids:
+                    raw_cid = cand.get("id")
+                    raw_creal = cand.get("realId")
+                    c_id = str(raw_cid) if raw_cid is not None else None
+                    c_real = str(raw_creal) if raw_creal is not None else None
+                    if (c_id and c_id in liked_ids) or (c_real and c_real in liked_ids):
                         is_liked = True
-                        tid = c_id if c_id in liked_ids else c_real
+                        tid = c_id if (c_id and c_id in liked_ids) else c_real
                         break
 
         cover_uri = best_track.get("coverUri")

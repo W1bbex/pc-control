@@ -18,6 +18,7 @@ class PlayerManager:
 
     def __init__(self, app):
         self.app = app
+        self._send_card_lock = threading.Lock()
 
     def handle_media_status_event(self, data):
         app = self.app
@@ -107,7 +108,10 @@ class PlayerManager:
 
         executor = getattr(app, "_executor", None)
         if executor is not None and getattr(app, "async_dispatch", False):
-            executor.submit(_send_update)
+            try:
+                executor.submit(_send_update)
+            except RuntimeError:
+                pass
         else:
             _send_update()
 
@@ -147,6 +151,10 @@ class PlayerManager:
                 LOG.warning("Could not delete old player card %s in chat %s: %s", old_msg_id, old_chat_id, e)
 
     def send_player_card(self, chat_id, media_state, business_connection_id=None):
+        with self._send_card_lock:
+            return self._send_player_card_serialized(chat_id, media_state, business_connection_id=business_connection_id)
+
+    def _send_player_card_serialized(self, chat_id, media_state, business_connection_id=None):
         app = self.app
         target_user_id = getattr(app, "allowed_user_id", ALLOWED_USER_ID)
         if chat_id == target_user_id:

@@ -824,3 +824,110 @@ def test_media_manager_toggle_like_missing_track_id_returns_false():
 
     result = mm._toggle_like()
     assert result is False
+
+
+def test_media_manager_restart_resets_async_loop_and_lock():
+    import asyncio
+    from core.media_manager import MediaManager
+
+    mgr = MediaManager(token="fake", user_id=1)
+
+    async def fast_loop():
+        lock = mgr._get_async_poll_lock()
+        assert isinstance(lock, asyncio.Lock)
+        mgr._stop_event.set()
+
+    mgr._run_loop = fast_loop
+    mgr.start()
+    mgr._thread.join(timeout=2)
+    assert mgr._loop is None
+    assert mgr._async_poll_lock is None
+
+    mgr._stop_event.clear()
+    mgr.start()
+    mgr._thread.join(timeout=2)
+    assert mgr._loop is None
+    mgr.stop()
+
+
+def test_media_manager_toggle_like_requires_credentials_and_copies_last_state():
+    from core.media_manager import MediaManager
+
+    mm = _regressions_media_manager()
+    mm.yandex_token = ""
+    assert mm._toggle_like() is False
+
+    mm = _regressions_media_manager()
+    original_state = mm.last_state
+    mm._request_with_retry = MagicMock(return_value=SimpleNamespace(status_code=200))
+    assert mm._toggle_like() is True
+    assert original_state["is_liked"] is False
+    assert mm.last_state["is_liked"] is True
+
+
+def test_resolve_catalog_track_handles_null_fields_and_missing_id():
+    from core.media_catalog import resolve_catalog_track
+
+    resp_null = SimpleNamespace(status_code=200, json=lambda: {"result": None})
+    title, artist, tid, is_liked, cover = resolve_catalog_track(
+        "Song", "Artist", 120.0,
+        request=lambda *a, **kw: resp_null,
+        get_headers=lambda: {},
+        snapshot_likes=lambda: set(),
+    )
+    assert (title, artist, tid, is_liked, cover) == ("Song", "Artist", None, False, None)
+
+    resp_no_id = SimpleNamespace(
+        status_code=200,
+        json=lambda: {"result": {"tracks": {"results": [{"title": "Song", "artists": [{"name": "Artist"}], "durationMs": 120000}]}}},
+    )
+    title, artist, tid, is_liked, cover = resolve_catalog_track(
+        "Song", "Artist", 120.0,
+        request=lambda *a, **kw: resp_no_id,
+        get_headers=lambda: {},
+        snapshot_likes=lambda: {"None"},
+    )
+    assert tid is None
+    assert is_liked is False
+
+
+def test_player_card_caption_escapes_before_truncating_and_handles_nan():
+    from vds_bot.ui_templates import UiTemplatesMixin
+
+    tmpl = UiTemplatesMixin()
+    state = {
+        "active": True,
+        "title": '&<>' * 120,
+        "artist": '"Artist"' * 60,
+        "position": float("nan"),
+        "duration": float("inf"),
+        "is_playing": True,
+    }
+    cap = tmpl.player_card_caption(state)
+    assert len(cap) <= 1024
+    assert cap.count("<b>") == cap.count("</b>")
+    assert cap.count("<i>") == cap.count("</i>")
+    assert cap.count("<tg-emoji") == cap.count("</tg-emoji>")
+
+
+def test_player_router_only_patches_toggled_field_and_resets_photo_flag_on_old_card():
+    from vds_bot.routers.player_router import route_player_callback
+
+    app = MagicMock()
+    app.allowed_user_id = 123
+    app.player_edit_lock = None
+    app.active_player_message_id = 999
+    app.active_player_is_photo = True
+    app.active_player_cover_url = "https://img/old.jpg"
+    app.latest_media_state = {"active": True, "title": "Old Track", "is_playing": False}
+
+    def send_cmd(action, **kw):
+        app.latest_media_state = {"active": True, "title": "New Track", "is_playing": False}
+        return True
+
+    app.mqtt.send_media_command.side_effect = send_cmd
+    assert route_player_callback(app, "player_toggle_play", 123, 555, "cb1") is True
+    assert app.active_player_is_photo is False
+    assert app.latest_media_state["title"] == "New Track"
+    assert app.latest_media_state["is_playing"] is True
+    assert route_player_callback(app, "player_next", 123, 555, "cb2") is True
