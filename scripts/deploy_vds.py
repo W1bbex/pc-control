@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import uuid
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -402,9 +403,12 @@ def pull_remote():
         if res.returncode == 0 and res.stdout is not None:
             local_path = release_source(filename)
             local_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp_path = local_path.with_name(f".{local_path.name}.tmp")
-            tmp_path.write_text(res.stdout, encoding="utf-8")
-            tmp_path.replace(local_path)
+            tmp_path = local_path.with_name(f".{local_path.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
+            try:
+                tmp_path.write_bytes(res.stdout.replace("\r\n", "\n").encode("utf-8"))
+                tmp_path.replace(local_path)
+            finally:
+                tmp_path.unlink(missing_ok=True)
             print(f"  -> Updated local {filename}")
         else:
             failed.append(filename)
@@ -442,7 +446,8 @@ if __name__ == "__main__":
         service_status()
 
     elif action == "rollback":
-        rollback_to_previous()
+        if not rollback_to_previous():
+            sys.exit(1)
 
     elif action == "stage":
         release_tag, remote_dir, m = stage_release()

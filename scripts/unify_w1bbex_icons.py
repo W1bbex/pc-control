@@ -10,6 +10,7 @@ import json
 import os
 import sys
 import time
+import uuid
 from pathlib import Path
 
 import requests
@@ -17,17 +18,25 @@ import resvg_py
 from dotenv import load_dotenv
 from PIL import Image
 
-sys.stdout.reconfigure(encoding='utf-8')
-
 BASE_DIR = Path(__file__).resolve().parent.parent
-load_dotenv(BASE_DIR / ".env")
 
-TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
-USER_ID = int(os.getenv("TELEGRAM_ALLOWED_USER_ID") or os.getenv("TELEGRAM_USER_ID") or 0)
-if not TOKEN or not USER_ID:
-    raise SystemExit("TELEGRAM_BOT_TOKEN and TELEGRAM_ALLOWED_USER_ID must be set in .env")
-PACK_NAME = os.getenv("TELEGRAM_ICONS_EMOJI_PACK", "pc_icons_pack")
-BASE_URL = f"https://api.telegram.org/bot{TOKEN}"
+
+def _resolve_telegram_config():
+    load_dotenv(BASE_DIR / ".env", interpolate=False)
+    token = os.getenv("TELEGRAM_BOT_TOKEN")
+    user_id = int(os.getenv("TELEGRAM_ALLOWED_USER_ID") or os.getenv("TELEGRAM_USER_ID") or 0)
+    if not token or not user_id:
+        raise SystemExit("TELEGRAM_BOT_TOKEN and TELEGRAM_ALLOWED_USER_ID must be set in .env")
+    pack_name = os.getenv("TELEGRAM_ICONS_EMOJI_PACK", "pc_icons_pack")
+    return f"https://api.telegram.org/bot{token}", user_id, pack_name
+
+
+def _api_json(resp):
+    resp.raise_for_status()
+    data = resp.json()
+    if not isinstance(data, dict):
+        raise ValueError(f"Unexpected Telegram API JSON type: {type(data).__name__}")
+    return data
 
 # 17 Modernized thin-stroke SVGs (stroke-width: 1.8px, fill: none, round corners)
 REPLACEMENT_SVGS = {
@@ -184,8 +193,11 @@ def render_svg_to_webp_bytes(svg_code: str) -> io.BytesIO:
 
 
 def main():
-    print(f"Fetching sticker set '{PACK_NAME}' from Telegram...")
-    res = requests.get(f"{BASE_URL}/getStickerSet", params={"name": PACK_NAME}, timeout=15).json()
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    base_url, user_id, pack_name = _resolve_telegram_config()
+    print(f"Fetching sticker set '{pack_name}' from Telegram...")
+    res = _api_json(requests.get(f"{base_url}/getStickerSet", params={"name": pack_name}, timeout=15))
     if not res.get("ok"):
         print("Failed to get sticker set:", res)
         sys.exit(1)
@@ -205,12 +217,12 @@ def main():
         webp_buf = render_svg_to_webp_bytes(svg_code)
 
         # Upload new sticker file
-        upload_resp = requests.post(
-            f"{BASE_URL}/uploadStickerFile",
-            data={"user_id": USER_ID, "sticker_format": "static"},
+        upload_resp = _api_json(requests.post(
+            f"{base_url}/uploadStickerFile",
+            data={"user_id": user_id, "sticker_format": "static"},
             files={"sticker": (f"{name}.webp", webp_buf, "image/webp")},
             timeout=30,
-        ).json()
+        ))
 
         if not upload_resp.get("ok"):
             print(f"  [-] Failed to upload file for {name}: {upload_resp}")
@@ -220,11 +232,11 @@ def main():
         new_file_id = upload_resp["result"]["file_id"]
 
         # Call replaceStickerInSet
-        replace_resp = requests.post(
-            f"{BASE_URL}/replaceStickerInSet",
+        replace_resp = _api_json(requests.post(
+            f"{base_url}/replaceStickerInSet",
             json={
-                "user_id": USER_ID,
-                "name": PACK_NAME,
+                "user_id": user_id,
+                "name": pack_name,
                 "old_sticker": old_file_id,
                 "sticker": {
                     "sticker": new_file_id,
@@ -234,7 +246,7 @@ def main():
                 },
             },
             timeout=30,
-        ).json()
+        ))
 
         if not replace_resp.get("ok"):
             print(f"  [-] Failed to replace sticker for {name}: {replace_resp}")
@@ -249,7 +261,7 @@ def main():
 
     # 2. Delete duplicate lightning at index 18 if present
     # Re-fetch set to find duplicate lightning
-    res_after = requests.get(f"{BASE_URL}/getStickerSet", params={"name": PACK_NAME}, timeout=15).json()
+    res_after = _api_json(requests.get(f"{base_url}/getStickerSet", params={"name": pack_name}, timeout=15))
     if res_after.get("ok"):
         cur_stickers = res_after["result"]["stickers"]
         # In cur_stickers, check if index 18 is a duplicate lightning
@@ -257,15 +269,15 @@ def main():
             s18 = cur_stickers[18]
             if s18.get("emoji") == "⚡" and s18.get("custom_emoji_id") == "5330278899391705066":
                 print(f"Deleting unused duplicate lightning (custom_emoji_id: {s18.get('custom_emoji_id')})...")
-                del_res = requests.post(
-                    f"{BASE_URL}/deleteStickerFromSet",
+                del_res = _api_json(requests.post(
+                    f"{base_url}/deleteStickerFromSet",
                     json={"sticker": s18["file_id"]},
                     timeout=15,
-                ).json()
+                ))
                 print("Delete result:", del_res)
 
     # 3. Final fetch to get updated custom_emoji_id mapping
-    final_res = requests.get(f"{BASE_URL}/getStickerSet", params={"name": PACK_NAME}, timeout=15).json()
+    final_res = _api_json(requests.get(f"{base_url}/getStickerSet", params={"name": pack_name}, timeout=15))
     if not final_res.get("ok"):
         print("Failed to fetch final sticker set:", final_res)
         sys.exit(1)
@@ -294,9 +306,12 @@ def main():
     vds_icons_path = BASE_DIR / "vds_bot" / "resources" / "icons.json"
     serialized = json.dumps(icons_data, indent=2, ensure_ascii=False)
     for p in (icons_path, vds_icons_path):
-        tmp_p = p.with_name(f".{p.name}.tmp")
-        tmp_p.write_text(serialized, encoding="utf-8")
-        tmp_p.replace(p)
+        tmp_p = p.with_name(f".{p.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
+        try:
+            tmp_p.write_text(serialized, encoding="utf-8")
+            tmp_p.replace(p)
+        finally:
+            tmp_p.unlink(missing_ok=True)
         print(f"Updated {p}")
 
     print("\n[SUCCESS] Sticker pack successfully modernized and icons.json synchronized!")

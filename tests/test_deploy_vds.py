@@ -33,3 +33,19 @@ def test_deploy_vds_pull_remote_handles_empty_files(tmp_path, monkeypatch):
         deploy_vds.pull_remote()
         assert (tmp_path / "empty.py").exists()
         assert (tmp_path / "empty.py").read_text(encoding="utf-8") == ""
+
+
+def test_deploy_vds_pull_writes_lf_bytes_matching_manifest_and_rollback_exits_nonzero(tmp_path, monkeypatch):
+    monkeypatch.setattr(deploy_vds, "LOCAL_DIR", tmp_path)
+    monkeypatch.setattr(deploy_vds, "MANIFEST_FILES", ["bot.py"])
+
+    fake_res = MagicMock(returncode=0, stdout="line1\nline2\n")
+    with patch.object(deploy_vds, "run_ssh", return_value=fake_res):
+        deploy_vds.pull_remote()
+
+    raw = (tmp_path / "bot.py").read_bytes()
+    assert b"\r\n" not in raw
+    assert raw == b"line1\nline2\n"
+
+    with patch.object(deploy_vds, "run_ssh", return_value=MagicMock(stdout="", stderr="")):
+        assert deploy_vds.rollback_to_previous() is False

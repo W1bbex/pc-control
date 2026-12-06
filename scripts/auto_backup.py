@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import uuid
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -85,6 +86,7 @@ VDS_MANIFEST_FILES = [
     "power_state.py",
     "power_transitions.py",
     "power_ui.py",
+    "telegram_delivery.py",
     "telegram_ui.py",
     "ui_icons.py",
     "ui_markups.py",
@@ -94,6 +96,8 @@ VDS_MANIFEST_FILES = [
     "pc-control-bot.env.example",
     "pc-control-bot.service",
     "resources/icons.json",
+    "core/__init__.py",
+    "core/premium_checker.py",
     "routers/__init__.py",
     "routers/command_router.py",
     "routers/console_router.py",
@@ -308,7 +312,7 @@ def create_backup_archive(
     logger: logging.Logger,
 ):
     archive_path.parent.mkdir(parents=True, exist_ok=True)
-    temp_path = archive_path.with_suffix(".tmp.zip")
+    temp_path = archive_path.with_name(f".{archive_path.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
 
     logger.info("Creating backup archive: %s", archive_path.name)
     try:
@@ -412,9 +416,12 @@ def run_backup(force: bool = False, dry_run: bool = False, skip_vds: bool = Fals
 
     # 6. Update state file (skip if VDS fetch failed unexpectedly, and write atomically)
     if skip_vds or vds_files:
-        tmp_state = STATE_FILE.with_suffix(".tmp.json")
-        tmp_state.write_text(json.dumps(current_manifest, indent=2, ensure_ascii=False), encoding="utf-8")
-        tmp_state.replace(STATE_FILE)
+        tmp_state = STATE_FILE.with_name(f".{STATE_FILE.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
+        try:
+            tmp_state.write_text(json.dumps(current_manifest, indent=2, ensure_ascii=False), encoding="utf-8")
+            tmp_state.replace(STATE_FILE)
+        finally:
+            tmp_state.unlink(missing_ok=True)
         logger.info("Updated backup state in %s", STATE_FILE.name)
     else:
         logger.warning("Skipped overwriting %s because VDS fetch returned 0 files.", STATE_FILE.name)

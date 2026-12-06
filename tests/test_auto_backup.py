@@ -53,11 +53,20 @@ def test_auto_backup_rejects_tar_exit_2_and_cleans_temp_zip(tmp_path):
             auto_backup.create_backup_archive(archive_path, [], {}, {}, tmp_path, logger)
     assert not temp_path.exists()
 
-def test_auto_backup_refuses_partial_backup_on_vds_failure(tmp_path):
+def test_auto_backup_refuses_partial_backup_on_vds_failure(tmp_path, monkeypatch):
     """Verify auto_backup refuses to overwrite full backup history when VDS files cannot be fetched."""
-    from scripts.auto_backup import run_backup
+    from scripts import auto_backup
+
+    backups = tmp_path / "backups"
+    logs_dir = tmp_path / "logs"
+    monkeypatch.setattr(auto_backup, "BACKUPS_DIR", backups)
+    monkeypatch.setattr(auto_backup, "STATE_FILE", backups / ".backup_state.json")
+    monkeypatch.setattr(auto_backup, "LOGS_DIR", logs_dir)
+    monkeypatch.setattr(auto_backup, "LOG_FILE", logs_dir / "auto_backup.log")
 
     with patch("scripts.auto_backup.collect_vds_code_files", side_effect=RuntimeError("VDS SSH down")), \
          patch("scripts.auto_backup.collect_local_code_files", return_value={"test.py": b"print(1)"}):
-        exit_code = run_backup(force=False, dry_run=False, skip_vds=False, scheduled=False)
+        exit_code = auto_backup.run_backup(force=False, dry_run=False, skip_vds=False, scheduled=False)
         assert exit_code == 1
+    assert "telegram_delivery.py" in auto_backup.VDS_MANIFEST_FILES
+    assert "core/premium_checker.py" in auto_backup.VDS_MANIFEST_FILES
