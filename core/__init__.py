@@ -12,7 +12,13 @@ except (ImportError, AttributeError, OSError):
     AntigravityCrypto = None  # type: ignore[assignment,misc]
     ProtobufHelper = None  # type: ignore[assignment,misc]
 
-from .antigravity_process import IDE_PROCESS_NAMES, is_ide_running, kill_ide, launch_ide
+try:
+    from .antigravity_process import IDE_PROCESS_NAMES, is_ide_running, kill_ide, launch_ide
+except (ImportError, AttributeError, OSError):
+    IDE_PROCESS_NAMES = ()  # type: ignore[assignment]
+    is_ide_running = None  # type: ignore[assignment]
+    kill_ide = None  # type: ignore[assignment]
+    launch_ide = None  # type: ignore[assignment]
 
 try:
     from .antigravity_switcher import AntigravityAccountManager

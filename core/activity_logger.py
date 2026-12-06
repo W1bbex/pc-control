@@ -32,10 +32,22 @@ def _init_private_user32():
     dll.GetWindowTextLengthW.restype = ctypes.c_int
     dll.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
     dll.GetWindowTextW.restype = ctypes.c_int
+    dll.GetLastInputInfo.argtypes = [ctypes.c_void_p]
+    dll.GetLastInputInfo.restype = wintypes.BOOL
+    return dll
+
+
+def _init_private_kernel32():
+    if os.name != "nt" or not hasattr(ctypes, "WinDLL"):
+        return None
+    dll = ctypes.WinDLL("kernel32", use_last_error=True)
+    dll.GetTickCount.argtypes = []
+    dll.GetTickCount.restype = wintypes.DWORD
     return dll
 
 
 _USER32 = _init_private_user32()
+_KERNEL32 = _init_private_kernel32()
 
 
 SCHEMA_VERSION = 1
@@ -100,37 +112,37 @@ class ActivityTracker:
     """Poll inexpensive Windows signals and turn changes into a timeline."""
 
     def __init__(self, config, log_dir: Path, stop_event: threading.Event, on_foreground_change=None):
-        self.config = config or {}
+        self.config = config if isinstance(config, dict) else {}
         self.stop_event = stop_event
         self.on_foreground_change = on_foreground_change
-        self.poll_seconds = max(0.25, float(self.config.get("poll_seconds", 1)))
+
+        def _cfg_num(key: str, default):
+            val = self.config.get(key)
+            return default if val is None else val
+
+        self.poll_seconds = max(0.25, float(_cfg_num("poll_seconds", 1)))
         self.process_poll_seconds = max(
-            10.0, float(self.config.get("process_poll_seconds", 30.0))
+            10.0, float(_cfg_num("process_poll_seconds", 30.0))
         )
         self.heartbeat_seconds = max(
-            10, float(self.config.get("heartbeat_seconds", 60))
+            10, float(_cfg_num("heartbeat_seconds", 60))
         )
         self.network_poll_seconds = max(
-            2, float(self.config.get("network_poll_seconds", 5))
+            2, float(_cfg_num("network_poll_seconds", 5))
         )
         self.idle_threshold_seconds = max(
-            30, int(self.config.get("idle_threshold_seconds", 300))
+            30, int(_cfg_num("idle_threshold_seconds", 300))
         )
-        self.include_window_titles = bool(
-            self.config.get("include_window_titles", True)
-        )
-        self.include_process_paths = bool(
-            self.config.get("include_process_paths", True)
-        )
-        self.record_existing_processes = bool(
-            self.config.get("record_existing_processes", True)
-        )
-        retention_days = int(self.config.get("retention_days", 30))
+        self.include_window_titles = bool(_cfg_num("include_window_titles", True))
+        self.include_process_paths = bool(_cfg_num("include_process_paths", True))
+        self.record_existing_processes = bool(_cfg_num("record_existing_processes", True))
+        retention_days = int(_cfg_num("retention_days", 30))
         self.recorder = ActivityRecorder(
             log_dir / "activity.jsonl",
             retention_days=retention_days,
         )
         self.thread = None
+        self._close_on_exit = False
 
     def start(self):
         if self.thread and self.thread.is_alive():
@@ -144,9 +156,11 @@ class ActivityTracker:
 
     def stop(self):
         self.stop_event.set()
+        self._close_on_exit = True
         if self.thread and self.thread.is_alive():
-            self.thread.join(timeout=max(2, self.poll_seconds * 2))
-        self.recorder.close()
+            self.thread.join(timeout=max(5.0, self.poll_seconds * 2))
+        if not (self.thread and self.thread.is_alive()):
+            self.recorder.close()
 
     def _processes(self, previous=None):
         result = {}
@@ -188,10 +202,11 @@ class ActivityTracker:
         info = LastInputInfo()
         info.cbSize = ctypes.sizeof(info)
         user32 = _USER32
-        if user32 is None or not user32.GetLastInputInfo(ctypes.byref(info)):
+        kernel32 = _KERNEL32
+        if user32 is None or kernel32 is None or not user32.GetLastInputInfo(ctypes.byref(info)):
             return None
         # LASTINPUTINFO uses the low 32 bits of the system tick counter.
-        elapsed = (ctypes.windll.kernel32.GetTickCount() - info.dwTime) & 0xFFFFFFFF
+        elapsed = (kernel32.GetTickCount() - info.dwTime) & 0xFFFFFFFF
         return max(0, round(elapsed / 1000, 1))
 
     def _foreground(self, processes):
@@ -386,3 +401,5 @@ class ActivityTracker:
             )
         finally:
             self.recorder.emit("tracker_stop")
+            if getattr(self, "_close_on_exit", False):
+                self.recorder.close()

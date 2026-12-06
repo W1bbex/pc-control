@@ -78,10 +78,12 @@ class MqttClientWithIpFallback(mqtt.Client):
             if self._transport != "tcp" or not self._ssl or self._get_proxy():
                 raise
             LOG.warning("MQTT connection to %s failed (%s); trying configured IP", self._host, error)
+            conn_kwargs = {"timeout": self._connect_timeout}
+            if getattr(self, "_bind_address", "") or getattr(self, "_bind_port", 0):
+                conn_kwargs["source_address"] = (self._bind_address, self._bind_port)
             tcp_socket = socket.create_connection(
                 (self.fallback_ip, self._port),
-                timeout=self._connect_timeout,
-                source_address=(self._bind_address, self._bind_port),
+                **conn_kwargs,
             )
             try:
                 # Paho uses self._host for SNI and certificate hostname checks.

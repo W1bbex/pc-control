@@ -49,7 +49,7 @@ def get_top_processes(limit: int = 10, sample_delay: float = 0.7) -> list[dict]:
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
 
-    time.sleep(sample_delay)
+    time.sleep(max(0.0, float(sample_delay)))
 
     processes = []
     cpu_count = max(1, psutil.cpu_count() or 1)
@@ -140,6 +140,17 @@ def run_shell_command(
         try:
             proc.wait(timeout=timeout_s)
         except subprocess.TimeoutExpired:
+            if os.name == "nt" and getattr(proc, "pid", None):
+                try:
+                    subprocess.run(
+                        ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=3,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
+                except Exception:
+                    pass
             try:
                 proc.kill()
             except Exception:
@@ -223,8 +234,11 @@ def kill_process_by_name(
         raise PermissionError("Protected Windows process")
 
     killed = []
+    self_pid = os.getpid()
     for process in psutil.process_iter(["pid", "name"]):
         try:
+            if process.info["pid"] == self_pid:
+                continue
             if (process.info["name"] or "").lower() == normalized:
                 process.terminate()
                 killed.append(process.info["pid"])
