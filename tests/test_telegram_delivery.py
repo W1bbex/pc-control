@@ -356,3 +356,27 @@ def test_telegram_ui_answer_callback_truncates_long_toast():
     payload = bot_api.call.call_args[0][1]
     assert len(payload["text"]) <= 200
     assert payload["text"].endswith("...")
+
+
+def test_telegram_delivery_reentrant_run_outside_event_context_does_not_deadlock():
+    from vds_bot.telegram_delivery import TelegramDelivery
+
+    delivery = TelegramDelivery(workers=2)
+    try:
+        res = delivery.run(123, lambda: delivery.run(123, lambda: "nested-ok"))
+        assert res == "nested-ok"
+    finally:
+        delivery.close(timeout=2.0)
+
+
+def test_telegram_ui_call_raw_rejects_non_dict_json():
+    api = TelegramBotApi("123:TOKEN")
+    try:
+        bad_resp = MagicMock(status_code=200)
+        bad_resp.json.return_value = ["unexpected-list"]
+        with patch.object(api.session, "post", return_value=bad_resp):
+            assert api.call("getMe") is None
+            res = api.call_raw("getMe")
+            assert res["ok"] is False
+    finally:
+        api.close_sessions()

@@ -130,7 +130,7 @@ class MonitoringManager:
                 for key in ("cpu", "gpu", "memory", "disks", "sensors", "network"):
                     if key in telemetry_data and telemetry_data[key]:
                         merged[key] = telemetry_data[key]
-                if telemetry_data.get("uptime_seconds"):
+                if telemetry_data.get("uptime_seconds") is not None:
                     merged["uptime_seconds"] = telemetry_data["uptime_seconds"]
                 merged["ts"] = telemetry_data.get("ts") or int(now)
                 self.latest_telemetry = merged
@@ -246,6 +246,8 @@ class MonitoringManager:
         disks = telem.get("disks") or []
         if isinstance(disks, list):
             for d in disks:
+                if not isinstance(d, dict):
+                    continue
                 dev = str(d.get("drive", "") or d.get("device", "") or d.get("mountpoint", "")).lower()
                 if dev.startswith(("/", "/dev/")):
                     return "linux"

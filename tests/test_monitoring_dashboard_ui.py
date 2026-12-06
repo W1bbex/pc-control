@@ -921,3 +921,45 @@ def test_power_ui_get_unlock_failed_markup_escapes_html():
     assert "&lt;script&gt;" in text
     assert "&lt;b&gt;XSS&lt;/b&gt;" in text
     assert "<script>" not in text
+
+
+def test_antigravity_card_handles_null_accounts_bad_reset_time_and_overflow():
+    from vds_bot.routers.antigravity_router import route_antigravity_callback
+    from vds_bot.ui_markups import UiMarkupsMixin
+    from vds_bot.ui_templates import UiTemplatesMixin
+
+    tmpl = UiTemplatesMixin()
+    assert "Список аккаунтов пуст" in tmpl.antigravity_card_text({"accounts": None})
+
+    text = tmpl.antigravity_card_text({
+        "accounts": [
+            {
+                "id": "a0",
+                "email": "a0@example.com",
+                "name": "Active",
+                "is_active": True,
+                "reset_time": 12345,
+                "quota_groups": [{"display_name": "G1", "buckets": [{"percentage": "bad"}]}],
+            }
+        ],
+        "active": {
+            "email": "a0@example.com",
+            "name": "Active",
+            "reset_time": 12345,
+            "quota_groups": [{"display_name": "G1", "buckets": [{"percentage": "bad"}]}],
+        },
+        "is_running": True,
+    })
+    assert "12345" in text
+
+    markups = UiMarkupsMixin()
+    many_accounts = [{"id": f"id{i}", "email": f"u{i}@ex.com", "min_quota": 50} for i in range(30)]
+    kb = markups.antigravity_card_markup({"accounts": many_accounts})["inline_keyboard"]
+    assert any(b.get("callback_data") == "ag_overflow_info" for row in kb for b in row)
+
+    app = MagicMock()
+    assert route_antigravity_callback(app, "ag_overflow_info", 123, 1, "cb1") is True
+    assert "25" in app.ui.answer_callback.call_args[0][1]
+
+    stealth_kb = markups.stealth_menu_markup(active=True)["inline_keyboard"]
+    assert stealth_kb[-1][0]["callback_data"] == "power_menu"

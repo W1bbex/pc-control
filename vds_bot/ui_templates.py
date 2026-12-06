@@ -3,6 +3,7 @@
 
 import html
 import logging
+import math
 
 try:
     from .ui_icons import (
@@ -20,6 +21,20 @@ except ImportError:
 LOG = logging.getLogger("pc-control-bot.ui_templates")
 
 
+def _safe_finite_float(val, default=0.0):
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        parsed = float(val)
+    except (TypeError, ValueError):
+        return default
+    return parsed if math.isfinite(parsed) else default
+
+
+def _safe_emoji_attr(val):
+    return html.escape(str(val), quote=True)
+
+
 class UiTemplatesMixin(UiMarkupsMixin):
     def player_card_text(self, media_state):
         if not media_state or not media_state.get("active"):
@@ -27,8 +42,8 @@ class UiTemplatesMixin(UiMarkupsMixin):
 
         title = media_state.get("title") or "Неизвестный трек"
         artist = media_state.get("artist") or "Неизвестный исполнитель"
-        pos = float(media_state.get("position") or 0.0)
-        dur = float(media_state.get("duration") or 0.0)
+        pos = _safe_finite_float(media_state.get("position"), 0.0)
+        dur = _safe_finite_float(media_state.get("duration"), 0.0)
         is_playing = media_state.get("is_playing", False)
         icons = dict(DEFAULT_PLAYER_ICONS)
         if media_state and media_state.get("ui_icons"):
@@ -36,14 +51,14 @@ class UiTemplatesMixin(UiMarkupsMixin):
 
         tag_note = icons.get("tag_note")
         tag_artist = icons.get("tag_artist")
-        note_badge = f'<tg-emoji emoji-id="{tag_note}">🎵</tg-emoji> ' if tag_note else ""
+        note_badge = f'<tg-emoji emoji-id="{_safe_emoji_attr(tag_note)}">🎵</tg-emoji> ' if tag_note else ""
 
         # Artist Avatar: Use artist circular avatar custom emoji if available, fallback to white headphone tag
         artist_avatar_id = media_state.get("artist_avatar_id") if media_state else None
         if artist_avatar_id:
-            artist_badge = f'<tg-emoji emoji-id="{artist_avatar_id}">👤</tg-emoji> '
+            artist_badge = f'<tg-emoji emoji-id="{_safe_emoji_attr(artist_avatar_id)}">👤</tg-emoji> '
         elif tag_artist:
-            artist_badge = f'<tg-emoji emoji-id="{tag_artist}">🎧</tg-emoji> '
+            artist_badge = f'<tg-emoji emoji-id="{_safe_emoji_attr(tag_artist)}">🎧</tg-emoji> '
         else:
             artist_badge = ""
 
@@ -74,7 +89,7 @@ class UiTemplatesMixin(UiMarkupsMixin):
         dur_str = format_time(display_dur) if display_dur > 0 else "--:--"
 
         tag_dot = icons.get("tag_slider_dot") or ICONS.get("dot", "5330193051585391352")
-        dot = f'<tg-emoji emoji-id="{tag_dot}">⚪</tg-emoji>'
+        dot = f'<tg-emoji emoji-id="{_safe_emoji_attr(tag_dot)}">⚪</tg-emoji>'
 
         bar_len = 12
         if display_dur > 0:
@@ -89,7 +104,7 @@ class UiTemplatesMixin(UiMarkupsMixin):
         btn_pause = icons.get("btn_pause") or ICONS.get("pause", "5330570905628222348")
         status_eid = (btn_play if is_playing else btn_pause) or icons.get("tag_status_play" if is_playing else "tag_status_pause")
         if status_eid:
-            status_badge = f'<tg-emoji emoji-id="{status_eid}">{"▶️" if is_playing else "⏸"}</tg-emoji>'
+            status_badge = f'<tg-emoji emoji-id="{_safe_emoji_attr(status_eid)}">{"▶️" if is_playing else "⏸"}</tg-emoji>'
         else:
             status_badge = "▶️" if is_playing else "⏸"
 
@@ -105,12 +120,20 @@ class UiTemplatesMixin(UiMarkupsMixin):
         text = self.player_card_text(media_state)
         if len(text) <= 1024:
             return text
-        # Trim overlong custom emoji / metadata gracefully while preserving HTML validity
+        # Trim raw title/artist progressively BEFORE HTML escaping/wrapping so tags never break.
+        raw_title = str((media_state or {}).get("title") or "").strip()
+        raw_artist = str((media_state or {}).get("artist") or "").strip()
+        for t_limit, a_limit in ((60, 50), (36, 30), (20, 16), (8, 8)):
+            trimmed_state = dict(media_state or {})
+            trimmed_state["title"] = (raw_title[: t_limit - 1] + "…") if len(raw_title) > t_limit else raw_title
+            trimmed_state["artist"] = (raw_artist[: a_limit - 1] + "…") if len(raw_artist) > a_limit else raw_artist
+            text = self.player_card_text(trimmed_state)
+            if len(text) <= 1024:
+                return text
         trimmed_state = dict(media_state or {})
-        trimmed_state["title"] = str(trimmed_state.get("title") or "")[:60]
-        trimmed_state["artist"] = str(trimmed_state.get("artist") or "")[:50]
-        text = self.player_card_text(trimmed_state)
-        return text[:1024]
+        trimmed_state["title"] = ""
+        trimmed_state["artist"] = ""
+        return self.player_card_text(trimmed_state)
 
     def activity_card_text(self, summary_data, date_str):
         safe_date = html.escape(str(date_str))
@@ -121,9 +144,9 @@ class UiTemplatesMixin(UiMarkupsMixin):
             app = str(item.get("app_name", "unknown"))
             if len(app) > 80:
                 app = app[:79] + "…"
-            dur = max(0.0, float(item.get("total_duration") or 0.0))
+            dur = max(0.0, _safe_finite_float(item.get("total_duration"), 0.0))
             eid = item.get("emoji_id")
-            emoji_tag = f'<tg-emoji emoji-id="{eid}">🪟</tg-emoji> ' if eid else "📱 "
+            emoji_tag = f'<tg-emoji emoji-id="{_safe_emoji_attr(eid)}">🪟</tg-emoji> ' if eid else "📱 "
             m = int(dur) // 60
             h = m // 60
             rem_m = m % 60
@@ -438,11 +461,12 @@ class UiTemplatesMixin(UiMarkupsMixin):
         )
 
     def antigravity_card_text(self, data: dict) -> str:
-        accounts = data.get("accounts", [])
-        active = data.get("active") or {}
-        is_running = data.get("is_running", False)
+        raw_accounts = data.get("accounts") if isinstance(data, dict) else None
+        accounts = raw_accounts if isinstance(raw_accounts, list) else []
+        active = (data.get("active") if isinstance(data, dict) else None) or {}
+        is_running = bool(data.get("is_running", False)) if isinstance(data, dict) else False
 
-        tag_ag = f'<tg-emoji emoji-id="{ICONS.get("apps")}">📱</tg-emoji> ' if ICONS.get("apps") else ""
+        tag_ag = f'<tg-emoji emoji-id="{_safe_emoji_attr(ICONS.get("apps"))}">📱</tg-emoji> ' if ICONS.get("apps") else ""
         lines = [
             f"{tag_ag}<b>Antigravity • Управление аккаунтами</b>\n",
         ]
@@ -455,7 +479,7 @@ class UiTemplatesMixin(UiMarkupsMixin):
         active_name = active.get("name") or "—"
         ide_status = "В сети (запущена)" if is_running else "Остановлена"
         reset_time = active.get("reset_time") or "—"
-        if reset_time and "T" in reset_time:
+        if isinstance(reset_time, str) and "T" in reset_time:
             # Format 2026-10-15T03:23:09Z -> 15.10 03:23 UTC
             try:
                 date_part, time_part = reset_time.split("T")
@@ -522,11 +546,13 @@ class UiTemplatesMixin(UiMarkupsMixin):
                 if not buckets:
                     continue
                 bucket_parts = []
-                min_grp_pct = min(float(b["percentage"]) for b in buckets)
+                pct_values = []
                 for b in buckets:
+                    pct_values.append(_safe_finite_float(b.get("percentage"), 0.0))
                     win = str(b.get("window") or b.get("bucket_id") or "").strip()
                     win_suffix = f" ({win})" if win else ""
                     bucket_parts.append(f"<b>{html.escape(str(b['percentage']))}%</b>{html.escape(win_suffix)}")
+                min_grp_pct = min(pct_values) if pct_values else 0.0
                 bar = "🟩" if min_grp_pct >= 50 else ("🟨" if min_grp_pct > 15 else "🟥")
                 group_lines.append((bar, g_name or "Группа", " • ".join(bucket_parts)))
             if group_lines:
@@ -538,8 +564,9 @@ class UiTemplatesMixin(UiMarkupsMixin):
 
         # Other available accounts summary
         others = [a for a in accounts if not a.get("is_active")]
+        other_lines = []
         if others:
-            lines.append(f"<b>Резервные аккаунты ({len(others)}):</b>")
+            other_lines.append(f"<b>Резервные аккаунты ({len(others)}):</b>")
             max_others = 20
             shown_others = others[:max_others]
             for i, o in enumerate(shown_others):
@@ -552,12 +579,29 @@ class UiTemplatesMixin(UiMarkupsMixin):
                     raw_opct = o.get("min_quota")
                     o_pct = 0 if raw_opct is None else raw_opct
                     quota_str = f"<b>{html.escape(str(o_pct))}%</b> квоты"
-                lines.append(f"{prefix} 👤 {html.escape(str(o_name))}: {quota_str}")
+                other_lines.append(f"{prefix} 👤 {html.escape(str(o_name))}: {quota_str}")
             if len(others) > max_others:
-                lines.append(f"└ <i>...и ещё {len(others) - max_others}</i>")
-            lines.append("")
+                other_lines.append(f"└ <i>...и ещё {len(others) - max_others}</i>")
+            other_lines.append("")
 
         footer = "<i>⚡ Выберите аккаунт ниже для мгновенного переключения:</i>"
+        base_len = sum(len(ln) + 1 for ln in lines) + len(footer)
+        if other_lines:
+            kept_others = list(other_lines)
+            while len(kept_others) > 2 and (base_len + sum(len(ln) + 1 for ln in kept_others) > 4000):
+                # Drop trailing account entry (and overflow/blank lines) cleanly rather than leaving orphaned headers
+                kept_others.pop()
+            if len(kept_others) <= 2 and (base_len + sum(len(ln) + 1 for ln in kept_others) > 4000):
+                kept_others = []
+            elif kept_others:
+                # Ensure the last account line uses └ rather than a dangling ├
+                for idx in range(len(kept_others) - 1, -1, -1):
+                    if kept_others[idx].startswith("├ "):
+                        kept_others[idx] = "└ " + kept_others[idx][2:]
+                        break
+                    if kept_others[idx].startswith("└ "):
+                        break
+            lines.extend(kept_others)
         while len(lines) > 2 and (sum(len(ln) + 1 for ln in lines) + len(footer) > 4000):
             lines.pop()
         lines.append(footer)

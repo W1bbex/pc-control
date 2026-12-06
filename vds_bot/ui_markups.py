@@ -253,7 +253,7 @@ class UiMarkupsMixin:
         return {
             "inline_keyboard": [
                 [toggle_btn],
-                self.back_button("menu"),
+                self.back_button("power_menu"),
             ]
         }
 
@@ -703,7 +703,8 @@ class UiMarkupsMixin:
         return base_name
 
     def antigravity_card_markup(self, data: dict) -> dict:
-        accounts = data.get("accounts", [])
+        raw_accounts = data.get("accounts") if isinstance(data, dict) else None
+        accounts = raw_accounts if isinstance(raw_accounts, list) else []
         rows = []
 
         refresh_icon = ICONS.get("refresh")
@@ -747,7 +748,7 @@ class UiMarkupsMixin:
         if len(accounts) > 25:
             rows.append([{
                 "text": f"📋 Показаны 25 из {len(accounts)} аккаунтов",
-                "callback_data": "ag_noop",
+                "callback_data": "ag_overflow_info",
             }])
 
         # 2. Auto-switch, Heal & Restart actions

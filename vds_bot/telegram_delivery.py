@@ -121,12 +121,19 @@ class TelegramDelivery:
         while not ready.wait(0.1):
             if result.done():
                 result.result()
+        prev_worker_chat = getattr(self._local, "worker_chat", None)
+        had_worker_chat = hasattr(self._local, "worker_chat")
+        self._local.worker_chat = chat_id
         try:
             value = operation()
             if callback:
                 callback(value)
             return value
         finally:
+            if had_worker_chat:
+                self._local.worker_chat = prev_worker_chat
+            elif hasattr(self._local, "worker_chat"):
+                del self._local.worker_chat
             finished.set()
 
     def close(self, timeout=8.0):

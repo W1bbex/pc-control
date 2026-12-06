@@ -188,6 +188,8 @@ class TelegramBotApi(UiTemplatesMixin):
             response = self.session.post(url, json=payload or {}, timeout=timeout)
             try:
                 data = response.json()
+                if not isinstance(data, dict):
+                    return {"ok": False, "description": f"Unexpected JSON type: {type(data).__name__}"}
                 return data
             except Exception:
                 return {"ok": False, "description": f"HTTP {response.status_code}"}
