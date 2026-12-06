@@ -127,11 +127,13 @@ jobs:
       - name: Run VDS bot and cross-platform tests
         run: |
           python -m pytest \
+            tests/test_auto_backup.py \
             tests/test_bot_instance_lock.py \
             tests/test_bot_runtime_and_routers.py \
             tests/test_codex_button.py \
             tests/test_command_failures.py \
             tests/test_console.py \
+            tests/test_core_portability.py \
             tests/test_deploy_vds.py \
             tests/test_emergency_and_launch_redesign.py \
             tests/test_esp_diagnostics.py \
@@ -143,11 +145,13 @@ jobs:
             tests/test_physical_interactive.py \
             tests/test_power_flow_and_scheduler.py \
             tests/test_power_router_ux.py \
+            tests/test_premium_checker.py \
             tests/test_request_correlation.py \
             tests/test_restore_release.py \
             tests/test_shutdown_and_screenshot.py \
             tests/test_telegram_delivery.py \
-            tests/test_vds_history.py -q --cov=vds_bot --cov-report=term-missing:skip-covered
+            tests/test_vds_history.py \
+            tests/test_workspace_minimize_ack.py -q --cov=vds_bot --cov-report=term-missing:skip-covered
 
   esp8266:
     runs-on: ubuntu-latest
