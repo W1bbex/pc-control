@@ -1,5 +1,8 @@
+import hashlib
+import io
 import json
 import logging
+import tarfile
 from unittest.mock import MagicMock, patch
 from zipfile import ZipFile
 
@@ -59,14 +62,89 @@ def test_auto_backup_refuses_partial_backup_on_vds_failure(tmp_path, monkeypatch
 
     backups = tmp_path / "backups"
     logs_dir = tmp_path / "logs"
+    local_file = tmp_path / "test.py"
+    local_file.write_text("print(1)\n", encoding="utf-8")
+    monkeypatch.setattr(auto_backup, "BASE_DIR", tmp_path)
     monkeypatch.setattr(auto_backup, "BACKUPS_DIR", backups)
     monkeypatch.setattr(auto_backup, "STATE_FILE", backups / ".backup_state.json")
     monkeypatch.setattr(auto_backup, "LOGS_DIR", logs_dir)
     monkeypatch.setattr(auto_backup, "LOG_FILE", logs_dir / "auto_backup.log")
 
     with patch("scripts.auto_backup.collect_vds_code_files", side_effect=RuntimeError("VDS SSH down")), \
-         patch("scripts.auto_backup.collect_local_code_files", return_value={"test.py": b"print(1)"}):
+         patch("scripts.auto_backup.collect_local_code_files", return_value=[local_file]):
         exit_code = auto_backup.run_backup(force=False, dry_run=False, skip_vds=False, scheduled=False)
         assert exit_code == 1
     assert "telegram_delivery.py" in auto_backup.VDS_MANIFEST_FILES
     assert "core/premium_checker.py" in auto_backup.VDS_MANIFEST_FILES
+
+
+def test_collect_vds_code_files_rejects_partial_vds_fetch(tmp_path, monkeypatch):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name, body in (("bot.py", b"print('bot')\n"), ("monitoring.py", b"print('mon')\n")):
+            info = tarfile.TarInfo(name=name)
+            info.size = len(body)
+            tar.addfile(info, io.BytesIO(body))
+
+    partial_proc = MagicMock(returncode=0, stdout=buf.getvalue(), stderr=b"")
+    logger = logging.getLogger(__name__)
+    with patch.object(auto_backup.subprocess, "run", return_value=partial_proc), \
+         patch.object(auto_backup, "run_ssh_command", return_value=(1, "", "ssh closed")):
+        assert auto_backup.collect_vds_code_files(logger) == {}
+
+    backups = tmp_path / "backups"
+    backups.mkdir(parents=True, exist_ok=True)
+    state_file = backups / ".backup_state.json"
+    prev_state = {"combined_sha256": "prev", "files": {"vds:bot.py": {"size": 1, "sha256": "prev"}}}
+    state_file.write_text(json.dumps(prev_state), encoding="utf-8")
+
+    logs_dir = tmp_path / "logs"
+    (tmp_path / "agent.py").write_text("value = 1\n", encoding="utf-8")
+    monkeypatch.setattr(auto_backup, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(auto_backup, "BACKUPS_DIR", backups)
+    monkeypatch.setattr(auto_backup, "STATE_FILE", state_file)
+    monkeypatch.setattr(auto_backup, "LOGS_DIR", logs_dir)
+    monkeypatch.setattr(auto_backup, "LOG_FILE", logs_dir / "auto_backup.log")
+    monkeypatch.setattr(auto_backup, "setup_logger", lambda _scheduled=False: logger)
+
+    with patch.object(auto_backup, "collect_vds_code_files", return_value={"bot.py": b"partial"}):
+        assert auto_backup.run_backup(force=False, skip_vds=False) == 1
+        assert json.loads(state_file.read_text(encoding="utf-8")) == prev_state
+
+        assert auto_backup.run_backup(force=True, skip_vds=False) == 0
+        assert json.loads(state_file.read_text(encoding="utf-8")) == prev_state
+
+
+def test_local_backup_manifest_matches_zip_bytes_even_if_file_mutates(tmp_path, monkeypatch):
+    backups = tmp_path / "backups"
+    logs_dir = tmp_path / "logs"
+    agent_file = tmp_path / "agent.py"
+    agent_file.write_bytes(b"version_1\n")
+    (tmp_path / "config.example.json").write_bytes(b"{}\n")
+
+    monkeypatch.setattr(auto_backup, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(auto_backup, "BACKUPS_DIR", backups)
+    monkeypatch.setattr(auto_backup, "STATE_FILE", backups / ".backup_state.json")
+    monkeypatch.setattr(auto_backup, "LOGS_DIR", logs_dir)
+    monkeypatch.setattr(auto_backup, "LOG_FILE", logs_dir / "auto_backup.log")
+    monkeypatch.setattr(auto_backup, "setup_logger", lambda _scheduled=False: logging.getLogger(__name__))
+
+    orig_compare = auto_backup.compare_manifests
+
+    def mutate_before_archive(current, previous):
+        agent_file.write_bytes(b"mutated_version_2_diff_len\n")
+        return orig_compare(current, previous)
+
+    monkeypatch.setattr(auto_backup, "compare_manifests", mutate_before_archive)
+    assert auto_backup.run_backup(skip_vds=True) == 0
+
+    archive_path, = backups.glob("pc_control_backup_*.zip")
+    with ZipFile(archive_path) as archive:
+        manifest = json.loads(archive.read("backup_manifest.json"))
+        assert archive.read("local/agent.py") == b"version_1\n"
+        for key, meta in manifest["files"].items():
+            assert key.startswith("local:")
+            rel = key[len("local:"):]
+            content = archive.read(f"local/{rel}")
+            assert hashlib.sha256(content).hexdigest() == meta["sha256"]
+            assert len(content) == meta["size"]

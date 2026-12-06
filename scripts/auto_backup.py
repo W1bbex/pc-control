@@ -93,8 +93,6 @@ VDS_MANIFEST_FILES = [
     "ui_templates.py",
     "workspace_runner.py",
     "requirements.txt",
-    "pc-control-bot.env.example",
-    "pc-control-bot.service",
     "resources/icons.json",
     "core/__init__.py",
     "core/premium_checker.py",
@@ -107,6 +105,11 @@ VDS_MANIFEST_FILES = [
     "routers/power_router.py",
     "routers/workspace_router.py",
     "routers/antigravity_router.py",
+]
+
+VDS_OPTIONAL_FILES = [
+    "pc-control-bot.env.example",
+    "pc-control-bot.service",
 ]
 
 MAX_BACKUP_RETENTION = 12  # Keep last 12 weekly archives
@@ -182,13 +185,14 @@ def run_ssh_command(cmd: str, timeout: int = 15) -> tuple[int, str, str]:
 def collect_vds_code_files(logger: logging.Logger) -> dict[str, bytes]:
     logger.info("Connecting to VDS (%s) to fetch live production code in single batch...", VDS_HOST)
     vds_files: dict[str, bytes] = {}
+    all_targets = [*VDS_MANIFEST_FILES, *VDS_OPTIONAL_FILES]
 
     # 1. Batch fetch via single SSH command and compressed tar stream
     try:
         kwargs = {}
         if sys.platform == "win32":
             kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-        file_args = " ".join(VDS_MANIFEST_FILES)
+        file_args = " ".join(all_targets)
         remote_cmd = f"tar --ignore-failed-read -czf - -C {REMOTE_VDS_DIR} {file_args} 2>/dev/null"
         proc = subprocess.run(
             ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", VDS_HOST, remote_cmd],
@@ -212,32 +216,64 @@ def collect_vds_code_files(logger: logging.Logger) -> dict[str, bytes]:
     except Exception as e:
         logger.warning("Single-batch fetch failed: %s. Falling back to per-file fetch...", e)
 
-    # 2. Fallback if single batch returned no files
-    if not vds_files:
-        for fn in VDS_MANIFEST_FILES:
-            code, stdout, stderr = run_ssh_command(f"cat {REMOTE_VDS_DIR}/{fn} 2>/dev/null", timeout=10)
-            if code == 0 and stdout is not None:
-                vds_files[fn] = stdout.encode("utf-8")
-                logger.debug("Fetched remote %s (%d bytes)", fn, len(stdout))
-            else:
-                logger.debug("Remote file %s not present on VDS", fn)
+    # 2. Fallback for missing required files (and optional files only if batch yielded nothing)
+    missing_required = [fn for fn in VDS_MANIFEST_FILES if fn not in vds_files]
+    fallback_targets = missing_required if vds_files else all_targets
+    for fn in fallback_targets:
+        code, stdout, _stderr = run_ssh_command(f"cat {REMOTE_VDS_DIR}/{fn} 2>/dev/null", timeout=10)
+        if code == 0 and stdout is not None:
+            vds_files[fn] = stdout.encode("utf-8")
+            logger.debug("Fetched remote %s (%d bytes)", fn, len(stdout))
+        else:
+            logger.debug("Remote file %s not present on VDS", fn)
+
+    still_missing = [fn for fn in VDS_MANIFEST_FILES if fn not in vds_files]
+    if still_missing:
+        logger.error(
+            "Incomplete VDS backup: missing %d/%d required files (%s)",
+            len(still_missing),
+            len(VDS_MANIFEST_FILES),
+            ", ".join(still_missing[:10]),
+        )
+        return {}
 
     logger.info("Fetched %d files from VDS production.", len(vds_files))
     return vds_files
 
 
-def build_manifest(local_files: list[Path], vds_files: dict[str, bytes], base_path: Path) -> dict:
+def read_local_code_files(
+    local_files: list[Path],
+    base_path: Path,
+    logger: logging.Logger | None = None,
+) -> dict[str, bytes]:
+    blobs: dict[str, bytes] = {}
+    for fp in local_files:
+        rel = str(fp.relative_to(base_path)).replace("\\", "/")
+        try:
+            blobs[rel] = fp.read_bytes()
+        except Exception as exc:
+            if logger is not None:
+                logger.warning("Skipping unreadable local file %s: %s", rel, exc)
+    return {k: blobs[k] for k in sorted(blobs)}
+
+
+def build_manifest(
+    local_files: list[Path] | dict[str, bytes],
+    vds_files: dict[str, bytes],
+    base_path: Path,
+) -> dict:
     file_map = {}
     total_bytes = 0
     tree_hasher = hashlib.sha256()
 
+    local_blobs = (
+        {k: local_files[k] for k in sorted(local_files)}
+        if isinstance(local_files, dict)
+        else read_local_code_files(local_files, base_path)
+    )
+
     # 1. Local files
-    for fp in local_files:
-        rel = str(fp.relative_to(base_path)).replace("\\", "/")
-        try:
-            content = fp.read_bytes()
-        except Exception:
-            continue
+    for rel, content in local_blobs.items():
         h = hashlib.sha256(content).hexdigest()
         size = len(content)
         total_bytes += size
@@ -305,7 +341,7 @@ def rotate_backups(backups_dir: Path, logger: logging.Logger, keep: int = MAX_BA
 
 def create_backup_archive(
     archive_path: Path,
-    local_files: list[Path],
+    local_files: list[Path] | dict[str, bytes],
     vds_files: dict[str, bytes],
     manifest: dict,
     base_path: Path,
@@ -318,10 +354,13 @@ def create_backup_archive(
     try:
         with zipfile.ZipFile(temp_path, mode="w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
             # 1. Local files
-            for fp in local_files:
-                rel = str(fp.relative_to(base_path)).replace("\\", "/")
-                arc_name = f"local/{rel}"
-                zf.write(fp, arcname=arc_name)
+            if isinstance(local_files, dict):
+                for rel, content in sorted(local_files.items()):
+                    zf.writestr(f"local/{rel}", content)
+            else:
+                for fp in local_files:
+                    rel = str(fp.relative_to(base_path)).replace("\\", "/")
+                    zf.write(fp, arcname=f"local/{rel}")
 
             # 2. VDS live production files
             for fn, content in vds_files.items():
@@ -347,7 +386,8 @@ def run_backup(force: bool = False, dry_run: bool = False, skip_vds: bool = Fals
 
     # 1. Collect local files
     local_files = collect_local_code_files(BASE_DIR)
-    logger.info("Indexed %d local source code files.", len(local_files))
+    local_blobs = read_local_code_files(local_files, BASE_DIR, logger)
+    logger.info("Indexed %d local source code files.", len(local_blobs))
 
     # 2. Collect VDS files
     vds_files: dict[str, bytes] = {}
@@ -355,9 +395,14 @@ def run_backup(force: bool = False, dry_run: bool = False, skip_vds: bool = Fals
     if not skip_vds:
         try:
             vds_files = collect_vds_code_files(logger)
-            if not vds_files:
+            missing_required = [fn for fn in VDS_MANIFEST_FILES if fn not in vds_files]
+            if not vds_files or missing_required:
                 vds_fetch_failed = True
-                logger.warning("VDS fetch returned 0 files. Treating as connection/sync failure.")
+                logger.warning(
+                    "VDS fetch incomplete (got %d files, missing %d required files). Treating as sync failure.",
+                    len(vds_files),
+                    len(missing_required),
+                )
         except Exception as e:
             vds_fetch_failed = True
             logger.warning("VDS fetch encountered an error: %s.", e)
@@ -372,8 +417,8 @@ def run_backup(force: bool = False, dry_run: bool = False, skip_vds: bool = Fals
         )
         return 1
 
-    # 3. Build current manifest
-    current_manifest = build_manifest(local_files, vds_files, BASE_DIR)
+    # 3. Build current manifest from the exact in-memory snapshot that will be archived
+    current_manifest = build_manifest(local_blobs, vds_files, BASE_DIR)
     current_size = current_manifest["total_code_bytes"]
     logger.info("Current total clean code size: %d bytes (%.2f KB) across %d files.",
                 current_size, current_size / 1024, current_manifest["total_files"])
@@ -412,10 +457,10 @@ def run_backup(force: bool = False, dry_run: bool = False, skip_vds: bool = Fals
     archive_name = f"pc_control_backup_{tag}.zip"
     archive_path = BACKUPS_DIR / archive_name
 
-    create_backup_archive(archive_path, local_files, vds_files, current_manifest, BASE_DIR, logger)
+    create_backup_archive(archive_path, local_blobs, vds_files, current_manifest, BASE_DIR, logger)
 
-    # 6. Update state file (skip if VDS fetch failed unexpectedly, and write atomically)
-    if skip_vds or vds_files:
+    # 6. Update state file (skip if VDS fetch failed/incomplete, and write atomically)
+    if skip_vds or not vds_fetch_failed:
         tmp_state = STATE_FILE.with_name(f".{STATE_FILE.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
         try:
             tmp_state.write_text(json.dumps(current_manifest, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -424,7 +469,7 @@ def run_backup(force: bool = False, dry_run: bool = False, skip_vds: bool = Fals
             tmp_state.unlink(missing_ok=True)
         logger.info("Updated backup state in %s", STATE_FILE.name)
     else:
-        logger.warning("Skipped overwriting %s because VDS fetch returned 0 files.", STATE_FILE.name)
+        logger.warning("Skipped overwriting %s because VDS fetch was incomplete.", STATE_FILE.name)
 
     # 7. Rotate old backups
     rotate_backups(BACKUPS_DIR, logger, keep=MAX_BACKUP_RETENTION)
