@@ -963,3 +963,63 @@ def test_antigravity_card_handles_null_accounts_bad_reset_time_and_overflow():
 
     stealth_kb = markups.stealth_menu_markup(active=True)["inline_keyboard"]
     assert stealth_kb[-1][0]["callback_data"] == "power_menu"
+
+
+def test_gateway_drops_retained_stale_telemetry_before_monitoring(tmp_path):
+    gw = MqttGateway.__new__(MqttGateway)
+    gw.health = HealthEngine()
+    gw._emit_health_state = lambda: None
+
+    manager = MonitoringManager(None, gw, history_db_path=tmp_path / "history.db")
+    gw._emit = lambda name, data: manager.process_telemetry(data) if name == "telemetry" else None
+
+    stale_ts = time.time() - 3600.0
+    msg = SimpleNamespace(
+        topic=TOPIC_TELEMETRY,
+        payload=json.dumps({"ts": stale_ts, "boot_id": "old-boot", "cpu": {"temp_c": 99}}).encode("utf-8"),
+        retain=True,
+    )
+    gw._on_message(None, None, msg)
+
+    assert gw.health.get_status("telemetry") == "stale"
+    assert manager.latest_telemetry is None
+    assert manager.latest_received_at == 0.0
+    assert manager.telemetry_age() is None
+
+
+def test_gateway_drops_pre_shutdown_telemetry_and_fresh_retained_preserves_age(tmp_path):
+    gw = MqttGateway.__new__(MqttGateway)
+    gw.health = HealthEngine()
+    gw._emit_health_state = lambda: None
+    manager = MonitoringManager(None, gw, history_db_path=tmp_path / "history.db")
+    gw._emit = lambda name, data: manager.process_telemetry(data) if name == "telemetry" else None
+
+    now = time.time()
+    gw.health.set_graceful_shutdown(ts=now)
+    pre_shutdown_msg = SimpleNamespace(
+        topic=TOPIC_TELEMETRY,
+        payload=json.dumps({"ts": now - 5.0, "boot_id": "boot-1", "cpu": {"temp_c": 98}}).encode("utf-8"),
+        retain=True,
+    )
+    gw._on_message(None, None, pre_shutdown_msg)
+    assert manager.latest_telemetry is None
+
+    gw2 = MqttGateway.__new__(MqttGateway)
+    gw2.health = HealthEngine()
+    gw2._emit_health_state = lambda: None
+    manager2 = MonitoringManager(None, gw2, history_db_path=tmp_path / "history2.db")
+    gw2._emit = lambda name, data: manager2.process_telemetry(data) if name == "telemetry" else None
+
+    fresh_retained_ts = time.time() - 25.0
+    fresh_msg = SimpleNamespace(
+        topic=TOPIC_TELEMETRY,
+        payload=json.dumps({"ts": fresh_retained_ts, "boot_id": "boot-2", "cpu": {"load_percent": 15}}).encode("utf-8"),
+        retain=True,
+    )
+    gw2._on_message(None, None, fresh_msg)
+
+    assert gw2.health.get_status("telemetry") == "fresh"
+    assert manager2.latest_telemetry is not None
+    assert "_retained" not in manager2.latest_telemetry
+    age = manager2.telemetry_age()
+    assert age is not None and 24.0 <= age <= 35.0

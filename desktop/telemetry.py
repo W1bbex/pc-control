@@ -372,7 +372,7 @@ class TelemetryMixin:
             TOPIC_TELEMETRY,
             payload=payload,
             qos=0,
-            retain=True,
+            retain=False,
         )
 
     def publish_active_app_update(self, proc_name, emoji_id, title=None):
@@ -400,7 +400,7 @@ class TelemetryMixin:
                 self.last_telemetry["ts"] = now
                 payload = json.dumps(self.last_telemetry, ensure_ascii=False)
 
-            self.mqtt.publish(TOPIC_TELEMETRY, payload=payload, qos=0, retain=True)
+            self.mqtt.publish(TOPIC_TELEMETRY, payload=payload, qos=0, retain=False)
             LOG.info("Instant active app telemetry published: %s (title: %r, emoji: %s)", proc_name, title, emoji_id)
         except Exception:
             LOG.exception("Failed to publish instant active app telemetry")

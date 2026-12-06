@@ -116,23 +116,38 @@ class MonitoringManager:
         if not isinstance(telemetry_data, dict):
             return []
 
-        mode = telemetry_data.get("agent_mode", "desktop")
         now = time.time()
-        self.latest_received_at = now
+        if telemetry_data.get("_retained"):
+            telemetry_data = {k: v for k, v in telemetry_data.items() if k != "_retained"}
+            raw_ts = telemetry_data.get("ts", telemetry_data.get("timestamp"))
+            if raw_ts is None or isinstance(raw_ts, bool):
+                return []
+            try:
+                parsed_ts = float(raw_ts)
+            except (TypeError, ValueError):
+                return []
+            if not math.isfinite(parsed_ts) or parsed_ts <= 0 or (now - parsed_ts) > 45.0 or (now - parsed_ts) < -600.0:
+                return []
+            received_at = min(now, parsed_ts)
+        else:
+            received_at = now
+
+        mode = telemetry_data.get("agent_mode", "desktop")
+        self.latest_received_at = received_at
 
         if mode == "desktop":
-            self.latest_desktop_at = now
+            self.latest_desktop_at = received_at
             self.latest_telemetry = telemetry_data
         elif mode == "system":
             # If desktop agent has sent rich telemetry recently (<20s), preserve desktop session and GUI fields
-            if self.latest_telemetry and (now - getattr(self, "latest_desktop_at", 0.0)) < 20.0:
+            if self.latest_telemetry and (received_at - getattr(self, "latest_desktop_at", 0.0)) < 20.0:
                 merged = dict(self.latest_telemetry)
                 for key in ("cpu", "gpu", "memory", "disks", "sensors", "network"):
                     if key in telemetry_data and telemetry_data[key]:
                         merged[key] = telemetry_data[key]
                 if telemetry_data.get("uptime_seconds") is not None:
                     merged["uptime_seconds"] = telemetry_data["uptime_seconds"]
-                merged["ts"] = telemetry_data.get("ts") or int(now)
+                merged["ts"] = telemetry_data.get("ts") or int(received_at)
                 self.latest_telemetry = merged
             else:
                 self.latest_telemetry = telemetry_data

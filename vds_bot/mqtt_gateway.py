@@ -308,14 +308,27 @@ class MqttGateway:
         if topic in {TOPIC_TELEMETRY, TOPIC_TELEMETRY_LEGACY, TOPIC_SYSTEM_TELEMETRY}:
             try:
                 telemetry_data = json.loads(payload)
+                if not isinstance(telemetry_data, dict):
+                    raise ValueError("Telemetry payload must be a JSON object")
                 # Older agents only sent ``timestamp``. Accept both fields so
                 # valid telemetry is not downgraded to ``unknown`` while
                 # Windows agents are being rolled out.
                 ts = telemetry_data.get("ts", telemetry_data.get("timestamp"))
                 boot_id = telemetry_data.get("boot_id")
-                self.health.update("telemetry", "fresh", ts=ts, boot_id=boot_id, is_retained=message.retain)
+                accepted = self.health.update("telemetry", "fresh", ts=ts, boot_id=boot_id, is_retained=message.retain)
                 self._emit_health_state()
-                self._emit("telemetry", telemetry_data)
+                if accepted and self.health.get_status("telemetry") == "fresh":
+                    emitted_payload = telemetry_data
+                    if message.retain:
+                        emitted_payload = {**telemetry_data, "_retained": True}
+                    self._emit("telemetry", emitted_payload)
+                else:
+                    LOG.debug(
+                        "Ignoring stale/rejected telemetry on %s (retained=%s, status=%s)",
+                        topic,
+                        message.retain,
+                        self.health.get_status("telemetry"),
+                    )
             except Exception as e:
                 LOG.warning("Failed parsing telemetry on %s: %s", topic, e)
             return

@@ -693,6 +693,7 @@ def test_telemetry_concurrent_publish_and_active_app_update_without_deadlock():
     assert not errors
     assert ag.mqtt.publish.call_count == 4
     for call in ag.mqtt.publish.call_args_list:
+        assert call.kwargs["retain"] is False
         payload = json.loads(call.kwargs["payload"])
         assert "timestamp" in payload
 

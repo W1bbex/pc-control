@@ -517,7 +517,7 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
                                 TOPIC_TELEMETRY,
                                 json.dumps(telemetry, ensure_ascii=False),
                                 qos=0,
-                                retain=True,
+                                retain=False,
                             )
                         except Exception:
                             LOG.exception("System telemetry collection failed")
