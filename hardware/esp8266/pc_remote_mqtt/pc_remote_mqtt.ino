@@ -211,10 +211,14 @@ uint8_t physicalChecksum(const struct PhysicalConfig& config) {
   return value;
 }
 
-void savePhysicalConfig() {
+bool savePhysicalConfig() {
   physicalConfig.checksum = physicalChecksum(physicalConfig);
   EEPROM.put(0, physicalConfig);
-  EEPROM.commit();
+  bool ok = EEPROM.commit();
+  if (!ok) {
+    Serial.println("[EEPROM] Failed to commit physicalConfig");
+  }
+  return ok;
 }
 
 void loadPhysicalConfig() {
@@ -250,10 +254,14 @@ uint8_t ledChecksum(const struct LedConfig& config) {
   return value;
 }
 
-void saveLedConfig() {
+bool saveLedConfig() {
   ledConfig.checksum = ledChecksum(ledConfig);
   EEPROM.put(EEPROM_LED_OFFSET, ledConfig);
-  EEPROM.commit();
+  bool ok = EEPROM.commit();
+  if (!ok) {
+    Serial.println("[EEPROM] Failed to commit ledConfig");
+  }
+  return ok;
 }
 
 void loadLedConfig() {
@@ -653,17 +661,24 @@ void onMqttMessage(char* topic, byte* bytes, unsigned int length) {
   if (action == "SET_PHYSICAL_PASSWORD") {
     if (value.length() < PASSWORD_MIN_STEPS || value.length() > PASSWORD_MAX_STEPS) { publishAck(id, "invalid_password"); return; }
     for (uint8_t i = 0; i < value.length(); ++i) if (value[i] != 'C' && value[i] != 'H') { publishAck(id, "invalid_password"); return; }
+    PhysicalConfig prevConfig = physicalConfig;
     memset(&physicalConfig.password, 0, sizeof(physicalConfig.password));
     for (uint8_t i = 0; i < value.length(); ++i) physicalConfig.password[i] = value[i];
     physicalConfig.passwordLength = value.length(); physicalConfig.failedAttempts = 0; physicalConfig.locked = 0;
-    resetPhysicalAttempt(); savePhysicalConfig(); rememberCommandId(id); publishAck(id, "executed"); return;
+    if (!savePhysicalConfig()) { physicalConfig = prevConfig; publishAck(id, "eeprom_commit_failed"); return; }
+    resetPhysicalAttempt(); rememberCommandId(id); publishAck(id, "executed"); return;
   }
   if (action == "DELETE_PHYSICAL_PASSWORD") {
+    PhysicalConfig prevConfig = physicalConfig;
     memset(&physicalConfig.password, 0, sizeof(physicalConfig.password)); physicalConfig.passwordLength = 0; physicalConfig.failedAttempts = 0; physicalConfig.locked = 0;
-    resetPhysicalAttempt(); savePhysicalConfig(); rememberCommandId(id); publishAck(id, "executed"); return;
+    if (!savePhysicalConfig()) { physicalConfig = prevConfig; publishAck(id, "eeprom_commit_failed"); return; }
+    resetPhysicalAttempt(); rememberCommandId(id); publishAck(id, "executed"); return;
   }
   if (action == "UNLOCK_PHYSICAL_INPUT") {
-    physicalConfig.failedAttempts = 0; physicalConfig.locked = 0; resetPhysicalAttempt(); savePhysicalConfig(); rememberCommandId(id); publishAck(id, "executed"); return;
+    PhysicalConfig prevConfig = physicalConfig;
+    physicalConfig.failedAttempts = 0; physicalConfig.locked = 0;
+    if (!savePhysicalConfig()) { physicalConfig = prevConfig; publishAck(id, "eeprom_commit_failed"); return; }
+    resetPhysicalAttempt(); rememberCommandId(id); publishAck(id, "executed"); return;
   }
   if (action == "START_PHYSICAL_RECORDING") {
     physicalRecording = true; physicalTestMode = false; recordedPasswordLength = 0; recordingLastEventMs = 0; recordingStartedMs = millis(); resetPhysicalAttempt();
@@ -685,8 +700,13 @@ void onMqttMessage(char* topic, byte* bytes, unsigned int length) {
   }
 
   if (action == "LED_ON") {
+    LedConfig prevLed = ledConfig;
     ledConfig.enabled = 1;
-    saveLedConfig();
+    if (!saveLedConfig()) {
+      ledConfig = prevLed;
+      publishAck(id, "eeprom_commit_failed");
+      return;
+    }
     setArgbWhite();
     rememberCommandId(id);
     publishAck(id, "executed");
@@ -694,8 +714,13 @@ void onMqttMessage(char* topic, byte* bytes, unsigned int length) {
   }
 
   if (action == "LED_OFF") {
+    LedConfig prevLed = ledConfig;
     ledConfig.enabled = 0;
-    saveLedConfig();
+    if (!saveLedConfig()) {
+      ledConfig = prevLed;
+      publishAck(id, "eeprom_commit_failed");
+      return;
+    }
     setArgbOff();
     rememberCommandId(id);
     publishAck(id, "executed");
@@ -705,9 +730,14 @@ void onMqttMessage(char* topic, byte* bytes, unsigned int length) {
   if (action == "LED_BRIGHTNESS") {
     int b = value.toInt();
     if (b > 0 && b <= 255) {
+      LedConfig prevLed = ledConfig;
+      ledConfig.brightness = (uint8_t)b;
+      if (!saveLedConfig()) {
+        ledConfig = prevLed;
+        publishAck(id, "eeprom_commit_failed");
+        return;
+      }
       argbBrightness = (uint8_t)b;
-      ledConfig.brightness = argbBrightness;
-      saveLedConfig();
       if (argbEnabled) setArgbWhite();
       rememberCommandId(id);
       publishAck(id, "executed");
@@ -731,14 +761,19 @@ void onMqttMessage(char* topic, byte* bytes, unsigned int length) {
       parseRgbComponent(value.substring(firstComma + 1, secondComma), g) &&
       parseRgbComponent(value.substring(secondComma + 1), b)
     ) {
-      argbR = r;
-      argbG = g;
-      argbB = b;
+      LedConfig prevLed = ledConfig;
       ledConfig.r = r;
       ledConfig.g = g;
       ledConfig.b = b;
       ledConfig.enabled = 1;
-      saveLedConfig();
+      if (!saveLedConfig()) {
+        ledConfig = prevLed;
+        publishAck(id, "eeprom_commit_failed");
+        return;
+      }
+      argbR = r;
+      argbG = g;
+      argbB = b;
       applyArgbColor(r, g, b);
       argbEnabled = true;
       rememberCommandId(id);
