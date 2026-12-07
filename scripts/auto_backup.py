@@ -245,6 +245,8 @@ def read_local_code_files(
     local_files: list[Path],
     base_path: Path,
     logger: logging.Logger | None = None,
+    *,
+    failed_files: list[str] | None = None,
 ) -> dict[str, bytes]:
     blobs: dict[str, bytes] = {}
     for fp in local_files:
@@ -252,9 +254,57 @@ def read_local_code_files(
         try:
             blobs[rel] = fp.read_bytes()
         except Exception as exc:
+            if failed_files is not None:
+                failed_files.append(rel)
             if logger is not None:
                 logger.warning("Skipping unreadable local file %s: %s", rel, exc)
     return {k: blobs[k] for k in sorted(blobs)}
+
+
+def verify_existing_backup_archive(
+    backups_dir: Path,
+    previous_manifest: dict,
+    logger: logging.Logger,
+) -> bool:
+    if not isinstance(previous_manifest, dict):
+        return False
+    prev_name = previous_manifest.get("archive_name")
+    candidate: Path | None = None
+    if isinstance(prev_name, str) and prev_name.strip():
+        try:
+            resolved_dir = backups_dir.resolve()
+            cand_path = (backups_dir / prev_name).resolve()
+            if cand_path.parent != resolved_dir or not cand_path.is_file():
+                logger.warning("Recorded backup archive is missing or invalid: %s", prev_name)
+                return False
+            candidate = cand_path
+        except Exception as exc:
+            logger.warning("Failed to resolve recorded backup archive %r: %s", prev_name, exc)
+            return False
+    else:
+        archives = sorted(backups_dir.glob("pc_control_backup_*.zip"), key=lambda p: p.stat().st_mtime)
+        if not archives:
+            logger.warning("No existing backup archives found in %s despite unchanged state.", backups_dir)
+            return False
+        candidate = archives[-1]
+
+    try:
+        with zipfile.ZipFile(candidate, "r") as zf:
+            bad_member = zf.testzip()
+            if bad_member is not None:
+                logger.warning("Existing backup archive %s is corrupted (first bad file: %s).", candidate.name, bad_member)
+                return False
+            if "backup_manifest.json" not in zf.namelist():
+                logger.warning("Existing backup archive %s is missing backup_manifest.json.", candidate.name)
+                return False
+            arc_manifest = json.loads(zf.read("backup_manifest.json").decode("utf-8"))
+            if not isinstance(arc_manifest, dict) or arc_manifest.get("combined_sha256") != previous_manifest.get("combined_sha256"):
+                logger.warning("Existing backup archive %s manifest hash mismatch.", candidate.name)
+                return False
+        return True
+    except Exception as exc:
+        logger.warning("Failed integrity check for existing backup archive %s: %s", candidate.name, exc)
+        return False
 
 
 def build_manifest(
@@ -386,8 +436,17 @@ def run_backup(force: bool = False, dry_run: bool = False, skip_vds: bool = Fals
 
     # 1. Collect local files
     local_files = collect_local_code_files(BASE_DIR)
-    local_blobs = read_local_code_files(local_files, BASE_DIR, logger)
+    local_read_failures: list[str] = []
+    local_blobs = read_local_code_files(local_files, BASE_DIR, logger, failed_files=local_read_failures)
+    local_fetch_failed = bool(local_read_failures)
     logger.info("Indexed %d local source code files.", len(local_blobs))
+    if local_fetch_failed and not force:
+        logger.error(
+            "Refusing to generate partial backup with %d unreadable local files (%s).",
+            len(local_read_failures),
+            ", ".join(local_read_failures[:10]),
+        )
+        return 1
 
     # 2. Collect VDS files
     vds_files: dict[str, bytes] = {}
@@ -434,9 +493,11 @@ def run_backup(force: bool = False, dry_run: bool = False, skip_vds: bool = Fals
     has_changed, changes, size_delta = compare_manifests(current_manifest, previous_manifest)
 
     if not has_changed and not force:
-        logger.info("✓ No code changes detected since last backup. SHA-256 tree matches exactly.")
-        logger.info("Backup skipped (archive not needed). Total code size unchanged: %.2f KB.", current_size / 1024)
-        return 0
+        if verify_existing_backup_archive(BACKUPS_DIR, previous_manifest, logger):
+            logger.info("✓ No code changes detected since last backup. SHA-256 tree matches exactly.")
+            logger.info("Backup skipped (archive not needed). Total code size unchanged: %.2f KB.", current_size / 1024)
+            return 0
+        logger.warning("State matches latest hash, but existing archive is missing or damaged; rebuilding backup.")
 
     if has_changed:
         sign = "+" if size_delta >= 0 else ""
@@ -452,15 +513,17 @@ def run_backup(force: bool = False, dry_run: bool = False, skip_vds: bool = Fals
         logger.info("[DRY-RUN] Archive creation skipped.")
         return 0
 
-    # 5. Create Archive
+    # 5. Create Archive (set archive_name BEFORE writing archive so zip manifest == state file)
     tag = datetime.now().strftime("%Y%m%d_%H%M%S")
     archive_name = f"pc_control_backup_{tag}.zip"
     archive_path = BACKUPS_DIR / archive_name
+    current_manifest["archive_name"] = archive_name
 
     create_backup_archive(archive_path, local_blobs, vds_files, current_manifest, BASE_DIR, logger)
 
-    # 6. Update state file (skip if VDS fetch failed/incomplete, and write atomically)
-    if skip_vds or not vds_fetch_failed:
+    # 6-7. Update state file and rotate backups ONLY when the snapshot is complete
+    is_complete_snapshot = (not local_fetch_failed) and (skip_vds or not vds_fetch_failed)
+    if is_complete_snapshot:
         tmp_state = STATE_FILE.with_name(f".{STATE_FILE.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
         try:
             tmp_state.write_text(json.dumps(current_manifest, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -468,11 +531,15 @@ def run_backup(force: bool = False, dry_run: bool = False, skip_vds: bool = Fals
         finally:
             tmp_state.unlink(missing_ok=True)
         logger.info("Updated backup state in %s", STATE_FILE.name)
+        rotate_backups(BACKUPS_DIR, logger, keep=MAX_BACKUP_RETENTION)
     else:
-        logger.warning("Skipped overwriting %s because VDS fetch was incomplete.", STATE_FILE.name)
-
-    # 7. Rotate old backups
-    rotate_backups(BACKUPS_DIR, logger, keep=MAX_BACKUP_RETENTION)
+        logger.warning(
+            "Skipped overwriting %s and rotating backups because snapshot was incomplete "
+            "(local_fetch_failed=%s, vds_fetch_failed=%s).",
+            STATE_FILE.name,
+            local_fetch_failed,
+            vds_fetch_failed,
+        )
 
     logger.info("=== PCControlAgent Code Backup Completed Successfully ===")
     return 0

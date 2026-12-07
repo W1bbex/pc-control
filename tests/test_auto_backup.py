@@ -3,6 +3,7 @@ import io
 import json
 import logging
 import tarfile
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 from zipfile import ZipFile
 
@@ -148,3 +149,78 @@ def test_local_backup_manifest_matches_zip_bytes_even_if_file_mutates(tmp_path, 
             content = archive.read(f"local/{rel}")
             assert hashlib.sha256(content).hexdigest() == meta["sha256"]
             assert len(content) == meta["size"]
+
+
+def test_run_backup_aborts_on_unreadable_local_file_and_protects_state_on_force(tmp_path, monkeypatch):
+    backups = tmp_path / "backups"
+    backups.mkdir(parents=True, exist_ok=True)
+    state_file = backups / ".backup_state.json"
+    prev_state = {"combined_sha256": "prev", "archive_name": "old.zip", "files": {"local:ok.py": {"size": 1, "sha256": "x"}}}
+    state_file.write_text(json.dumps(prev_state), encoding="utf-8")
+
+    (tmp_path / "ok.py").write_text("value = 1\n", encoding="utf-8")
+    (tmp_path / "locked.py").write_text("secret = 2\n", encoding="utf-8")
+
+    monkeypatch.setattr(auto_backup, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(auto_backup, "BACKUPS_DIR", backups)
+    monkeypatch.setattr(auto_backup, "STATE_FILE", state_file)
+    monkeypatch.setattr(auto_backup, "setup_logger", lambda _scheduled=False: logging.getLogger(__name__))
+
+    orig_read_bytes = Path.read_bytes
+
+    def fail_on_locked(self):
+        if self.name == "locked.py":
+            raise PermissionError("Access denied")
+        return orig_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", fail_on_locked)
+
+    assert auto_backup.run_backup(force=False, skip_vds=True) == 1
+    assert list(backups.glob("pc_control_backup_*.zip")) == []
+    assert json.loads(state_file.read_text(encoding="utf-8")) == prev_state
+
+    with patch.object(auto_backup, "rotate_backups") as mock_rotate:
+        assert auto_backup.run_backup(force=True, skip_vds=True) == 0
+
+    mock_rotate.assert_not_called()
+    assert len(list(backups.glob("pc_control_backup_*.zip"))) == 1
+    assert json.loads(state_file.read_text(encoding="utf-8")) == prev_state
+
+
+def test_run_backup_rebuilds_when_recorded_archive_is_missing_or_corrupt(tmp_path, monkeypatch):
+    backups = tmp_path / "backups"
+    (tmp_path / "agent.py").write_text("value = 1\n", encoding="utf-8")
+    monkeypatch.setattr(auto_backup, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(auto_backup, "BACKUPS_DIR", backups)
+    monkeypatch.setattr(auto_backup, "STATE_FILE", backups / ".backup_state.json")
+    monkeypatch.setattr(auto_backup, "setup_logger", lambda _scheduled=False: logging.getLogger(__name__))
+
+    with patch.object(auto_backup, "create_backup_archive", wraps=auto_backup.create_backup_archive) as mock_create:
+        assert auto_backup.run_backup(skip_vds=True) == 0
+        assert mock_create.call_count == 1
+
+        state = json.loads((backups / ".backup_state.json").read_text(encoding="utf-8"))
+        recorded_arc = backups / state["archive_name"]
+        assert recorded_arc.is_file()
+
+        # Healthy archive with unchanged hashes skips rebuild
+        assert auto_backup.run_backup(skip_vds=True) == 0
+        assert mock_create.call_count == 1
+
+        # Missing archive triggers rebuild even when hashes match
+        recorded_arc.unlink()
+        assert auto_backup.run_backup(skip_vds=True) == 0
+        assert mock_create.call_count == 2
+        state_after_missing = json.loads((backups / ".backup_state.json").read_text(encoding="utf-8"))
+        rebuilt_arc = backups / state_after_missing["archive_name"]
+        with ZipFile(rebuilt_arc) as zf:
+            assert zf.testzip() is None
+
+        # Corrupt archive triggers rebuild even when hashes match
+        rebuilt_arc.write_bytes(b"corrupted zip bytes")
+        assert auto_backup.run_backup(skip_vds=True) == 0
+        assert mock_create.call_count == 3
+        state_after_corrupt = json.loads((backups / ".backup_state.json").read_text(encoding="utf-8"))
+        healed_arc = backups / state_after_corrupt["archive_name"]
+        with ZipFile(healed_arc) as zf:
+            assert zf.testzip() is None
