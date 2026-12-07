@@ -285,6 +285,8 @@ class PcControlBotApp:
         self.pending_activity_chat_id = None
         self.pending_activity_msg_id = None
         self.pending_activity_req_id = None
+        self._chart_render_lock = threading.Lock()
+        self._chart_render_slots = {}
         self.active_main_menu_message_id = None
         self.current_menu_view = "main"
         self.last_dashboard_auto_refresh = 0.0

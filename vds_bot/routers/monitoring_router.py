@@ -35,6 +35,33 @@ except ImportError:
     from telegram_ui import ICONS
 
 LOG = logging.getLogger("pc-control-bot.routers.monitoring")
+_CHART_INIT_LOCK = threading.Lock()
+
+
+def _get_chart_render_state(app):
+    lock = getattr(app, "_chart_render_lock", None)
+    slots = getattr(app, "_chart_render_slots", None)
+    if (
+        isinstance(slots, dict)
+        and lock is not None
+        and hasattr(lock, "__enter__")
+        and type(lock).__name__ != "MagicMock"
+    ):
+        return lock, slots
+    with _CHART_INIT_LOCK:
+        lock = getattr(app, "_chart_render_lock", None)
+        slots = getattr(app, "_chart_render_slots", None)
+        if not (
+            isinstance(slots, dict)
+            and lock is not None
+            and hasattr(lock, "__enter__")
+            and type(lock).__name__ != "MagicMock"
+        ):
+            lock = threading.Lock()
+            slots = {}
+            app._chart_render_lock = lock
+            app._chart_render_slots = slots
+        return lock, slots
 
 
 def route_monitoring_callback(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
@@ -198,37 +225,91 @@ def route_monitoring_callback(app, data: str, chat_id: int, message_id: int, cal
         seconds, title = periods[period]
         app.ui.answer_callback(callback_id, "Строю график...")
 
+        chart_lock, chart_slots = _get_chart_render_state(app)
+        spawn_worker = False
+        worker_token = object()
+        with chart_lock:
+            slot = chart_slots.get(chat_id)
+            if slot is None:
+                slot = {"active": False, "seq": 0, "pending": None, "worker": None}
+                chart_slots[chat_id] = slot
+            slot["seq"] += 1
+            req_seq = slot["seq"]
+            slot["pending"] = (req_seq, seconds, title, message_id)
+            if not slot["active"]:
+                slot["active"] = True
+                slot["worker"] = worker_token
+                spawn_worker = True
+
+        if not spawn_worker:
+            return True
+
         def _build_and_send_chart():
             try:
-                chart_bytes, count = app.monitoring.history.render_chart(seconds, title)
-            except ValueError:
-                app.ui.send_message(
-                    chat_id,
-                    "<b>📈 Графики</b>\n\nНедостаточно данных: подожди, пока агент соберёт хотя бы две точки телеметрии.",
-                    reply_markup=app.ui.history_menu_markup(),
-                    message_id=message_id,
-                )
-                return
-            except Exception:
-                LOG.exception("Could not render telemetry chart")
-                app.ui.send_message(
-                    chat_id,
-                    "<b>📈 Графики</b>\n\nНе удалось построить график. Состояние ПК продолжает работать.",
-                    reply_markup=app.ui.history_menu_markup(),
-                    message_id=message_id,
-                )
-                return
-            res = app.ui.send_photo(chat_id, chart_bytes, filename="chart.png", caption=f"<b>📈 Телеметрия за {title}</b>\nТочек: {count}")
-            if not res or not isinstance(res, dict) or not res.get("message_id"):
-                LOG.warning("Failed to deliver telemetry chart photo to chat_id=%s", chat_id)
-                app.ui.send_message(
-                    chat_id,
-                    "<b>Графики</b>\n\nНе удалось отправить график. Попробуй ещё раз.",
-                    reply_markup=app.ui.history_menu_markup(),
-                    message_id=message_id,
-                )
+                while True:
+                    with chart_lock:
+                        req = slot.get("pending")
+                        slot["pending"] = None
+                        if req is None:
+                            slot["active"] = False
+                            if slot.get("worker") is worker_token:
+                                slot["worker"] = None
+                            return
+                        cur_seq, cur_seconds, cur_title, cur_msg_id = req
 
-        threading.Thread(target=_build_and_send_chart, daemon=True, name="chart-renderer").start()
+                    chart_bytes = None
+                    count = 0
+                    err_text = None
+                    try:
+                        chart_bytes, count = app.monitoring.history.render_chart(cur_seconds, cur_title)
+                    except ValueError:
+                        err_text = "<b>📈 Графики</b>\n\nНедостаточно данных: подожди, пока агент соберёт хотя бы две точки телеметрии."
+                    except Exception:
+                        LOG.exception("Could not render telemetry chart")
+                        err_text = "<b>📈 Графики</b>\n\nНе удалось построить график. Состояние ПК продолжает работать."
+
+                    with chart_lock:
+                        is_latest = (slot["seq"] == cur_seq)
+                    if not is_latest:
+                        continue
+
+                    if err_text is not None:
+                        app.ui.send_message(
+                            chat_id,
+                            err_text,
+                            reply_markup=app.ui.history_menu_markup(),
+                            message_id=cur_msg_id,
+                        )
+                        continue
+
+                    res = app.ui.send_photo(
+                        chat_id,
+                        chart_bytes,
+                        filename="chart.png",
+                        caption=f"<b>📈 Телеметрия за {cur_title}</b>\nТочек: {count}",
+                    )
+                    if not res or not isinstance(res, dict) or not res.get("message_id"):
+                        LOG.warning("Failed to deliver telemetry chart photo to chat_id=%s", chat_id)
+                        app.ui.send_message(
+                            chat_id,
+                            "<b>Графики</b>\n\nНе удалось отправить график. Попробуй ещё раз.",
+                            reply_markup=app.ui.history_menu_markup(),
+                            message_id=cur_msg_id,
+                        )
+            finally:
+                with chart_lock:
+                    if slot.get("worker") is worker_token:
+                        slot["active"] = False
+                        slot["worker"] = None
+
+        try:
+            threading.Thread(target=_build_and_send_chart, daemon=True, name="chart-renderer").start()
+        except Exception:
+            with chart_lock:
+                if slot.get("worker") is worker_token:
+                    slot["active"] = False
+                    slot["worker"] = None
+            raise
         return True
 
     # 8. Force Telemetry Now

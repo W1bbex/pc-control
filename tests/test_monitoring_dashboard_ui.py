@@ -1,6 +1,7 @@
 """Tests for monitoring dashboard formatting, menu navigation view state, and auto-refresh behavior."""
 
 import json
+import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -1023,3 +1024,72 @@ def test_gateway_drops_pre_shutdown_telemetry_and_fresh_retained_preserves_age(t
     assert "_retained" not in manager2.latest_telemetry
     age = manager2.telemetry_age()
     assert age is not None and 24.0 <= age <= 35.0
+
+
+def test_history_chart_coalesces_rapid_clicks_and_discards_stale_result(monkeypatch):
+    from vds_bot.routers.monitoring_router import route_monitoring_callback
+
+    first_started = threading.Event()
+    release_first = threading.Event()
+    sent_done = threading.Event()
+    rendered = []
+    sent_captions = []
+
+    ui = MagicMock()
+
+    def fake_send_photo(_chat_id, _chart_bytes, **_kwargs):
+        sent_captions.append(_kwargs.get("caption", ""))
+        sent_done.set()
+        return {"message_id": 500}
+
+    ui.send_photo.side_effect = fake_send_photo
+
+    monitoring = MagicMock()
+
+    def fake_render_chart(_seconds, title):
+        rendered.append(title)
+        if title == "1 час":
+            first_started.set()
+            assert release_first.wait(timeout=5.0)
+        return (f"png-{title}".encode("utf-8"), 5)
+
+    monitoring.history.render_chart.side_effect = fake_render_chart
+
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=MagicMock(),
+        power_flow=MagicMock(),
+        physical_btn=MagicMock(),
+        monitoring=monitoring,
+        allowed_user_id=123,
+    )
+
+    orig_thread = threading.Thread
+    spawned = []
+
+    def counting_thread(*args, **kwargs):
+        t = orig_thread(*args, **kwargs)
+        spawned.append(t)
+        return t
+
+    monkeypatch.setattr("vds_bot.routers.monitoring_router.threading.Thread", counting_thread)
+
+    assert route_monitoring_callback(app, "history:1h", 123, 1, "cb1") is True
+    assert first_started.wait(timeout=5.0)
+
+    assert route_monitoring_callback(app, "history:6h", 123, 1, "cb2") is True
+    assert route_monitoring_callback(app, "history:24h", 123, 1, "cb3") is True
+    assert route_monitoring_callback(app, "history:7d", 123, 1, "cb4") is True
+    assert route_monitoring_callback(app, "history:30d", 123, 1, "cb5") is True
+
+    assert len(spawned) == 1
+
+    release_first.set()
+    assert sent_done.wait(timeout=5.0)
+    spawned[0].join(timeout=5.0)
+    assert not spawned[0].is_alive()
+
+    assert rendered == ["1 час", "30 дней"]
+    assert len(sent_captions) == 1
+    assert "30 дней" in sent_captions[0]
+    assert app._chart_render_slots[123]["active"] is False
