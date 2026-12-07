@@ -51,21 +51,52 @@ class VpnManagerMixin:
         return lock
 
     @staticmethod
-    def _stop_incy_processes():
-        incy_procs = [
-            p for p in psutil.process_iter(["name", "pid"])
-            if (p.info["name"] or "").lower() == "incy.exe"
-        ]
+    def _stop_incy_processes() -> bool:
+        try:
+            incy_procs = [
+                p for p in psutil.process_iter(["name", "pid"])
+                if (p.info["name"] or "").lower() == "incy.exe"
+            ]
+        except Exception as e:
+            LOG.warning("Failed to enumerate INCY processes: %s", e)
+            return False
+        if not incy_procs:
+            return True
+
         for p in incy_procs:
             try:
                 p.terminate()
-            except Exception:
+            except psutil.NoSuchProcess:
                 pass
-        if incy_procs:
+            except Exception as e:
+                LOG.warning("Failed terminating INCY process pid=%s: %s", getattr(p, "pid", "?"), e)
+
+        try:
+            _gone, alive = psutil.wait_procs(incy_procs, timeout=3.0)
+        except Exception as e:
+            LOG.warning("Failed waiting for INCY termination: %s", e)
+            return False
+
+        if alive:
+            LOG.warning("INCY processes still running after terminate (%d); escalating to kill", len(alive))
+            for p in alive:
+                try:
+                    p.kill()
+                except psutil.NoSuchProcess:
+                    pass
+                except Exception as e:
+                    LOG.warning("Failed killing INCY process pid=%s: %s", getattr(p, "pid", "?"), e)
             try:
-                psutil.wait_procs(incy_procs, timeout=3.0)
-            except Exception:
-                pass
+                _gone2, alive = psutil.wait_procs(alive, timeout=2.0)
+            except Exception as e:
+                LOG.warning("Failed waiting for INCY kill: %s", e)
+                return False
+
+        if alive:
+            pids = [getattr(p, "pid", "?") for p in alive]
+            LOG.error("INCY processes did not terminate (PIDs: %s); aborting preferences update", pids)
+            return False
+        return True
 
     @staticmethod
     def _load_incy_preferences(pref_path: Path) -> dict:
@@ -365,7 +396,8 @@ class VpnManagerMixin:
                 return {"success": False, "error": "No available servers in INCY database"}
 
             # Stop running incy.exe BEFORE mutating preferences.json so clean exit cannot overwrite changes
-            self._stop_incy_processes()
+            if not self._stop_incy_processes():
+                return {"success": False, "error": "Failed to stop running INCY VPN processes before updating preferences"}
 
             pref_path = Path(os.path.expandvars(r"%APPDATA%\incy\preferences.json"))
             try:

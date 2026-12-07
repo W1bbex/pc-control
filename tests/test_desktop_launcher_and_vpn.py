@@ -227,6 +227,7 @@ def test_switch_next_incy_server_rejects_corrupt_prefs_and_stops_before_write(tm
 
     def _record_stop():
         call_order.append("stop")
+        return True
 
     original_atomic = VpnManagerMixin._write_incy_preferences_atomic
 
@@ -1018,3 +1019,36 @@ def test_desktop_action_dispatcher_handles_null_ids_and_numeric_args():
     disp.execute_action("cmd-2", "press_esc", {"count": 1, "delay": float("inf")})
     assert disp.acked[0][1] == "executed"
     assert disp.acked[1][1] == "executed"
+
+
+def test_stop_incy_processes_escalates_to_kill_and_aborts_switch_if_alive(tmp_path):
+    proc = MagicMock(pid=4242)
+    proc.info = {"name": "incy.exe", "pid": 4242}
+
+    with patch("desktop.vpn_manager.psutil.process_iter", return_value=[proc]), \
+         patch("desktop.vpn_manager.psutil.wait_procs", side_effect=[([], [proc]), ([proc], [])]):
+        assert VpnManagerMixin._stop_incy_processes() is True
+    proc.terminate.assert_called_once()
+    proc.kill.assert_called_once()
+
+    proc2 = MagicMock(pid=4343)
+    proc2.info = {"name": "incy.exe", "pid": 4343}
+    pref_file = tmp_path / "incy" / "preferences.json"
+    pref_file.parent.mkdir(parents=True)
+    orig_prefs = json.dumps({"selectedServerId": "srv-1"})
+    pref_file.write_text(orig_prefs, encoding="utf-8")
+
+    class TestVpn(VpnManagerMixin):
+        def __init__(self):
+            self.config = {}
+
+    vpn = TestVpn()
+    servers = [{"id": "srv-1", "name": "FI-1", "latency": 10}, {"id": "srv-2", "name": "DE-2", "latency": 20}]
+    with patch.object(vpn, "get_incy_servers", return_value=servers), \
+         patch("desktop.vpn_manager.psutil.process_iter", return_value=[proc2]), \
+         patch("desktop.vpn_manager.psutil.wait_procs", side_effect=[([], [proc2]), ([], [proc2])]), \
+         patch("os.path.expandvars", side_effect=lambda s: str(pref_file) if "preferences.json" in s else s):
+        res = vpn.switch_next_incy_server()
+
+    assert res["success"] is False
+    assert pref_file.read_text(encoding="utf-8") == orig_prefs
