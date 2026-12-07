@@ -200,26 +200,39 @@ def stage_release():
     return release_tag, remote_release_dir, manifest
 
 
-def verify_remote_hashes(remote_release_dir, expected_manifest):
-    print(f"[*] Verifying SHA-256 hashes on remote staging: {remote_release_dir}")
+def verify_remote_hashes(remote_release_dir, expected_manifest, *, check_manifest_file=True):
+    scope = "staging" if check_manifest_file else "production"
+    print(f"[*] Verifying SHA-256 hashes on remote {scope}: {remote_release_dir}")
     expected_files_json = json.dumps(expected_manifest.get("files", {}), sort_keys=True)
+    check_manifest_lit = "True" if check_manifest_file else "False"
     script = f"""
 import hashlib, json, pathlib, sys
 p = pathlib.Path({remote_release_dir!r})
-manifest = json.loads((p / 'release_manifest.json').read_text(encoding='utf-8'))
 expected_files = json.loads({expected_files_json!r})
 errors = []
-if sorted(manifest.get('files', {{}}).keys()) != sorted(expected_files.keys()):
-    errors.append('Manifest file list mismatch against local expected_manifest')
+remote_files = {{}}
+if {check_manifest_lit}:
+    manifest_path = p / 'release_manifest.json'
+    if not manifest_path.exists():
+        errors.append('Missing release_manifest.json')
+    else:
+        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+        remote_files = manifest.get('files', {{}})
+        if sorted(remote_files.keys()) != sorted(expected_files.keys()):
+            errors.append('Manifest file list mismatch against local expected_manifest')
 for fn, meta in expected_files.items():
     fp = p / fn
     if not fp.exists():
         errors.append(f'Missing {{fn}}')
         continue
     h = hashlib.sha256(fp.read_bytes()).hexdigest()
-    remote_meta = manifest.get('files', {{}}).get(fn, {{}})
-    if h != meta.get('sha256') or h != remote_meta.get('sha256'):
+    if h != meta.get('sha256'):
         errors.append(f'Hash mismatch for {{fn}}')
+        continue
+    if {check_manifest_lit}:
+        remote_meta = remote_files.get(fn, {{}})
+        if h != remote_meta.get('sha256'):
+            errors.append(f'Manifest hash mismatch for {{fn}}')
 if errors:
     print('ERRORS: ' + '; '.join(errors))
     sys.exit(1)
@@ -292,43 +305,75 @@ def rollback_to_previous(target_release=None):
         return False
 
 
-def deploy_and_verify(release_tag, remote_release_dir):
+def build_deploy_command(
+    release_tag,
+    remote_release_dir,
+    *,
+    prev_tag="",
+    remote_base=REMOTE_BASE,
+    manifest_files=None,
+    restart_cmd="systemctl restart pc-control-bot.service",
+):
+    files_list = list(MANIFEST_FILES if manifest_files is None else manifest_files)
+    files_str = " ".join(shlex.quote(f) for f in files_list)
+    stage_dir = f"{remote_base}/.stage_{release_tag}"
+    lines = [
+        "set -e",
+        f"REMOTE_DIR={shlex.quote(remote_base)}",
+        f"RELEASE_DIR={shlex.quote(remote_release_dir)}",
+        f"STAGE_DIR={shlex.quote(stage_dir)}",
+        'rm -rf "$STAGE_DIR"',
+        'mkdir -p "$STAGE_DIR"',
+        f"for f in {files_str}; do",
+        '  mkdir -p "$(dirname "$STAGE_DIR/$f")"',
+        '  cp "$RELEASE_DIR/$f" "$STAGE_DIR/$f"',
+        "done",
+        f"for f in {files_str}; do",
+        '  mkdir -p "$(dirname "$REMOTE_DIR/$f")"',
+        '  mv -fT "$STAGE_DIR/$f" "$REMOTE_DIR/$f"',
+        "done",
+        'rm -rf "$STAGE_DIR"',
+    ]
+    if prev_tag:
+        lines.extend([
+            f'printf \'%s\\n\' {shlex.quote(prev_tag)} > "$REMOTE_DIR/.previous_release.tmp"',
+            'mv -f "$REMOTE_DIR/.previous_release.tmp" "$REMOTE_DIR/previous_release"',
+        ])
+    lines.extend([
+        f'printf \'%s\\n\' {shlex.quote(release_tag)} > "$REMOTE_DIR/.current_release.tmp"',
+        'mv -f "$REMOTE_DIR/.current_release.tmp" "$REMOTE_DIR/current_release"',
+        '(chown -R root:pccontrol "$REMOTE_DIR"/*.py "$REMOTE_DIR"/requirements.txt "$REMOTE_DIR"/resources "$REMOTE_DIR"/routers "$REMOTE_DIR"/core 2>/dev/null || true)',
+        '(chmod 0644 "$REMOTE_DIR"/*.py "$REMOTE_DIR"/requirements.txt 2>/dev/null || true)',
+        'if [ -d "$REMOTE_DIR/resources" ]; then',
+        '  find "$REMOTE_DIR/resources" -type d -exec chmod 0755 {} +',
+        '  find "$REMOTE_DIR/resources" -type f -exec chmod 0644 {} +',
+        "fi",
+        'if [ -d "$REMOTE_DIR/routers" ]; then',
+        '  chmod 0755 "$REMOTE_DIR/routers"',
+        '  find "$REMOTE_DIR/routers" -maxdepth 1 -name \'*.py\' -exec chmod 0644 {} +',
+        "fi",
+        'if [ -d "$REMOTE_DIR/core" ]; then',
+        '  chmod 0755 "$REMOTE_DIR/core"',
+        '  find "$REMOTE_DIR/core" -maxdepth 1 -name \'*.py\' -exec chmod 0644 {} +',
+        "fi",
+        'echo "DEPLOY_START_TS=$(date +%s)"',
+        restart_cmd,
+    ])
+    return "\n".join(lines)
+
+
+def deploy_and_verify(release_tag, remote_release_dir, expected_manifest=None):
     print(f"[*] Deploying release {release_tag} to production...")
 
     # Read current release tag in memory first; write previous_release only after atomic swap succeeds.
     current_tag_res = run_ssh(f"cat {REMOTE_BASE}/current_release 2>/dev/null || echo ''", check=False)
     prev_tag = current_tag_res.stdout.strip()
 
-    quoted_tag = shlex.quote(release_tag)
     stage_dir = f"{REMOTE_BASE}/.stage_{release_tag}"
-    record_prev_cmd = (
-        f"printf '%s\\n' {shlex.quote(prev_tag)} > {REMOTE_BASE}/.previous_release.tmp && "
-        f"mv -f {REMOTE_BASE}/.previous_release.tmp {REMOTE_BASE}/previous_release && "
-        if prev_tag
-        else ""
-    )
-    deploy_cmd = (
-        f"set -e && "
-        f"rm -rf {shlex.quote(stage_dir)} && mkdir -p {shlex.quote(stage_dir)} && "
-        f"for f in {' '.join(MANIFEST_FILES)}; do "
-        f"  mkdir -p $(dirname {shlex.quote(stage_dir)}/$f) && "
-        f"  cp {shlex.quote(remote_release_dir)}/$f {shlex.quote(stage_dir)}/$f; "
-        f"done && "
-        f"for f in {' '.join(MANIFEST_FILES)}; do "
-        f"  mkdir -p $(dirname {REMOTE_BASE}/$f) && "
-        f"  mv -fT {shlex.quote(stage_dir)}/$f {REMOTE_BASE}/$f; "
-        f"done && "
-        f"rm -rf {shlex.quote(stage_dir)} && "
-        f"{record_prev_cmd}"
-        f"printf '%s\\n' {quoted_tag} > {REMOTE_BASE}/.current_release.tmp && "
-        f"mv -f {REMOTE_BASE}/.current_release.tmp {REMOTE_BASE}/current_release && "
-        f"chown -R root:pccontrol {REMOTE_BASE}/*.py {REMOTE_BASE}/requirements.txt {REMOTE_BASE}/resources {REMOTE_BASE}/routers 2>/dev/null || true && "
-        f"chmod 0644 {REMOTE_BASE}/*.py {REMOTE_BASE}/requirements.txt 2>/dev/null || true && "
-        f"if [ -d {REMOTE_BASE}/resources ]; then find {REMOTE_BASE}/resources -type d -exec chmod 0755 {{}} + && find {REMOTE_BASE}/resources -type f -exec chmod 0644 {{}} +; fi && "
-        f"if [ -d {REMOTE_BASE}/routers ]; then chmod 0755 {REMOTE_BASE}/routers && find {REMOTE_BASE}/routers -maxdepth 1 -name '*.py' -exec chmod 0644 {{}} +; fi && "
-        f"if [ -d {REMOTE_BASE}/core ]; then chmod 0755 {REMOTE_BASE}/core && chmod 0644 {REMOTE_BASE}/core/*.py; fi && "
-        f"echo DEPLOY_START_TS=$(date +%s) && "
-        f"systemctl restart pc-control-bot.service"
+    deploy_cmd = build_deploy_command(
+        release_tag,
+        remote_release_dir,
+        prev_tag=prev_tag,
     )
     try:
         deploy_res = run_ssh(deploy_cmd)
@@ -349,6 +394,19 @@ def deploy_and_verify(release_tag, remote_release_dir):
         if line.startswith("DEPLOY_START_TS="):
             since_ts = line.split("=", 1)[1].strip()
             break
+    if expected_manifest is not None:
+        try:
+            verify_remote_hashes(REMOTE_BASE, expected_manifest, check_manifest_file=False)
+        except Exception as verify_err:
+            print(f"[!] Post-swap production hash check FAILED: {verify_err}")
+            if prev_tag:
+                try:
+                    rollback_to_previous(target_release=prev_tag)
+                except Exception as rb_err:
+                    print(f"[!] Emergency rollback after hash verification failure also failed: {rb_err}")
+            else:
+                rollback_to_previous(target_release=None)
+            raise RuntimeError(f"Deployment failed post-swap hash check: {verify_err}") from verify_err
     print("  -> Production files updated atomically & service restart signal sent")
 
     # Post-deployment health verification over 15 seconds
@@ -475,7 +533,7 @@ if __name__ == "__main__":
         release_tag, remote_dir, m = stage_release()
         verify_remote_hashes(remote_dir, m)
         run_preflight(remote_dir)
-        deploy_and_verify(release_tag, remote_dir)
+        deploy_and_verify(release_tag, remote_dir, expected_manifest=m)
 
     else:
         print(f"Unknown action: {action}")
