@@ -235,6 +235,7 @@ class PCControlAgent(
         self.current_session_start = None
         self.current_session_emoji_id = None
         self.in_pc_control_chat = False
+        self._last_activity_prune_at = 0.0
 
         from core.media_manager import MediaManager
 
@@ -448,33 +449,7 @@ class PCControlAgent(
             return
 
         if topic == TOPIC_ACTIVITY_QUERY:
-            def _run_activity_query():
-                try:
-                    req = json.loads(payload_str)
-                    qtype = req.get("type", "summary")
-                    qval = req.get("val", "")
-                    from core.activity_db import get_activity_db
-
-                    db = get_activity_db()
-                    if qtype == "summary":
-                        res = db.get_day_summary(qval)
-                    elif qtype == "timeline":
-                        res = db.get_day_timeline(qval)
-                    elif qtype == "at":
-                        res = db.get_activity_at(float(qval))
-                    else:
-                        res = []
-                    resp_payload = json.dumps({"req": req, "result": res}, ensure_ascii=False)
-                    self.mqtt.publish(TOPIC_ACTIVITY_RESPONSE, payload=resp_payload, qos=1)
-                except Exception as e:
-                    LOG.exception("Failed handling activity query")
-                    try:
-                        err_payload = json.dumps({"req": locals().get("req", {}), "result": [], "error": str(e)}, ensure_ascii=False)
-                        self.mqtt.publish(TOPIC_ACTIVITY_RESPONSE, payload=err_payload, qos=1)
-                    except Exception:
-                        pass
-
-            self._get_aux_executor().submit(_run_activity_query)
+            self._get_aux_executor().submit(self._handle_activity_query, payload_str)
             return
 
         try:
@@ -507,6 +482,101 @@ class PCControlAgent(
             )
         except Exception as err:
             LOG.warning("Failed publishing ACK for %s: %s", command_id, err)
+
+    def _handle_activity_query(self, payload_str: str):
+        req: dict = {}
+        try:
+            parsed = json.loads(payload_str)
+            if not isinstance(parsed, dict):
+                raise ValueError(f"Expected JSON object for activity query, got {type(parsed).__name__}")
+            req = parsed
+            qtype = req.get("type", "summary")
+            qval = req.get("val", "")
+            day_start_ts = req.get("day_start_ts")
+            day_end_ts = req.get("day_end_ts")
+            from core.activity_db import (
+                get_activity_db,
+                merge_live_session_into_summary,
+                merge_live_session_into_timeline,
+            )
+
+            db = get_activity_db()
+            live_session = self.snapshot_active_session() if hasattr(self, "snapshot_active_session") else None
+            if qtype == "summary":
+                bounds = db._resolve_day_bounds(
+                    qval,
+                    day_start_ts=day_start_ts,
+                    day_end_ts=day_end_ts,
+                )
+                if bounds is None:
+                    res = []
+                else:
+                    b_start, b_end = bounds
+                    res = db.get_day_summary(qval, day_start_ts=b_start, day_end_ts=b_end)
+                    res = merge_live_session_into_summary(res, live_session, b_start, b_end)
+            elif qtype == "timeline":
+                bounds = db._resolve_day_bounds(
+                    qval,
+                    day_start_ts=day_start_ts,
+                    day_end_ts=day_end_ts,
+                )
+                if bounds is None:
+                    res = []
+                else:
+                    b_start, b_end = bounds
+                    res = db.get_day_timeline(qval, day_start_ts=b_start, day_end_ts=b_end)
+                    res = merge_live_session_into_timeline(res, live_session, b_start, b_end)
+            elif qtype == "at":
+                target_ts = float(qval)
+                res = db.get_activity_at(target_ts)
+                if res is None and isinstance(live_session, dict):
+                    if float(live_session["started_at"]) <= target_ts <= float(live_session["ended_at"]):
+                        res = {
+                            **live_session,
+                            "duration_sec": round(float(live_session["ended_at"]) - float(live_session["started_at"]), 2),
+                            "active": True,
+                        }
+            else:
+                res = []
+            resp_payload = json.dumps({"req": req, "result": res}, ensure_ascii=False)
+            self.mqtt.publish(TOPIC_ACTIVITY_RESPONSE, payload=resp_payload, qos=1)
+        except Exception as e:
+            LOG.exception("Failed handling activity query")
+            try:
+                err_payload = json.dumps({"req": req, "result": [], "error": str(e)}, ensure_ascii=False)
+                self.mqtt.publish(TOPIC_ACTIVITY_RESPONSE, payload=err_payload, qos=1)
+            except Exception:
+                pass
+
+    def _prune_activity_db_if_due(self, *, force: bool = False) -> int:
+        now = time.time()
+        last_prune = getattr(self, "_last_activity_prune_at", 0.0)
+        if not force and (now - last_prune) < 86400.0:
+            return 0
+        activity_cfg = self.config.get("activity_logging", {}) if isinstance(getattr(self, "config", None), dict) else {}
+        if not isinstance(activity_cfg, dict):
+            activity_cfg = {}
+        raw_days = activity_cfg.get("retention_days", 30)
+        retention_days = 30 if raw_days is None else raw_days
+        if isinstance(retention_days, bool):
+            return 0
+        try:
+            days = int(retention_days)
+        except (TypeError, ValueError):
+            return 0
+        self._last_activity_prune_at = now
+        if days <= 0:
+            return 0
+        try:
+            from core.activity_db import get_activity_db
+
+            deleted = get_activity_db().prune_old_sessions(days, now=now)
+            if deleted > 0:
+                LOG.info("Pruned %d expired activity sessions older than %d days", deleted, days)
+            return deleted
+        except Exception:
+            LOG.exception("Failed pruning expired activity sessions")
+            return 0
 
     def _on_foreground_change(self, exe_path, proc_name, title):
         """Route ActivityTracker transitions unless fast_watcher_thread is active."""
@@ -688,6 +758,7 @@ class PCControlAgent(
     def run(self):
         self.sensor_helper.start()
         self.media_manager.start()
+        self._prune_activity_db_if_due(force=True)
         if self.activity_tracker:
             self.activity_tracker.start()
 
@@ -742,6 +813,7 @@ class PCControlAgent(
                         self.publish_status()
                     except Exception:
                         LOG.exception("Status publication failed")
+                    self._prune_activity_db_if_due()
                 except Exception:
                     LOG.exception("Desktop agent loop iteration failed")
                     self.stop_event.wait(2)

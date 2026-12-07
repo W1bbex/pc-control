@@ -1098,3 +1098,108 @@ def test_heal_antigravity_skips_optimistic_message_when_mqtt_offline():
     heal_antigravity(app, chat_id=123, message_id=None)
     app.ui.send_message.assert_called_once()
     assert "MQTT недоступен" in app.ui.send_message.call_args[0][1]
+
+
+def test_activity_response_shows_error_card_with_retry_button():
+    from vds_bot.bot import PcControlBotApp
+
+    ui = MagicMock()
+    ui.back_button.return_value = [{"text": "Назад", "callback_data": "menu"}]
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=MagicMock(),
+        power_flow=MagicMock(),
+        physical_btn=MagicMock(),
+        monitoring=MagicMock(),
+        allowed_user_id=123,
+        pending_activity_chat_id=123,
+        pending_activity_msg_id=55,
+        pending_activity_req_id="act-1",
+    )
+
+    app.mqtt_dispatcher.handle_activity_response_event({
+        "req": {"id": "act-1", "type": "summary", "val": "2026-12-07"},
+        "result": [],
+        "error": "database is locked",
+    })
+
+    ui.activity_card_text.assert_not_called()
+    ui.send_message.assert_called_once()
+    msg_text = ui.send_message.call_args[0][1]
+    assert "Не удалось получить статистику" in msg_text
+    assert "database is locked" in msg_text
+    assert ui.send_message.call_args.kwargs["message_id"] == 55
+    kb = ui.send_message.call_args.kwargs["reply_markup"]["inline_keyboard"]
+    assert kb[0][0]["callback_data"] == "menu_activity"
+
+
+def test_activity_response_ignores_stale_request_id_and_accepts_matching():
+    from vds_bot.bot import PcControlBotApp
+
+    ui = MagicMock()
+    ui.activity_card_text.return_value = "ACTIVITY_OK"
+    ui.back_button.return_value = [{"text": "Назад", "callback_data": "menu"}]
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=MagicMock(),
+        power_flow=MagicMock(),
+        physical_btn=MagicMock(),
+        monitoring=MagicMock(),
+        allowed_user_id=123,
+        pending_activity_chat_id=123,
+        pending_activity_msg_id=77,
+        pending_activity_requested_at=time.time(),
+        pending_activity_req_id="act-new",
+    )
+
+    # Stale response must be ignored without clearing pending state
+    app.mqtt_dispatcher.handle_activity_response_event({
+        "req": {"id": "act-old", "type": "summary", "val": "2026-12-06"},
+        "result": [{"app_name": "Old.exe", "total_duration": 10.0}],
+    })
+    assert app.pending_activity_req_id == "act-new"
+    assert app.pending_activity_chat_id == 123
+    ui.send_message.assert_not_called()
+
+    # Matching response must render card and clear pending state
+    app.mqtt_dispatcher.handle_activity_response_event({
+        "req": {"id": "act-new", "type": "summary", "val": "2026-12-07"},
+        "result": [{"app_name": "Code.exe", "total_duration": 60.0}],
+    })
+    assert app.pending_activity_req_id is None
+    assert app.pending_activity_chat_id is None
+    ui.activity_card_text.assert_called_once()
+    ui.send_message.assert_called_once()
+
+
+def test_activity_routers_pass_request_id_and_moscow_day_bounds():
+    app = MagicMock()
+    app.allowed_user_id = 123
+    app.state_lock = threading.RLock()
+    app.mqtt.desktop_status = "online"
+    app.pending_activity_req_id = None
+
+    observed = []
+
+    def capture_query(*args, **kwargs):
+        observed.append((args, kwargs, app.pending_activity_req_id))
+        return True
+
+    app.ui.send_message.return_value = {"message_id": 88}
+    app.mqtt.query_activity.side_effect = capture_query
+
+    route_message(app, {"chat": {"id": 123, "type": "private"}, "from": {"id": 123}, "text": "/activity"})
+    route_monitoring_callback(app, "menu_activity", chat_id=123, message_id=99, callback_id="cb-act")
+
+    assert len(observed) == 2
+    for _args, kwargs, pre_req_id in observed:
+        assert pre_req_id is not None
+        assert kwargs["request_id"] == pre_req_id
+        assert kwargs["day_end_ts"] - kwargs["day_start_ts"] == 86400.0
+
+    # Failure clears pending_activity_req_id cleanly
+    app.mqtt.query_activity.side_effect = None
+    app.mqtt.query_activity.return_value = False
+    route_monitoring_callback(app, "menu_activity", chat_id=123, message_id=99, callback_id="cb-act-fail")
+    assert app.pending_activity_req_id is None
+    assert app.pending_activity_chat_id is None

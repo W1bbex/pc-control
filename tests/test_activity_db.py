@@ -137,3 +137,143 @@ def test_activity_db_inserts_unknown_fallback_when_app_name_empty(tmp_path):
     date_str = datetime.fromtimestamp(now).strftime("%Y-%m-%d")
     summary = db.get_day_summary(date_str)
     assert any(s["app_name"] == "unknown" for s in summary)
+
+
+def test_explicit_utc_day_bounds_override_local_timezone(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    moscow = timezone(timedelta(hours=3))
+    day_start = datetime(2026, 12, 7, 0, 0, 0, tzinfo=moscow)
+    day_end = day_start + timedelta(days=1)
+
+    db = ActivityDB(db_path=tmp_path / "tz_bounds.db")
+    try:
+        # Session before Moscow midnight (2026-12-06 23:55 MSK -> 20:55 UTC)
+        db.record_session("Old.exe", "Prev", "", day_start.timestamp() - 300.0, day_start.timestamp() - 10.0)
+        # Session crossing Moscow midnight (2026-12-06 23:59 MSK -> 2026-12-07 00:02 MSK)
+        db.record_session("Cross.exe", "Midnight", "", day_start.timestamp() - 60.0, day_start.timestamp() + 120.0, "e1")
+
+        summary = db.get_day_summary(
+            "invalid-ignored",
+            day_start_ts=day_start.timestamp(),
+            day_end_ts=day_end.timestamp(),
+        )
+        assert [r["app_name"] for r in summary] == ["Cross.exe"]
+        assert summary[0]["total_duration"] == 120.0
+
+        timeline = db.get_day_timeline(
+            "invalid-ignored",
+            day_start_ts=day_start.timestamp(),
+            day_end_ts=day_end.timestamp(),
+        )
+        assert len(timeline) == 1
+        assert timeline[0]["app_name"] == "Cross.exe"
+        assert timeline[0]["duration_sec"] == 120.0
+    finally:
+        db.close()
+
+
+def test_merge_live_session_into_summary_and_timeline():
+    from core.activity_db import (
+        merge_live_session_into_summary,
+        merge_live_session_into_timeline,
+    )
+
+    day_start = 1_796_601_000.0
+    day_end = 1_796_605_000.0
+    base_summary = [{"app_name": "Code.exe", "total_duration": 120.0, "sessions_count": 1, "emoji_id": ""}]
+    snapshot = [dict(r) for r in base_summary]
+    live = {
+        "app_name": "Code.exe",
+        "window_title": "main.py",
+        "exe_path": "C:\\Code.exe",
+        "started_at": day_start - 200.0,
+        "ended_at": day_start + 300.0,  # clips to [day_start, day_start + 300] => 300.0s
+        "emoji_id": "999",
+    }
+    merged_summary = merge_live_session_into_summary(base_summary, live, day_start, day_end)
+    assert base_summary == snapshot
+    assert merged_summary == [
+        {"app_name": "Code.exe", "total_duration": 420.0, "sessions_count": 2, "emoji_id": "999"}
+    ]
+
+    merged_tl = merge_live_session_into_timeline([], live, day_start, day_end)
+    assert len(merged_tl) == 1
+    assert merged_tl[0]["active"] is True
+    assert merged_tl[0]["duration_sec"] == 300.0
+
+    # Short <0.2s live fragment is ignored
+    too_short = merge_live_session_into_summary(
+        base_summary,
+        {"app_name": "Notepad.exe", "started_at": day_start, "ended_at": day_start + 0.1},
+        day_start,
+        day_end,
+    )
+    assert too_short == snapshot
+
+
+def test_prune_old_sessions_deletes_only_expired_rows(tmp_path):
+    now = 1_800_000_000.0
+    db = ActivityDB(db_path=tmp_path / "prune.db")
+    try:
+        db.record_session("Old.exe", "Old", "", now - (35 * 86400.0), now - (31 * 86400.0))
+        db.record_session("Fresh.exe", "Fresh", "", now - 3600.0, now - 100.0)
+
+        assert db.prune_old_sessions(0, now=now) == 0
+        assert db.prune_old_sessions(True, now=now) == 0  # type: ignore[arg-type]
+
+        deleted = db.prune_old_sessions(30, now=now)
+        assert deleted == 1
+
+        remaining = db.get_day_summary(
+            "fresh",
+            day_start_ts=now - (40 * 86400.0),
+            day_end_ts=now + 60.0,
+        )
+        assert [r["app_name"] for r in remaining] == ["Fresh.exe"]
+    finally:
+        db.close()
+
+
+def test_agent_handle_activity_query_includes_live_session_and_explicit_bounds(tmp_path):
+    import json
+
+    from agent import PCControlAgent
+
+    db = ActivityDB(db_path=tmp_path / "agent_act.db")
+    try:
+        day_start = 1_796_600_000.0
+        day_end = day_start + 86400.0
+        db.record_session("Chrome.exe", "Tab", "", day_start + 100.0, day_start + 200.0, "e_chrome")
+
+        agent = PCControlAgent.__new__(PCControlAgent)
+        agent.state_lock = threading.Lock()
+        agent.mqtt = MagicMock()
+        agent.current_session_app = "Code.exe"
+        agent.current_session_title = "agent.py"
+        agent.current_session_exe = "C:\\Code.exe"
+        agent.current_session_start = day_start + 500.0
+        agent.current_session_emoji_id = "e_code"
+
+        req_payload = json.dumps({
+            "id": "act-test-1",
+            "type": "summary",
+            "val": "2026-12-07",
+            "day_start_ts": day_start,
+            "day_end_ts": day_end,
+        })
+        with patch("core.activity_db.get_activity_db", return_value=db), \
+             patch("desktop.telemetry.time.time", return_value=day_start + 620.0):
+            agent._handle_activity_query(req_payload)
+
+        agent.mqtt.publish.assert_called_once()
+        published_payload = json.loads(agent.mqtt.publish.call_args.kwargs["payload"])
+        assert published_payload["req"]["id"] == "act-test-1"
+        by_app = {r["app_name"]: r for r in published_payload["result"]}
+        assert by_app["Chrome.exe"]["total_duration"] == 100.0
+        assert by_app["Code.exe"]["total_duration"] == 120.0
+        # Live session must NOT have been flushed into SQLite
+        db_only = {r["app_name"]: r for r in db.get_day_summary("2026-12-07", day_start_ts=day_start, day_end_ts=day_end)}
+        assert "Code.exe" not in db_only
+    finally:
+        db.close()

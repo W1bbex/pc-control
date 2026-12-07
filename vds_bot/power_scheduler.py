@@ -544,6 +544,7 @@ class PowerScheduler:
                 app.pending_activity_chat_id = None
                 app.pending_activity_msg_id = None
                 app.pending_activity_requested_at = None
+                app.pending_activity_req_id = None
                 timed_out_activity = (act_chat, act_msg)
 
             p_cmd = getattr(app, "pending_shutdown_cmd_id", None)

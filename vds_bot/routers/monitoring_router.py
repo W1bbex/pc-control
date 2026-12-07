@@ -43,9 +43,11 @@ def route_monitoring_callback(app, data: str, chat_id: int, message_id: int, cal
     if data == "menu":
         app.awaiting_shutdown_time_chat_id = None
         app.console_active_chat_id = None
-        app.pending_activity_chat_id = None
-        app.pending_activity_msg_id = None
-        app.pending_activity_requested_at = None
+        with get_app_state_lock(app):
+            app.pending_activity_chat_id = None
+            app.pending_activity_msg_id = None
+            app.pending_activity_requested_at = None
+            app.pending_activity_req_id = None
         app.ui.answer_callback(callback_id)
         if hasattr(app, "power_flow") and getattr(app.power_flow, "stage", None) in (
             PowerFlowStage.WAITING_WORKSPACE_DECISION,
@@ -100,18 +102,31 @@ def route_monitoring_callback(app, data: str, chat_id: int, message_id: int, cal
                 message_id=message_id,
             )
             return True
-        today_str = datetime.now(MOSCOW).strftime("%Y-%m-%d")
+        moscow_now = datetime.now(MOSCOW)
+        day_start = moscow_now.replace(hour=0, minute=0, second=0, microsecond=0)
+        day_end = day_start + timedelta(days=1)
+        today_str = day_start.strftime("%Y-%m-%d")
+        req_id = f"act-{uuid.uuid4().hex[:12]}"
         app_lock = get_app_state_lock(app)
         with app_lock:
             app.pending_activity_chat_id = chat_id
             app.pending_activity_msg_id = message_id
             app.pending_activity_requested_at = time.time()
-        sent = app.mqtt.query_activity("summary", today_str)
+            app.pending_activity_req_id = req_id
+        sent = app.mqtt.query_activity(
+            "summary",
+            today_str,
+            request_id=req_id,
+            day_start_ts=day_start.timestamp(),
+            day_end_ts=day_end.timestamp(),
+        )
         if not sent:
             with app_lock:
-                app.pending_activity_chat_id = None
-                app.pending_activity_msg_id = None
-                app.pending_activity_requested_at = None
+                if getattr(app, "pending_activity_req_id", None) == req_id:
+                    app.pending_activity_chat_id = None
+                    app.pending_activity_msg_id = None
+                    app.pending_activity_requested_at = None
+                    app.pending_activity_req_id = None
             app.ui.answer_callback(callback_id, "MQTT недоступен", alert=True)
             app.ui.send_message(
                 chat_id,

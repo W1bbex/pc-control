@@ -557,18 +557,53 @@ class MqttDispatcher:
                 LOG.warning("Failed sending stealth exit notification: %s", err)
 
     def handle_activity_response_event(self, data):
-        app = self.app
-        chat_id = getattr(app, "pending_activity_chat_id", None)
-        msg_id = getattr(app, "pending_activity_msg_id", None)
-        if not chat_id:
+        if not isinstance(data, dict):
             return
-        app.pending_activity_chat_id = None
-        app.pending_activity_msg_id = None
-        app.pending_activity_requested_at = None
+        app = self.app
+        req = data.get("req")
+        if not isinstance(req, dict):
+            req = {}
+        raw_req_id = req.get("id")
+        resp_req_id = str(raw_req_id).strip() if raw_req_id is not None else ""
 
-        req = data.get("req", {})
+        with get_app_state_lock(app):
+            chat_id = getattr(app, "pending_activity_chat_id", None)
+            msg_id = getattr(app, "pending_activity_msg_id", None)
+            pending_req_id = getattr(app, "pending_activity_req_id", None)
+            if not chat_id:
+                return
+            if pending_req_id and resp_req_id and resp_req_id != str(pending_req_id).strip():
+                LOG.debug(
+                    "Ignoring stale activity response req_id=%s (expected %s)",
+                    resp_req_id,
+                    pending_req_id,
+                )
+                return
+            app.pending_activity_chat_id = None
+            app.pending_activity_msg_id = None
+            app.pending_activity_requested_at = None
+            app.pending_activity_req_id = None
+
+        date_str = str(req.get("val") or datetime.now(MOSCOW).strftime("%Y-%m-%d"))
+        error = data.get("error")
+        if error:
+            safe_date = html.escape(date_str)
+            safe_err = html.escape(str(error)[:200])
+            markup = {
+                "inline_keyboard": [
+                    [{"text": "Повторить", "style": "primary", "callback_data": "menu_activity"}],
+                    app.ui.back_button("menu"),
+                ]
+            }
+            app.ui.send_message(
+                chat_id,
+                f"❌ <b>Не удалось получить статистику за {safe_date}</b>\n\n<code>{safe_err}</code>",
+                reply_markup=markup,
+                message_id=msg_id,
+            )
+            return
+
         result = data.get("result", [])
-        date_str = req.get("val", datetime.now().strftime("%Y-%m-%d"))
         text = app.ui.activity_card_text(result, date_str)
         markup = {"inline_keyboard": [app.ui.back_button("menu")]}
         app.ui.send_message(chat_id, text, reply_markup=markup, message_id=msg_id)

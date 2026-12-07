@@ -405,6 +405,30 @@ class TelemetryMixin:
         except Exception:
             LOG.exception("Failed to publish instant active app telemetry")
 
+    def snapshot_active_session(self, now: float | None = None):
+        now_ts = time.time() if now is None else float(now)
+        if not math.isfinite(now_ts):
+            return None
+        with self._get_state_lock():
+            app_name = getattr(self, "current_session_app", None)
+            started_at = getattr(self, "current_session_start", None)
+            if not app_name or started_at is None:
+                return None
+            try:
+                started_val = float(started_at)
+            except (TypeError, ValueError):
+                return None
+            if not math.isfinite(started_val) or now_ts <= started_val:
+                return None
+            return {
+                "app_name": app_name,
+                "window_title": getattr(self, "current_session_title", None) or "",
+                "exe_path": getattr(self, "current_session_exe", None) or "",
+                "started_at": started_val,
+                "ended_at": now_ts,
+                "emoji_id": getattr(self, "current_session_emoji_id", None) or "",
+            }
+
     def _close_active_session(self):
         from core.activity_db import get_activity_db
 

@@ -525,6 +525,19 @@ class MqttGateway:
         )
         return self.publish(TOPIC_MEDIA_COMMAND, payload, qos=1)
 
-    def query_activity(self, qtype: str, val: str):
-        payload = json.dumps({"type": qtype, "val": val}, ensure_ascii=False)
+    def query_activity(
+        self,
+        qtype: str,
+        val: str,
+        *,
+        request_id: str | None = None,
+        day_start_ts: float | None = None,
+        day_end_ts: float | None = None,
+    ):
+        req_id = request_id or self.generate_command_id("act")
+        payload_dict: dict = {"id": req_id, "type": qtype, "val": val}
+        if day_start_ts is not None and day_end_ts is not None:
+            payload_dict["day_start_ts"] = float(day_start_ts)
+            payload_dict["day_end_ts"] = float(day_end_ts)
+        payload = json.dumps(payload_dict, ensure_ascii=False)
         return self.publish(TOPIC_ACTIVITY_QUERY, payload, qos=1)

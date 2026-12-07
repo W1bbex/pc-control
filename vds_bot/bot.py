@@ -284,6 +284,7 @@ class PcControlBotApp:
         self.latest_media_state = {}
         self.pending_activity_chat_id = None
         self.pending_activity_msg_id = None
+        self.pending_activity_req_id = None
         self.active_main_menu_message_id = None
         self.current_menu_view = "main"
         self.last_dashboard_auto_refresh = 0.0

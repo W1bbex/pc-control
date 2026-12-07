@@ -3,6 +3,7 @@
 
 import logging
 import time
+import uuid
 from datetime import datetime, timedelta
 
 try:
@@ -229,7 +230,11 @@ def route_message(app, message: dict) -> None:
                 "⚠️ <b>Desktop-агент не в сети</b>\nСтатистика активности недоступна при выключенном ПК.",
             )
             return
-        today_str = datetime.now(MOSCOW).strftime("%Y-%m-%d")
+        moscow_now = datetime.now(MOSCOW)
+        day_start = moscow_now.replace(hour=0, minute=0, second=0, microsecond=0)
+        day_end = day_start + timedelta(days=1)
+        today_str = day_start.strftime("%Y-%m-%d")
+        req_id = f"act-{uuid.uuid4().hex[:12]}"
         res = app.ui.send_message(chat_id, f"📊 Запрашиваю статистику за {today_str}...")
         msg_id = res["message_id"] if res and isinstance(res, dict) and "message_id" in res else None
         app_lock = get_app_state_lock(app)
@@ -237,12 +242,21 @@ def route_message(app, message: dict) -> None:
             app.pending_activity_chat_id = chat_id
             app.pending_activity_msg_id = msg_id
             app.pending_activity_requested_at = time.time()
-        sent = app.mqtt.query_activity("summary", today_str)
+            app.pending_activity_req_id = req_id
+        sent = app.mqtt.query_activity(
+            "summary",
+            today_str,
+            request_id=req_id,
+            day_start_ts=day_start.timestamp(),
+            day_end_ts=day_end.timestamp(),
+        )
         if not sent:
             with app_lock:
-                app.pending_activity_chat_id = None
-                app.pending_activity_msg_id = None
-                app.pending_activity_requested_at = None
+                if getattr(app, "pending_activity_req_id", None) == req_id:
+                    app.pending_activity_chat_id = None
+                    app.pending_activity_msg_id = None
+                    app.pending_activity_requested_at = None
+                    app.pending_activity_req_id = None
             app.ui.send_message(
                 chat_id,
                 "❌ <b>Не удалось запросить активность:</b> MQTT недоступен.",
