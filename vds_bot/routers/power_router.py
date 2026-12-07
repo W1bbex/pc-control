@@ -367,8 +367,12 @@ def route_power_callback(app, data: str, chat_id: int, message_id: int, callback
         except ValueError:
             app.ui.answer_callback(callback_id, "Некорректное время", alert=True)
             return True
-        app.ui.answer_callback(callback_id, "Таймер установлен")
-        app.scheduler.set_shutdown_schedule(chat_id, target_ts, message_id)
+        saved = app.scheduler.set_shutdown_schedule(chat_id, target_ts, message_id)
+        app.ui.answer_callback(
+            callback_id,
+            "Не удалось установить таймер" if saved is False else "Таймер установлен",
+            alert=(saved is False),
+        )
         return True
 
     if data == "shutdown_schedule_cancel":
@@ -376,12 +380,22 @@ def route_power_callback(app, data: str, chat_id: int, message_id: int, callback
             from vds_bot.power_scheduler import get_app_state_lock
         except ImportError:
             from power_scheduler import get_app_state_lock
-        app.ui.answer_callback(callback_id, "Таймер отменён")
         with get_app_state_lock(app):
             app.scheduled_shutdown_ts = None
             app.shutdown_candidate_ts = None
             app._scheduled_shutdown_seq = getattr(app, "_scheduled_shutdown_seq", 0) + 1
-        app.save_state()
+        saved = app.save_state()
+        if saved is False:
+            app.ui.answer_callback(callback_id, "Таймер отменён, но state.json не сохранился", alert=True)
+            app.ui.send_message(
+                chat_id,
+                "<b>⚠️ Таймер отменён в памяти, но не удалось сохранить state.json.</b>\n\n"
+                "Пока бот работает, ПК не выключится, но после перезапуска бота старый таймер может восстановиться.",
+                reply_markup=app.ui.shutdown_menu_markup(),
+                message_id=message_id,
+            )
+            return True
+        app.ui.answer_callback(callback_id, "Таймер отменён")
         app.ui.send_message(
             chat_id,
             "<b>Таймер выключения отменён.</b>",

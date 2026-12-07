@@ -194,13 +194,34 @@ class PowerScheduler:
         app = self.app
         if target_ts <= time.time():
             app.ui.send_message(chat_id, "❌ Это время уже прошло. Выбери новое.", reply_markup=app.ui.shutdown_menu_markup())
-            return
-        with get_app_state_lock(app):
+            return False
+        app_lock = get_app_state_lock(app)
+        with app_lock:
+            prev_ts = getattr(app, "scheduled_shutdown_ts", None)
+            prev_candidate = getattr(app, "shutdown_candidate_ts", None)
+            prev_attempt = getattr(app, "last_schedule_attempt_at", 0.0)
+            new_seq = getattr(app, "_scheduled_shutdown_seq", 0) + 1
             app.scheduled_shutdown_ts = target_ts
             app.shutdown_candidate_ts = None
             app.last_schedule_attempt_at = 0.0
-            app._scheduled_shutdown_seq = getattr(app, "_scheduled_shutdown_seq", 0) + 1
-        app.save_state()
+            app._scheduled_shutdown_seq = new_seq
+        saved = app.save_state()
+        if saved is False:
+            with app_lock:
+                if getattr(app, "_scheduled_shutdown_seq", 0) == new_seq:
+                    app.scheduled_shutdown_ts = prev_ts
+                    app.shutdown_candidate_ts = prev_candidate
+                    app.last_schedule_attempt_at = prev_attempt
+                    app._scheduled_shutdown_seq = new_seq + 1
+                current_ts = getattr(app, "scheduled_shutdown_ts", None)
+            app.ui.send_message(
+                chat_id,
+                "<b>❌ Не удалось сохранить таймер выключения.</b>\n\n"
+                "Ошибка записи <code>state.json</code> на диск — таймер не установлен.",
+                reply_markup=app.ui.shutdown_menu_markup(current_ts),
+                message_id=message_id,
+            )
+            return False
         target_text = datetime.fromtimestamp(target_ts, MOSCOW).strftime("%d.%m.%Y в %H:%M МСК")
         app.ui.send_message(
             chat_id,
@@ -208,6 +229,7 @@ class PowerScheduler:
             reply_markup=app.ui.shutdown_menu_markup(app.scheduled_shutdown_ts),
             message_id=message_id,
         )
+        return True
 
     def _matches_expected_schedule(self, source, expected_schedule):
         if source != "schedule" or expected_schedule is None:

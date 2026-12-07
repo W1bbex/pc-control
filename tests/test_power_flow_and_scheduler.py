@@ -1374,9 +1374,83 @@ def test_scheduled_shutdown_rescheduled_mid_tick_is_not_clobbered():
         scheduled_shutdown_ts=now - 5.0,
         last_schedule_attempt_at=0.0,
     )
+    app.save_state = MagicMock(return_value=True)
 
     app.scheduler.scheduler_tick(now=now)
 
     mqtt.publish_system_action.assert_not_called()
     mqtt.publish_desktop_action.assert_not_called()
     assert app.scheduled_shutdown_ts == new_target
+
+
+def test_set_shutdown_schedule_rolls_back_when_save_state_fails():
+    from vds_bot.bot import PcControlBotApp
+    from vds_bot.routers.power_router import route_power_callback
+
+    ui = MagicMock()
+    old_target = time.time() + 1800.0
+    new_target = time.time() + 3600.0
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=MagicMock(),
+        power_flow=MagicMock(),
+        physical_btn=MagicMock(),
+        monitoring=MagicMock(),
+        allowed_user_id=123,
+        scheduled_shutdown_ts=old_target,
+    )
+    app.save_state = MagicMock(return_value=False)
+    seq_before = getattr(app, "_scheduled_shutdown_seq", 0)
+
+    ok = app.scheduler.set_shutdown_schedule(123, new_target, message_id=10)
+    assert ok is False
+    assert app.scheduled_shutdown_ts == old_target
+    assert app._scheduled_shutdown_seq > seq_before
+    assert "state.json" in ui.send_message.call_args[0][1]
+
+    ui.reset_mock()
+    handled = route_power_callback(
+        app,
+        f"shutdown_schedule_confirm:{int(new_target)}",
+        chat_id=123,
+        message_id=11,
+        callback_id="cb-fail",
+    )
+    assert handled is True
+    assert app.scheduled_shutdown_ts == old_target
+    ui.answer_callback.assert_called_once_with("cb-fail", "Не удалось установить таймер", alert=True)
+
+
+def test_shutdown_schedule_cancel_warns_when_save_state_fails():
+    from vds_bot.bot import PcControlBotApp
+    from vds_bot.routers.power_router import route_power_callback
+
+    ui = MagicMock()
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=MagicMock(),
+        power_flow=MagicMock(),
+        physical_btn=MagicMock(),
+        monitoring=MagicMock(),
+        allowed_user_id=123,
+        scheduled_shutdown_ts=time.time() + 3600.0,
+    )
+    app.save_state = MagicMock(return_value=False)
+
+    handled = route_power_callback(
+        app,
+        "shutdown_schedule_cancel",
+        chat_id=123,
+        message_id=12,
+        callback_id="cb-cancel-fail",
+    )
+    assert handled is True
+    assert app.scheduled_shutdown_ts is None
+    ui.answer_callback.assert_called_once_with(
+        "cb-cancel-fail",
+        "Таймер отменён, но state.json не сохранился",
+        alert=True,
+    )
+    msg_text = ui.send_message.call_args[0][1]
+    assert "state.json" in msg_text
+    assert "перезапуска" in msg_text
