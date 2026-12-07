@@ -49,3 +49,38 @@ def test_deploy_vds_pull_writes_lf_bytes_matching_manifest_and_rollback_exits_no
 
     with patch.object(deploy_vds, "run_ssh", return_value=MagicMock(stdout="", stderr="")):
         assert deploy_vds.rollback_to_previous() is False
+
+
+def test_rollback_to_previous_uses_explicit_target_release():
+    commands = []
+
+    def fake_ssh(cmd, **_kwargs):
+        commands.append(cmd)
+        return MagicMock(stdout="active\n", stderr="")
+
+    with patch.object(deploy_vds, "run_ssh", side_effect=fake_ssh), \
+         patch.object(deploy_vds.time, "sleep"):
+        assert deploy_vds.rollback_to_previous(target_release="20261206-050000") is True
+
+    assert not any("previous_release" in c for c in commands)
+    assert any("20261206-050000" in c for c in commands)
+
+
+def test_deploy_and_verify_rolls_back_and_cleans_stage_on_mid_deploy_error():
+    commands = []
+
+    def fake_ssh(cmd, **_kwargs):
+        commands.append(cmd)
+        if "current_release" in cmd and "set -e" not in cmd:
+            return MagicMock(stdout="20261206-050000\n", stderr="")
+        if "mv -fT" in cmd:
+            raise RuntimeError("SSH connection reset mid-swap")
+        return MagicMock(stdout="", stderr="")
+
+    with patch.object(deploy_vds, "run_ssh", side_effect=fake_ssh), \
+         patch.object(deploy_vds, "rollback_to_previous", return_value=True) as mock_rollback:
+        with pytest.raises(RuntimeError, match="file swap/restart"):
+            deploy_vds.deploy_and_verify("20261207-030000", "/opt/pc-control-bot/releases/20261207-030000")
+
+    mock_rollback.assert_called_once_with(target_release="20261206-050000")
+    assert any("rm -rf" in c and ".stage_20261207-030000" in c for c in commands)

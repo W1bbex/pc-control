@@ -255,10 +255,13 @@ def run_preflight(remote_release_dir):
     print("  -> Isolated import check: OK")
 
 
-def rollback_to_previous():
+def rollback_to_previous(target_release=None):
     print("[!] INITIATING AUTOMATIC ROLLBACK...")
-    res = run_ssh(f"cat {REMOTE_BASE}/previous_release 2>/dev/null || echo ''", check=False)
-    prev_release = res.stdout.strip()
+    if target_release:
+        prev_release = str(target_release).strip()
+    else:
+        res = run_ssh(f"cat {REMOTE_BASE}/previous_release 2>/dev/null || echo ''", check=False)
+        prev_release = res.stdout.strip()
     if not prev_release:
         print("[!] No previous_release tag found. Cannot rollback automatically.")
         return False
@@ -327,7 +330,20 @@ def deploy_and_verify(release_tag, remote_release_dir):
         f"echo DEPLOY_START_TS=$(date +%s) && "
         f"systemctl restart pc-control-bot.service"
     )
-    deploy_res = run_ssh(deploy_cmd)
+    try:
+        deploy_res = run_ssh(deploy_cmd)
+    except Exception as deploy_err:
+        print(f"[!] Deployment failed during file swap/restart: {deploy_err}")
+        try:
+            run_ssh(f"rm -rf {shlex.quote(stage_dir)}", check=False)
+        except Exception:
+            pass
+        if prev_tag:
+            try:
+                rollback_to_previous(target_release=prev_tag)
+            except Exception as rb_err:
+                print(f"[!] Emergency rollback after swap failure also failed: {rb_err}")
+        raise RuntimeError(f"Deployment failed during file swap/restart: {deploy_err}") from deploy_err
     since_ts = ""
     for line in deploy_res.stdout.splitlines():
         if line.startswith("DEPLOY_START_TS="):
@@ -347,7 +363,7 @@ def deploy_and_verify(release_tag, remote_release_dir):
 
         if is_active != "active":
             print("[!] Health check FAILED: service is not active.")
-            rollback_to_previous()
+            rollback_to_previous(target_release=prev_tag or None)
             raise RuntimeError(f"Deployment failed post-check: service is {is_active}")
 
         logs_res = run_ssh(f"journalctl -u pc-control-bot.service {since_arg} -n 50 --no-pager", check=False)
@@ -356,7 +372,7 @@ def deploy_and_verify(release_tag, remote_release_dir):
         if "Traceback (most recent call last):" in recent_logs:
             print(f"  -> Recent journal logs:\n{recent_logs}")
             print("[!] Health check FAILED: Traceback found in service logs!")
-            rollback_to_previous()
+            rollback_to_previous(target_release=prev_tag or None)
             raise RuntimeError("Deployment failed post-check: Traceback detected in service logs")
 
     print(f"  -> Recent journal logs (verified):\n{recent_logs}")
