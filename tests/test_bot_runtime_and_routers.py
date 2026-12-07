@@ -954,7 +954,7 @@ def test_import_vds_bot_package_clean_resolution():
     assert hasattr(vds_bot.bot, "PcControlBotApp")
 
 
-def test_poll_updates_does_not_persist_offset_when_executor_shutdown():
+def test_poll_updates_dispatches_sequentially_and_commits_offset_after_completion():
     from vds_bot.bot import PcControlBotApp
 
     app = PcControlBotApp.create_for_tests(
@@ -967,17 +967,85 @@ def test_poll_updates_does_not_persist_offset_when_executor_shutdown():
         async_dispatch=True,
     )
     app.offset = 50
-    app.save_state = MagicMock()
     app._executor = MagicMock()
-    app._executor.submit.side_effect = RuntimeError("cannot schedule new futures after shutdown")
     app.polling_session = MagicMock()
-    app.polling_session.get.return_value = MagicMock(
+    app.polling_session.post.return_value = MagicMock(
         status_code=200,
-        json=lambda: {"ok": True, "result": [{"update_id": 50, "message": {"text": "/menu"}}]},
+        json=lambda: {
+            "ok": True,
+            "result": [
+                {"update_id": 50, "message": {"text": "first"}},
+                {"update_id": 51, "message": {"text": "second"}},
+            ],
+        },
     )
 
+    events = []
+    saved_offsets = []
+
+    def fake_handle_message(msg):
+        events.append((msg["text"], app.offset))
+
+    def fake_save_state():
+        saved_offsets.append(app.offset)
+        return True
+
+    app.handle_message = fake_handle_message
+    app.save_state = fake_save_state
     app.poll_updates()
-    assert app.offset == 50
+
+    app._executor.submit.assert_not_called()
+    assert events == [("first", 50), ("second", 51)]
+    assert saved_offsets == [51, 52]
+    assert app.offset == 52
+
+
+def test_poll_updates_stops_and_preserves_unprocessed_offset_when_stopped():
+    from vds_bot.bot import PcControlBotApp
+
+    app = PcControlBotApp.create_for_tests(
+        ui=MagicMock(),
+        mqtt=MagicMock(),
+        power_flow=MagicMock(),
+        physical_btn=MagicMock(),
+        monitoring=MagicMock(),
+        allowed_user_id=123,
+    )
+    app.offset = 60
+    app.save_state = MagicMock(return_value=True)
+    app.polling_session = MagicMock()
+    app.polling_session.post.return_value = MagicMock(
+        status_code=200,
+        json=lambda: {
+            "ok": True,
+            "result": [
+                {"update_id": 60, "message": {"text": "first"}},
+                {"update_id": 61, "message": {"text": "second"}},
+            ],
+        },
+    )
+
+    seen = []
+
+    def fake_handle_message(msg):
+        seen.append(msg["text"])
+        app.running = False
+
+    app.handle_message = fake_handle_message
+    app.poll_updates()
+
+    assert seen == ["first"]
+    assert app.offset == 61
+    app.save_state.assert_called_once()
+
+    app.save_state.reset_mock()
+    app.polling_session.post.return_value.json = lambda: {
+        "ok": True,
+        "result": [{"update_id": 61, "message": {"text": "third"}}],
+    }
+    app.poll_updates()
+    assert seen == ["first"]
+    assert app.offset == 61
     app.save_state.assert_not_called()
 
 

@@ -710,20 +710,13 @@ class PcControlBotApp:
                 return
             updates = data.get("result", [])
             if updates:
-                advanced = False
                 for update in updates:
+                    if not getattr(self, "running", True):
+                        break
                     next_offset = int(update["update_id"]) + 1
-                    if getattr(self, "async_dispatch", True) and hasattr(self, "_executor"):
-                        try:
-                            self._executor.submit(self._dispatch_update, update)
-                        except RuntimeError:
-                            # Executor was shut down during service termination
-                            break
-                    else:
-                        self._dispatch_update(update)
-                    self.offset = next_offset
-                    advanced = True
-                if advanced:
+                    self._dispatch_update(update)
+                    with getattr(self, "state_lock", threading.RLock()):
+                        self.offset = max(int(getattr(self, "offset", 0) or 0), next_offset)
                     self.save_state()
         except Exception as err:
             LOG.error("Telegram polling error: %s", self.ui.sanitize_error(err))
