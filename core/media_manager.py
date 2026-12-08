@@ -174,9 +174,9 @@ class MediaManager:
         self.last_state: Dict[str, Any] = {}
         self._lock = threading.Lock()
         self._session_lock = threading.Lock()
-        self._async_poll_lock = None
-        self._loop = None
-        self._thread = None
+        self._async_poll_lock: Optional[asyncio.Lock] = None
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
 
         # Yandex Music Account & Likes
@@ -185,9 +185,10 @@ class MediaManager:
             self.yandex_uid = int(yandex_uid if yandex_uid is not None else defaults["yandex_uid"])
         except (TypeError, ValueError) as error:
             raise ValueError("Invalid YANDEX_MUSIC_UID / yandex_music.uid") from error
-        self.liked_track_ids = set()
+        self.liked_track_ids: set[str] = set()
         self._last_liked_fetch = 0.0
-        self.current_track_id = None
+        self.current_track_id: Optional[str] = None
+        self.current_cover_url: Optional[str] = None
         self.current_is_liked = False
 
         # HTTP session for connection pooling (avoids repeated TLS handshakes)
@@ -199,7 +200,7 @@ class MediaManager:
         self._anchor_pos = 0.0
         self._last_title = ""
         self._last_playing = False
-        self._resolve_cache = {}
+        self._resolve_cache: Dict[Any, Any] = {}
         self._session_manager = None
 
         # Pre-warm likes in background so first track change is fast
@@ -542,7 +543,7 @@ class MediaManager:
             position = round(timeline.position.total_seconds(), 1) if timeline and timeline.position else 0.0
             duration = round(timeline.end_time.total_seconds(), 1) if timeline and timeline.end_time else 0.0
 
-            emoji_ids = []
+            emoji_ids: list[str] = []
             artist_avatar_id = None
 
             # Local playback clock anchor for continuous smooth ticking
@@ -710,7 +711,7 @@ class MediaManager:
 
             if changed and self.on_status_change:
                 try:
-                    self.on_status_change(dict(state))
+                    await asyncio.to_thread(self.on_status_change, dict(state))
                 except Exception as e:
                     LOG.error("Error in on_status_change callback: %s", e)
 
@@ -749,12 +750,13 @@ class MediaManager:
                 self._async_poll_lock = None
                 self._session_manager = None
 
-        self._thread = threading.Thread(
+        thread = threading.Thread(
             target=_target,
             name="media-manager-winrt",
             daemon=True,
         )
-        self._thread.start()
+        self._thread = thread
+        thread.start()
         LOG.info("MediaManager started in background WinRT thread.")
 
     def stop(self) -> None:

@@ -426,3 +426,13 @@ def get_activity_db() -> ActivityDB:
             if _GLOBAL_DB is None:
                 _GLOBAL_DB = ActivityDB()
     return _GLOBAL_DB
+
+
+def close_activity_db() -> None:
+    """Close and clear the shared ActivityDB singleton if initialized."""
+    global _GLOBAL_DB
+    with _GLOBAL_DB_LOCK:
+        db = _GLOBAL_DB
+        _GLOBAL_DB = None
+    if db is not None:
+        db.close()

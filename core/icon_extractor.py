@@ -66,7 +66,7 @@ class SHFILEINFOW(ctypes.Structure):
 SHGFI_ICON = 0x000000100
 SHGFI_LARGEICON = 0x000000000
 
-if _IS_WINDOWS:
+if _IS_WINDOWS and user32 is not None and gdi32 is not None and shell32 is not None:
     user32.GetIconInfo.argtypes = [wintypes.HICON, ctypes.POINTER(ICONINFO)]
     user32.GetIconInfo.restype = wintypes.BOOL
 

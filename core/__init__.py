@@ -1,5 +1,11 @@
 """PCControlAgent core modules."""
+from typing import Any, Callable, Optional
+
 from .activity_db import ActivityDB, get_activity_db
+
+AppEmojiManager: Any = None
+extract_app_icon_png: Optional[Callable[..., Any]] = None
+MediaManager: Any = None
 
 try:
     from .activity_logger import ActivityTracker
@@ -33,7 +39,8 @@ except (ImportError, AttributeError, OSError):
 try:
     from .app_emoji_manager import AppEmojiManager
 except (ImportError, AttributeError, OSError):
-    AppEmojiManager = None
+    pass
+
 from .premium_checker import PremiumChecker
 
 try:
@@ -47,19 +54,19 @@ except (ImportError, AttributeError, OSError):
     MediaManager = None
 
 __all__ = [
+    "IDE_PROCESS_NAMES",
     "ActivityDB",
-    "get_activity_db",
     "ActivityTracker",
     "AntigravityAccountManager",
     "AntigravityCrypto",
+    "AppEmojiManager",
+    "MediaManager",
+    "PremiumChecker",
     "ProtobufHelper",
-    "IDE_PROCESS_NAMES",
+    "extract_app_icon_png",
+    "get_activity_db",
     "is_ide_running",
     "kill_ide",
     "launch_ide",
-    "AppEmojiManager",
-    "PremiumChecker",
-    "extract_app_icon_png",
-    "MediaManager",
 ]
 

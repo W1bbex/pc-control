@@ -356,3 +356,20 @@ def test_desktop_agent_media_command_dedup_and_ttl():
         d._shutdown_aux_executor()
 
     d.media_manager.execute_command.assert_called_once_with("seek", position_sec=42)
+
+
+def test_close_activity_db_resets_singleton_and_write_json_atomic_formats(tmp_path):
+    from core import activity_db
+    from core.atomic_files import write_json_atomic
+
+    closed = []
+    fake_db = MagicMock()
+    fake_db.close.side_effect = lambda: closed.append(True)
+    with patch.object(activity_db, "_GLOBAL_DB", fake_db):
+        activity_db.close_activity_db()
+        assert closed == [True]
+        assert activity_db._GLOBAL_DB is None
+
+    target = tmp_path / "nested" / "prefs.json"
+    write_json_atomic(target, {"a": 1}, indent=2)
+    assert '  "a": 1' in target.read_text(encoding="utf-8")

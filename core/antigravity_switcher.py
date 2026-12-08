@@ -23,7 +23,6 @@ import sys
 import time
 import urllib.parse
 import urllib.request
-import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -35,6 +34,7 @@ from core.antigravity_process import (
     kill_ide,
     launch_ide,
 )
+from core.atomic_files import write_json_atomic, write_text_atomic
 from core.private_files import write_private_json
 from core.runtime_config import ensure_env_loaded
 
@@ -181,7 +181,7 @@ class AntigravityAccountManager:
             if not isinstance(m_val, dict) or "percentage" not in m_val:
                 continue
             try:
-                pct = max(0, min(100, int(round(float(m_val["percentage"])))))
+                pct = max(0, min(100, round(float(m_val["percentage"]))))
             except (TypeError, ValueError):
                 continue
             m_reset = m_val.get("resetTime") or m_val.get("reset_time")
@@ -203,25 +203,25 @@ class AntigravityAccountManager:
                 for b in grp.get("buckets") or []:
                     if not isinstance(b, dict):
                         continue
-                    pct = None
+                    bucket_pct: Optional[int] = None
                     if b.get("remaining_fraction") is not None:
                         try:
-                            pct = max(0, min(100, int(round(float(b["remaining_fraction"]) * 100))))
+                            bucket_pct = max(0, min(100, round(float(b["remaining_fraction"]) * 100)))
                         except (TypeError, ValueError):
-                            pct = None
+                            bucket_pct = None
                     elif b.get("percentage") is not None:
                         try:
-                            pct = max(0, min(100, int(round(float(b["percentage"])))))
+                            bucket_pct = max(0, min(100, round(float(b["percentage"]))))
                         except (TypeError, ValueError):
-                            pct = None
-                    if pct is not None:
-                        all_pcts.append(pct)
+                            bucket_pct = None
+                    if bucket_pct is not None:
+                        all_pcts.append(bucket_pct)
                     b_reset = b.get("reset_time") or b.get("resetTime")
                     _record_reset(b_reset)
                     buckets_out.append({
                         "bucket_id": b.get("bucket_id") or "",
                         "window": b.get("window") or "",
-                        "percentage": pct,
+                        "percentage": bucket_pct,
                         "reset_time": b_reset,
                         "display_name": b.get("display_name") or "",
                     })
@@ -569,12 +569,7 @@ class AntigravityAccountManager:
             if dev_profile.get("sqmId"):
                 storage_data["telemetry.sqmId"] = dev_profile["sqmId"]
 
-            tmp_storage = storage_path.with_name(f".{storage_path.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
-            try:
-                tmp_storage.write_text(json.dumps(storage_data, indent=2), encoding="utf-8")
-                tmp_storage.replace(storage_path)
-            finally:
-                tmp_storage.unlink(missing_ok=True)
+            write_json_atomic(storage_path, storage_data, indent=2)
             storage_modified = True
             LOG.info("Updated device fingerprint in %s", storage_path)
 
@@ -898,21 +893,7 @@ class AntigravityAccountManager:
 
         if master_key_hex and sys.platform != "win32":
             p_key = Path.home() / ".antigravity-agent" / "master_key.hex"
-            p_key.parent.mkdir(parents=True, exist_ok=True)
-            tmp_key = p_key.with_name(f".{p_key.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
-            try:
-                tmp_key.write_text(master_key_hex, encoding="utf-8")
-                try:
-                    os.chmod(tmp_key, 0o600)
-                except OSError:
-                    pass
-                tmp_key.replace(p_key)
-                try:
-                    os.chmod(p_key, 0o600)
-                except OSError:
-                    pass
-            finally:
-                tmp_key.unlink(missing_ok=True)
+            write_text_atomic(p_key, master_key_hex, mode=0o600)
             self.crypto = target_crypto
 
         LOG.info("Imported %d accounts into %s", imported_count, db_path)

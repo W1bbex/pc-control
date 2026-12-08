@@ -62,7 +62,7 @@ def kill_ide(timeout_sec: float = 8.0, process_names: Sequence[str] = IDE_PROCES
         except Exception:
             pass
 
-    gone, alive = psutil.wait_procs(targets, timeout=timeout_sec)
+    _gone, alive = psutil.wait_procs(targets, timeout=timeout_sec)
     for p in alive:
         try:
             p.kill()

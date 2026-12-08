@@ -930,3 +930,34 @@ def test_player_router_only_patches_toggled_field_and_resets_photo_flag_on_old_c
     assert app.latest_media_state["title"] == "New Track"
     assert app.latest_media_state["is_playing"] is True
     assert route_player_callback(app, "player_next", 123, 555, "cb2") is True
+
+
+def test_media_manager_poll_step_offloads_on_status_change_to_thread():
+    import asyncio
+
+    mm = MediaManager.__new__(MediaManager)
+    mm._lock = threading.Lock()
+    mm._get_lock = lambda: mm._lock
+    mm.last_state = {}
+    mm._last_published_pos = 0.0
+    mm._last_published_time = 0.0
+    observed_threads = []
+
+    def callback(state):
+        observed_threads.append(threading.get_ident())
+
+    mm.on_status_change = callback
+
+    async def fake_get_state():
+        return {"active": True, "title": "Track", "artist": "Artist", "is_playing": True}
+
+    mm.get_current_state = fake_get_state
+
+    async def run():
+        loop_tid = threading.get_ident()
+        await mm._poll_step(force=True)
+        return loop_tid
+
+    loop_tid = asyncio.run(run())
+    assert len(observed_threads) == 1
+    assert observed_threads[0] != loop_tid

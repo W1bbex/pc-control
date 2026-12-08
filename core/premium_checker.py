@@ -124,10 +124,11 @@ class PremiumChecker:
                 chat = bot_api.call("getChat", {"chat_id": uid})
                 if chat and isinstance(chat, dict):
                     # Check explicit is_premium or indicators available only to Premium accounts
+                    accent_color_id = chat.get("accent_color_id")
                     is_prem = bool(
                         chat.get("is_premium")
                         or chat.get("emoji_status_custom_emoji_id")
-                        or (chat.get("accent_color_id") is not None and chat.get("accent_color_id") > 6)
+                        or (isinstance(accent_color_id, int) and not isinstance(accent_color_id, bool) and accent_color_id > 6)
                     )
                     with self._lock:
                         self._memory_cache[uid] = {

@@ -3,19 +3,22 @@ import logging
 import os
 import threading
 import time
-import uuid
 from pathlib import Path
+from typing import Any, Callable, Optional
 
 import requests
 
+_extract_icon: Optional[Callable[..., Any]] = None
 try:
-    from .icon_extractor import extract_app_icon_png
+    from .icon_extractor import extract_app_icon_png as _extract_icon
 except (ImportError, AttributeError, OSError):
     try:
-        from icon_extractor import extract_app_icon_png
+        from icon_extractor import extract_app_icon_png as _extract_icon  # type: ignore[no-redef]
     except (ImportError, AttributeError, OSError):
-        extract_app_icon_png = None
+        _extract_icon = None
+extract_app_icon_png: Optional[Callable[..., Any]] = _extract_icon
 
+from core.atomic_files import write_json_atomic
 from core.runtime_config import ensure_env_loaded
 
 LOG = logging.getLogger("app_emoji_manager")
@@ -144,18 +147,10 @@ class AppEmojiManager:
         return {}
 
     def _save_cache(self):
-        temp = None
         try:
-            CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
-            temp = CACHE_FILE.with_name(f"{CACHE_FILE.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
-            with open(temp, "w", encoding="utf-8") as f:
-                json.dump(self.cache, f, indent=2, ensure_ascii=False)
-            temp.replace(CACHE_FILE)
+            write_json_atomic(CACHE_FILE, self.cache, indent=2, ensure_ascii=False)
         except Exception as e:
             LOG.error("Failed to save icon cache: %s", e)
-        finally:
-            if temp is not None:
-                temp.unlink(missing_ok=True)
 
     def get_or_create_emoji_id(self, exe_path, exe_name):
         token = getattr(self, "token", None)
