@@ -42,6 +42,7 @@ telemetry_history.db*
 activity.db*
 activity_history.db
 *.tmp
+*.[Tt][Mm][Pp]
 
 # Virtual environments
 venv/

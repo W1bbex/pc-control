@@ -1,0 +1,46 @@
+[project]
+name = "pc-control"
+version = "2.0.0"
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+norecursedirs = ["backups", ".venv", ".agents", "scripts", "data"]
+cache_dir = ".cache/pytest"
+
+[tool.ruff]
+target-version = "py310"
+extend-exclude = ["backups", ".venv", ".agents", "data", "logs", "web_review"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "T201", "PIE", "RUF"]
+ignore = ["E501", "E402", "RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/*.py" = ["T201"]
+"tests/*.py" = ["T201", "B", "PIE", "RUF"]
+"hardware/esp8266/check_esp_timeouts.py" = ["T201"]
+
+[tool.mypy]
+python_version = "3.13"
+explicit_package_bases = true
+ignore_missing_imports = true
+files = [
+    "system",
+    "vds_bot",
+    "core/atomic_files.py",
+    "core/agent_common.py",
+    "core/activity_db.py",
+    "core/activity_logger.py",
+    "core/runtime_config.py",
+    "core/process_utils.py",
+    "core/premium_checker.py",
+    "core/antigravity_switcher.py",
+    "core/media_manager.py",
+    "core/app_emoji_manager.py",
+    "core/icon_extractor.py",
+]
+
+[[tool.mypy.overrides]]
+module = ["vds_bot.*"]
+disable_error_code = ["no-redef"]
