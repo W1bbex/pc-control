@@ -52,7 +52,9 @@ jobs:
           from PIL import Image, ImageGrab
           from pycaw.pycaw import AudioUtilities
       - name: Check runtime code
-        run: python -m ruff check --select E,F,W,I --ignore E501,E402 agent.py boot_agent.py core system desktop vds_bot scripts tests
+        run: python -m ruff check agent.py boot_agent.py core system desktop vds_bot scripts tests
+      - name: Type-check core, system and vds_bot
+        run: python -m mypy
       - name: Check ESP8266 firmware timeouts
         run: python hardware/esp8266/check_esp_timeouts.py hardware/esp8266/pc_remote_mqtt/pc_remote_mqtt.ino
       - name: Run test suite
@@ -120,16 +122,19 @@ jobs:
             vds_bot/requirements.txt
       - name: Install VDS bot dependencies
         run: |
-          python -m pip install -r vds_bot/requirements.txt pytest pytest-cov ruff
+          python -m pip install -r vds_bot/requirements.txt pytest pytest-cov ruff mypy
           python -m pip check
       - name: Check VDS bot code
-        run: python -m ruff check --select E,F,W,I --ignore E501,E402 agent.py boot_agent.py core system desktop vds_bot scripts tests
+        run: python -m ruff check agent.py boot_agent.py core system desktop vds_bot scripts tests
+      - name: Type-check VDS bot
+        run: python -m mypy vds_bot
       - name: Run VDS bot and cross-platform tests
         run: |
           python -m pytest \
             tests/test_auto_backup.py \
             tests/test_bot_instance_lock.py \
-            tests/test_bot_runtime_and_routers.py \
+            tests/test_bot_routers.py \
+            tests/test_bot_runtime.py \
             tests/test_codex_button.py \
             tests/test_command_failures.py \
             tests/test_console.py \
@@ -143,8 +148,9 @@ jobs:
             tests/test_pc_state_machine.py \
             tests/test_physical_button.py \
             tests/test_physical_interactive.py \
-            tests/test_power_flow_and_scheduler.py \
+            tests/test_power_flow.py \
             tests/test_power_router_ux.py \
+            tests/test_power_scheduler.py \
             tests/test_premium_checker.py \
             tests/test_request_correlation.py \
             tests/test_restore_release.py \
