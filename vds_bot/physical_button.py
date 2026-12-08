@@ -123,8 +123,11 @@ class PhysicalButtonManager:
         )
 
     def physical_control_markup(self):
+        with self._lock:
+            has_password = bool(self.saved_password)
+            esp_locked = bool(getattr(self, "esp_locked", False))
         keyboard = []
-        pwd_btn_text = "Изменить пароль включения" if self.saved_password else "Задать пароль включения"
+        pwd_btn_text = "Изменить пароль включения" if has_password else "Задать пароль включения"
         pwd_btn = {"text": pwd_btn_text, "style": "primary", "callback_data": "physical_record_begin"}
         if ICONS.get("pencil"):
             pwd_btn["icon_custom_emoji_id"] = ICONS.get("pencil")
@@ -140,13 +143,13 @@ class PhysicalButtonManager:
 
         keyboard.append([unlock_btn, test_btn])
 
-        if self.saved_password:
+        if has_password:
             del_btn = {"text": "Удалить пароль включения", "style": "danger", "callback_data": "physical_password_delete"}
             if ICONS.get("trash"):
                 del_btn["icon_custom_emoji_id"] = ICONS.get("trash")
             keyboard.append([del_btn])
 
-        if getattr(self, "esp_locked", False):
+        if esp_locked:
             unl_btn = {"text": "Кнопка заблокирована — Разблокировать", "style": "success", "callback_data": "physical_unlock"}
             if ICONS.get("check"):
                 unl_btn["icon_custom_emoji_id"] = ICONS.get("check")
@@ -156,12 +159,15 @@ class PhysicalButtonManager:
         return {"inline_keyboard": keyboard}
 
     def password_record_text(self):
-        if self.password_draft:
-            seq_display = self.format_password_display("".join(self.password_draft))
+        with self._lock:
+            draft = list(self.password_draft)
+            last_press_info = self.last_press_info
+        if draft:
+            seq_display = self.format_password_display("".join(draft))
         else:
             seq_display = "<i>Нажимай физическую кнопку на корпусе ПК...</i>"
 
-        count = len(self.password_draft)
+        count = len(draft)
         status_steps = f"{count} / 12 шагов"
         check_id = ICONS.get("check")
         if count < 4:
@@ -169,7 +175,7 @@ class PhysicalButtonManager:
         else:
             status_steps += f' <tg-emoji emoji-id="{check_id}">✅</tg-emoji>' if check_id else " (готово)"
 
-        last_press = f"\nПоследнее нажатие: <code>{self.last_press_info}</code>" if self.last_press_info else ""
+        last_press = f"\nПоследнее нажатие: <code>{last_press_info}</code>" if last_press_info else ""
         pencil_id = ICONS.get("pencil")
         pencil_tag = f'<tg-emoji emoji-id="{pencil_id}">✏️</tg-emoji> ' if pencil_id else ""
 
@@ -184,6 +190,8 @@ class PhysicalButtonManager:
         )
 
     def password_record_markup(self):
+        with self._lock:
+            draft = list(self.password_draft)
         keyboard = [
             [
                 {"text": "+ CLICK", "style": "primary", "callback_data": "physical_add:C"},
@@ -191,7 +199,7 @@ class PhysicalButtonManager:
             ]
         ]
         edit_row = []
-        if self.password_draft:
+        if draft:
             back_btn = {"text": "Стереть шаг", "style": "primary", "callback_data": "physical_back"}
             if ICONS.get("back"):
                 back_btn["icon_custom_emoji_id"] = ICONS.get("back")
@@ -205,7 +213,7 @@ class PhysicalButtonManager:
             keyboard.append(edit_row)
 
         action_row = []
-        if len(self.password_draft) >= 4:
+        if len(draft) >= 4:
             save_btn = {"text": "Сохранить", "style": "success", "callback_data": "physical_save"}
             if ICONS.get("check"):
                 save_btn["icon_custom_emoji_id"] = ICONS.get("check")
@@ -218,18 +226,24 @@ class PhysicalButtonManager:
         return {"inline_keyboard": keyboard}
 
     def unlock_builder_text(self):
-        cur = self.format_password_display(self.saved_unlock_pattern or "CC")
-        draft = self.format_password_display("".join(self.unlock_draft))
-        last_press = f"\n⚡️ Последнее нажатие: <code>{self.last_press_info}</code>" if self.last_press_info else ""
+        with self._lock:
+            saved_pattern = self.saved_unlock_pattern or "CC"
+            draft = list(self.unlock_draft)
+            last_press_info = self.last_press_info
+        cur = self.format_password_display(saved_pattern)
+        draft_display = self.format_password_display("".join(draft))
+        last_press = f"\n⚡️ Последнее нажатие: <code>{last_press_info}</code>" if last_press_info else ""
         return (
             "<b>🔓 Настройка жеста разблокировки Windows</b>\n\n"
             f"Текущий жест:\n<blockquote><b>{cur}</b></blockquote>\n\n"
-            f"Новый жест:\n<blockquote><b>{draft if self.unlock_draft else 'Нажимай кнопку на корпусе или кнопки ниже'}</b></blockquote>\n"
-            f"Шагов: {len(self.unlock_draft)} / 8 (минимум 2, по умолчанию 2 клика){last_press}\n\n"
+            f"Новый жест:\n<blockquote><b>{draft_display if draft else 'Нажимай кнопку на корпусе или кнопки ниже'}</b></blockquote>\n"
+            f"Шагов: {len(draft)} / 8 (минимум 2, по умолчанию 2 клика){last_press}\n\n"
             "<i>Этот жест вводится на кнопке для разблокировки Windows в течение 5 минут после морзе-включения.</i>"
         )
 
     def unlock_builder_markup(self):
+        with self._lock:
+            draft_len = len(self.unlock_draft)
         keyboard = [
             [
                 {"text": "➕ CLICK (короткое)", "callback_data": "unlock_pat_add:C"},
@@ -240,7 +254,7 @@ class PhysicalButtonManager:
                 {"text": "🔄 Сброс (2 клика)", "callback_data": "unlock_pat_reset"},
             ],
         ]
-        if len(self.unlock_draft) >= 2:
+        if draft_len >= 2:
             keyboard.append([{"text": "✅ Сохранить жест", "callback_data": "unlock_pat_save"}])
         keyboard.append([{"text": "✖ Отмена", "callback_data": "physical_button"}])
         return {"inline_keyboard": keyboard}
@@ -282,6 +296,8 @@ class PhysicalButtonManager:
             self.ui.send_message(chat_id, "❌ Таймаут ожидания ответа от ESP.")
 
     def handle_ack(self, ack_data, chat_id, on_state_change_cb=None):
+        if not isinstance(ack_data, dict):
+            return
         cmd_id = ack_data.get("id")
         result = ack_data.get("result")
         if result == "duplicate_ignored":
@@ -367,6 +383,8 @@ class PhysicalButtonManager:
             self.ui.send_message(chat_id, "🚀 <b>Жест разблокировки + рабочий сетап принят!</b>")
 
     def handle_event(self, event_data, chat_id):
+        if not isinstance(event_data, dict):
+            return
         event_type = event_data.get("event")
         now = time.time()
 
@@ -504,7 +522,8 @@ class PhysicalButtonManager:
             self.ui.send_message(chat_id, msg, reply_markup=self.physical_control_markup())
 
         elif event_type == "recorded":
-            seq = event_data.get("sequence", "")
+            raw_seq = event_data.get("sequence")
+            seq = raw_seq if isinstance(raw_seq, str) else ""
             with self._lock:
                 if seq:
                     self.password_draft = list(seq)

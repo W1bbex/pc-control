@@ -352,3 +352,18 @@ def test_physical_router_enforces_esp_online_and_minimum_lengths():
     assert route_physical_callback(app, "unlock_pat_save", 123, 42, "cb3") is True
     assert app.ui.answer_callback.call_args.kwargs["alert"] is True
     assert app.physical_btn.saved_unlock_pattern == "CC"
+
+
+def test_physical_button_handles_non_dict_payloads_and_null_sequence():
+    from vds_bot.physical_button import PhysicalButtonManager
+
+    ui = MagicMock()
+    btn = PhysicalButtonManager(ui, MagicMock())
+    btn.handle_ack("not-a-dict", 123)
+    btn.handle_event(["not-a-dict"], 123)
+
+    btn.password_draft = []
+    btn.active_message_id = 55
+    btn.handle_event({"event": "recorded", "sequence": None}, 123)
+    ui.send_message.assert_called_once()
+    assert "(0 шагов)" in ui.send_message.call_args[0][1]
