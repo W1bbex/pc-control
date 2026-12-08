@@ -220,3 +220,26 @@ def test_shutdown_publish_failure_clears_registered_request(app):
     assert not app.scheduler.request_shutdown(123, "manual")
     assert app.pending_shutdown_cmd_id is None
 
+
+def test_antigravity_heal_ack_and_timeout_edit_req_msg_id_and_handle_null_error(app):
+    app.pending_antigravity_cmd_ids = {"cmd-heal-ok": (123, 555, "heal")}
+    app.mqtt_dispatcher.on_mqtt_event(
+        "ack",
+        {"id": "cmd-heal-ok", "result": "executed", "data": {"server": "DE", "latency": 42}},
+    )
+    assert app.ui.send_message.call_args.kwargs.get("message_id") == 555
+
+    app.ui.send_message.reset_mock()
+    app.pending_antigravity_cmd_ids = {"cmd-heal-null-err": (123, 556, "heal")}
+    app.mqtt_dispatcher.on_mqtt_event(
+        "ack",
+        {"id": "cmd-heal-null-err", "result": "failed", "data": {"error": None}},
+    )
+    assert app.ui.send_message.call_args.kwargs.get("message_id") == 556
+    assert "None" not in app.ui.send_message.call_args[0][1]
+
+    app.ui.send_message.reset_mock()
+    app.pending_antigravity_cmd_ids = {"cmd-ag-to": (123, 557, "list")}
+    app.mqtt_dispatcher.on_mqtt_event("command_timeout", {"id": "cmd-ag-to"})
+    assert app.ui.send_message.call_args.kwargs.get("message_id") == 557
+

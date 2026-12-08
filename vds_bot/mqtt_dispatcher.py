@@ -238,8 +238,16 @@ class MqttDispatcher:
         if pending:
             app.ui.send_message(pending["chat_id"], "❌ Desktop-агент не прислал скриншот за 35 секунд.")
         if pending_ag:
-            ag_chat_id = pending_ag[0] if isinstance(pending_ag, (tuple, list)) and pending_ag else target_user
-            app.ui.send_message(ag_chat_id, "⏱ <b>Таймаут запроса к Antigravity.</b>\nDesktop-агент не ответил вовремя.")
+            if isinstance(pending_ag, (tuple, list)):
+                ag_chat_id = pending_ag[0] if len(pending_ag) > 0 and pending_ag[0] else target_user
+                ag_msg_id = pending_ag[1] if len(pending_ag) > 1 else None
+            else:
+                ag_chat_id, ag_msg_id = target_user, None
+            app.ui.send_message(
+                ag_chat_id,
+                "⏱ <b>Таймаут запроса к Antigravity.</b>\nDesktop-агент не ответил вовремя.",
+                message_id=ag_msg_id,
+            )
 
         pending_shutdown = getattr(app, "pending_shutdown_cmd_id", None)
         if cmd_id and pending_shutdown and cmd_id == pending_shutdown:
@@ -459,6 +467,10 @@ class MqttDispatcher:
             return
         req_chat_id, req_msg_id, action_kind = target
 
+        def _extract_error(fallback):
+            raw_err = ack_data.get("error") if isinstance(ack_data, dict) else None
+            return raw_err if raw_err is not None else fallback
+
         if action_kind == "list":
             if result == "executed" and isinstance(ack_data, dict):
                 app.latest_antigravity_data = ack_data
@@ -470,8 +482,8 @@ class MqttDispatcher:
                     message_id=req_msg_id,
                 )
             else:
-                err = (ack_data or {}).get("error", "Не удалось загрузить аккаунты")
-                app.ui.send_message(req_chat_id, f"❌ Ошибка получения профилей Antigravity: {html.escape(str(err))}")
+                err = _extract_error("Не удалось загрузить аккаунты")
+                app.ui.send_message(req_chat_id, f"❌ Ошибка получения профилей Antigravity: {html.escape(str(err))}", message_id=req_msg_id)
         elif action_kind == "switch":
             if result == "executed" and isinstance(ack_data, dict):
                 switched_email = html.escape(str(ack_data.get("email", "—")))
@@ -487,7 +499,7 @@ class MqttDispatcher:
                     except Exception:
                         pass
             else:
-                err = (ack_data or {}).get("error", "Сбой при переключении")
+                err = _extract_error("Сбой при переключении")
                 app.ui.send_message(req_chat_id, f"❌ Ошибка смены профиля Antigravity: {html.escape(str(err))}")
         elif action_kind == "restart":
             if result == "executed":
@@ -500,9 +512,13 @@ class MqttDispatcher:
                 path = html.escape(str(ack_data.get("export_path") or ""))
                 app.ui.send_message(req_chat_id, f"<b>Экспорт сохранён локально на ПК.</b>\nАккаунтов: {cnt}\nФайл: <code>{path}</code>")
             else:
-                error = html.escape(str(ack_data.get("error") or result or "Неизвестная ошибка"))
+                error = html.escape(str(_extract_error(result or "Неизвестная ошибка")))
                 app.ui.send_message(req_chat_id, f"Не удалось сохранить экспорт: <code>{error}</code>")
         elif action_kind in ("heal", "fix"):
+            back_markup = None
+            if req_msg_id and hasattr(app.ui, "back_button"):
+                back_target = "apps_menu" if getattr(app, "current_menu_view", None) == "apps_menu" else "antigravity_menu"
+                back_markup = {"inline_keyboard": [app.ui.back_button(back_target)]}
             if result == "executed" and isinstance(ack_data, dict):
                 srv = html.escape(str(ack_data.get("server", "—")))
                 lat = ack_data.get("latency", 0)
@@ -513,10 +529,15 @@ class MqttDispatcher:
                     f"├ Google HTTPS: <b>Доступен</b>\n"
                     f"└ Antigravity IDE: <b>Перезапущена</b>"
                 )
-                app.ui.send_message(req_chat_id, msg)
+                app.ui.send_message(req_chat_id, msg, reply_markup=back_markup, message_id=req_msg_id)
             else:
-                err = (ack_data or {}).get("error", "Не удалось восстановить доступ к Google через VPN")
-                app.ui.send_message(req_chat_id, f"❌ Ошибка лечения Antigravity: {html.escape(str(err))}")
+                err = _extract_error("Не удалось восстановить доступ к Google через VPN")
+                app.ui.send_message(
+                    req_chat_id,
+                    f"❌ Ошибка лечения Antigravity: {html.escape(str(err))}",
+                    reply_markup=back_markup,
+                    message_id=req_msg_id,
+                )
 
     def _handle_media_status(self, _event_type, data, _target_user):
         app = self.app
