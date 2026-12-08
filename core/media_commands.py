@@ -2,6 +2,7 @@
 
 import ctypes
 import logging
+import sys
 from ctypes import wintypes
 from datetime import timedelta
 
@@ -10,6 +11,8 @@ LOG = logging.getLogger("media_manager")
 
 async def execute_session_command(action: str, session, **kwargs) -> bool:
     if not session:
+        if sys.platform != "win32":
+            return False
         LOG.info("No active SMTC session for %s, simulating Windows media key", action)
         user32 = ctypes.windll.user32
         user32.keybd_event.argtypes = [ctypes.c_ubyte, ctypes.c_ubyte, wintypes.DWORD, ctypes.c_size_t]

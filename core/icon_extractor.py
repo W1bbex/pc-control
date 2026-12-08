@@ -2,16 +2,22 @@ import ctypes
 import io
 import logging
 import os
+import sys
 from ctypes import wintypes
 
 from PIL import Image
 
 LOG = logging.getLogger("icon_extractor")
 
-_IS_WINDOWS = os.name == "nt" and hasattr(ctypes, "windll")
-user32 = ctypes.windll.user32 if _IS_WINDOWS else None
-gdi32 = ctypes.windll.gdi32 if _IS_WINDOWS else None
-shell32 = ctypes.windll.shell32 if _IS_WINDOWS else None
+_IS_WINDOWS = sys.platform == "win32"
+if sys.platform == "win32":
+    user32 = ctypes.windll.user32
+    gdi32 = ctypes.windll.gdi32
+    shell32 = ctypes.windll.shell32
+else:
+    user32 = None
+    gdi32 = None
+    shell32 = None
 
 class ICONINFO(ctypes.Structure):
     _fields_ = [
