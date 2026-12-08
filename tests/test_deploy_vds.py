@@ -91,10 +91,21 @@ def test_deploy_and_verify_rolls_back_and_cleans_stage_on_mid_deploy_error():
 
 
 def _find_working_posix_shell():
-    for candidate in ("sh", "bash"):
-        sh_bin = shutil.which(candidate)
-        if not sh_bin:
+    from pathlib import Path
+
+    candidates = [shutil.which(name) for name in ("sh", "bash")]
+    git_bin = shutil.which("git")
+    if git_bin:
+        git_root = Path(git_bin).resolve().parent.parent
+        candidates.extend(
+            str(git_root / rel)
+            for rel in ("bin/sh.exe", "usr/bin/sh.exe", "bin/bash.exe")
+        )
+    seen = set()
+    for sh_bin in candidates:
+        if not sh_bin or sh_bin in seen or not Path(sh_bin).is_file():
             continue
+        seen.add(sh_bin)
         try:
             probe = subprocess.run([sh_bin, "-c", "true"], capture_output=True, timeout=5)
         except Exception:

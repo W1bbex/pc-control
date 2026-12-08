@@ -50,10 +50,12 @@ MANIFEST_FILES = [
     "power_ui.py",
     "telegram_ui.py",
     "telegram_delivery.py",
+    "tz.py",
     "ui_icons.py",
     "ui_markups.py",
     "ui_templates.py",
     "workspace_runner.py",
+    "workspace_ui.py",
     "requirements.txt",
     "resources/icons.json",
     "routers/__init__.py",
@@ -73,7 +75,7 @@ MANIFEST_FILES = [
 def release_source(filename):
     if filename == "core/__init__.py":
         return Path(__file__).resolve().parent / "vds_core_init.py"
-    if filename == "core/premium_checker.py":
+    if filename in ("core/premium_checker.py", "resources/icons.json"):
         return LOCAL_DIR.parent / filename
     return LOCAL_DIR / filename
 

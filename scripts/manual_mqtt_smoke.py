@@ -104,7 +104,7 @@ def run_smoke():
     assert gw.health.get_status("windows_system") == "unknown", "Initial System status must be unknown"
     assert gw.health.get_status("telegram") == "unknown", "Telegram must be unknown"
     assert gw.system_status == "unknown", "Compat system_status failed"
-    assert getattr(gw, "mqtt_online") is False, "Compat mqtt_online failed"
+    assert gw.mqtt_online is False, "Compat mqtt_online failed"
 
     has_amqtt = False
     broker = None

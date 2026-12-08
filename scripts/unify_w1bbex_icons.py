@@ -2,7 +2,7 @@
 Unify and modernize the UI Icons Telegram custom emoji sticker set.
 Replaces the first 17 thick/filled icons with pixel-perfect, thin outline Lucide-style vector icons (stroke-width: 1.8px).
 Deletes unused duplicate lightning stickers.
-Updates resources/icons.json and vds_bot/resources/icons.json.
+Updates resources/icons.json.
 """
 
 import io
@@ -10,7 +10,6 @@ import json
 import os
 import sys
 import time
-import uuid
 from pathlib import Path
 
 import requests
@@ -302,19 +301,12 @@ def main():
     # Also make sure app_dolphin is preserved
     icons_data["app_dolphin"] = "5278321743709124204"
 
-    # Save atomically to both paths
-    vds_icons_path = BASE_DIR / "vds_bot" / "resources" / "icons.json"
-    serialized = json.dumps(icons_data, indent=2, ensure_ascii=False)
-    for p in (icons_path, vds_icons_path):
-        tmp_p = p.with_name(f".{p.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
-        try:
-            tmp_p.write_text(serialized, encoding="utf-8")
-            tmp_p.replace(p)
-        finally:
-            tmp_p.unlink(missing_ok=True)
-        print(f"Updated {p}")
+    from core.atomic_files import write_json_atomic
 
-    print("\n[SUCCESS] Sticker pack successfully modernized and icons.json synchronized!")
+    write_json_atomic(icons_path, icons_data, indent=2, ensure_ascii=False)
+    print(f"Updated {icons_path}")
+
+    print("\n[SUCCESS] Sticker pack successfully modernized and icons.json updated!")
 
 
 if __name__ == "__main__":

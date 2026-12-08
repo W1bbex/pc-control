@@ -240,7 +240,7 @@ def build_and_upload_pack(token: str, user_id: int, pack_name: str, pack_title: 
 
     mapping = {}
     if set_info.get("ok"):
-        for sticker, (name, _) in zip(set_info["result"]["stickers"], SVGS.items()):
+        for sticker, (name, _) in zip(set_info["result"]["stickers"], SVGS.items(), strict=False):
             mapping[name] = sticker.get("custom_emoji_id")
 
     return mapping
