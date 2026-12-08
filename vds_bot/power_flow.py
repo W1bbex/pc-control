@@ -22,15 +22,22 @@ try:
         unlock_ack_expired,
     )
     from .power_ui import (
-        build_flow_btn,
+        get_already_on_text,
+        get_esp_offline_text,
+        get_esp_send_failed_text,
+        get_flow_timeout_card,
+        get_reboot_done_card,
         get_rebooting_card,
+        get_setup_cancelled_card,
+        get_unlock_cancelled_card,
         get_unlock_failed_markup,
+        get_unlock_skipped_card,
         get_unlock_success_markup,
         get_unlocking_markup,
+        get_workspace_skipped_card,
         resolve_target_mode_info,
     )
-    from .telegram_delivery import send_message_with_callback
-    from .telegram_ui import ICONS
+    from .telegram_delivery import get_delivery, send_message_with_callback
 except ImportError:
     from power_state import (
         FLOW_STATE_PATH,
@@ -46,15 +53,22 @@ except ImportError:
         unlock_ack_expired,
     )
     from power_ui import (
-        build_flow_btn,
+        get_already_on_text,
+        get_esp_offline_text,
+        get_esp_send_failed_text,
+        get_flow_timeout_card,
+        get_reboot_done_card,
         get_rebooting_card,
+        get_setup_cancelled_card,
+        get_unlock_cancelled_card,
         get_unlock_failed_markup,
+        get_unlock_skipped_card,
         get_unlock_success_markup,
         get_unlocking_markup,
+        get_workspace_skipped_card,
         resolve_target_mode_info,
     )
-    from telegram_delivery import send_message_with_callback
-    from telegram_ui import ICONS
+    from telegram_delivery import get_delivery, send_message_with_callback
 
 
 class PowerFlowManager:
@@ -92,6 +106,7 @@ class PowerFlowManager:
         self._starting_power_on = False
         self._unlock_dispatch_in_flight = False
         self._lock = threading.Lock()
+        self._save_lock = threading.Lock()
 
         self.load_state()
 
@@ -142,37 +157,42 @@ class PowerFlowManager:
             self.reset_flow()
 
     def save_state(self):
-        with self._lock:
-            msg_id = None
-            if isinstance(self.message_id, int):
-                msg_id = self.message_id
-            elif isinstance(self.message_id, str) and self.message_id.isdigit():
-                msg_id = int(self.message_id)
+        save_lock = getattr(self, "_save_lock", None)
+        if save_lock is None:
+            save_lock = threading.Lock()
+            self._save_lock = save_lock
+        with save_lock:
+            with self._lock:
+                msg_id = None
+                if isinstance(self.message_id, int):
+                    msg_id = self.message_id
+                elif isinstance(self.message_id, str) and self.message_id.isdigit():
+                    msg_id = int(self.message_id)
 
-            chat_id = None
-            if isinstance(self.chat_id, int):
-                chat_id = self.chat_id
-            elif isinstance(self.chat_id, str) and self.chat_id.isdigit():
-                chat_id = int(self.chat_id)
+                chat_id = None
+                if isinstance(self.chat_id, int):
+                    chat_id = self.chat_id
+                elif isinstance(self.chat_id, str) and self.chat_id.isdigit():
+                    chat_id = int(self.chat_id)
 
-            data = {
-                "flow_id": str(self.flow_id) if self.flow_id else None,
-                "chat_id": chat_id,
-                "stage": str(self.stage),
-                "message_id": msg_id,
-                "created_at": float(self.created_at) if isinstance(self.created_at, (int, float)) else 0.0,
-                "expires_at": float(self.expires_at) if isinstance(self.expires_at, (int, float)) else 0.0,
-                "unlock_attempts": int(self.unlock_attempts) if isinstance(self.unlock_attempts, (int, float)) else 0,
-                "active_workspace_id": str(self.active_workspace_id) if self.active_workspace_id else None,
-                "auto_launch_workspace": bool(self.auto_launch_workspace),
-                "auto_launch_game": bool(self.auto_launch_game),
-                "target_game": str(self.target_game) if self.target_game else None,
-                "target_game_vpn": str(self.target_game_vpn) if self.target_game_vpn else None,
-                "target_workspace_vpn": str(self.target_workspace_vpn) if getattr(self, "target_workspace_vpn", None) else None,
-                "reboot_with_unlock": bool(self.reboot_with_unlock),
-                "reboot_started_at": float(self.reboot_started_at) if isinstance(self.reboot_started_at, (int, float)) else 0.0,
-                "reboot_offline_detected": bool(self.reboot_offline_detected),
-            }
+                data = {
+                    "flow_id": str(self.flow_id) if self.flow_id else None,
+                    "chat_id": chat_id,
+                    "stage": str(self.stage),
+                    "message_id": msg_id,
+                    "created_at": float(self.created_at) if isinstance(self.created_at, (int, float)) else 0.0,
+                    "expires_at": float(self.expires_at) if isinstance(self.expires_at, (int, float)) else 0.0,
+                    "unlock_attempts": int(self.unlock_attempts) if isinstance(self.unlock_attempts, (int, float)) else 0,
+                    "active_workspace_id": str(self.active_workspace_id) if self.active_workspace_id else None,
+                    "auto_launch_workspace": bool(self.auto_launch_workspace),
+                    "auto_launch_game": bool(self.auto_launch_game),
+                    "target_game": str(self.target_game) if self.target_game else None,
+                    "target_game_vpn": str(self.target_game_vpn) if self.target_game_vpn else None,
+                    "target_workspace_vpn": str(self.target_workspace_vpn) if getattr(self, "target_workspace_vpn", None) else None,
+                    "reboot_with_unlock": bool(self.reboot_with_unlock),
+                    "reboot_started_at": float(self.reboot_started_at) if isinstance(self.reboot_started_at, (int, float)) else 0.0,
+                    "reboot_offline_detected": bool(self.reboot_offline_detected),
+                }
             return save_persisted_flow_state(data, FLOW_STATE_PATH)
 
     def reset_flow(self):
@@ -264,7 +284,7 @@ class PowerFlowManager:
             LOG.warning("start_power_on ignored: PC is already running (state=%s, system=%s)", state_str, self.mqtt.system_status)
             self.ui.send_message(
                 chat_id,
-                f"ℹ️ <b>Компьютер уже включен!</b>\n\nТекущее состояние: {pc_state.label}",
+                get_already_on_text(pc_state.label),
                 reply_markup=self.ui.power_menu_markup(pc_state=pc_state, session=self.mqtt.system_session, system_status=self.mqtt.system_status)
             )
             return False
@@ -272,13 +292,7 @@ class PowerFlowManager:
         # 2. Check ESP connectivity: ESP MUST be online to pulse power button
         if getattr(self.mqtt, "esp_status", None) != "online":
             LOG.warning("start_power_on rejected: ESP8266 is not online (status=%s)", getattr(self.mqtt, "esp_status", None))
-            text = (
-                "<b>❌ Модуль питания (ESP8266) не в сети!</b>\n\n"
-                f"Статус платы: <code>{getattr(self.mqtt, 'esp_status', 'offline')}</code>.\n\n"
-                "Плата ESP8266 отключена от питания или потеряла связь с сервером.\n"
-                "Сигнал включения (импульс реле) не может быть доставлен.\n\n"
-                "👉 <i>Подключите плату к питанию или включите ПК вручную кнопкой на корпусе.</i>"
-            )
+            text = get_esp_offline_text(getattr(self.mqtt, "esp_status", "offline"))
             self.ui.send_message(
                 chat_id,
                 text,
@@ -290,13 +304,9 @@ class PowerFlowManager:
         press_cmd_id = self.mqtt.publish_esp_action("PRESS")
         if not press_cmd_id:
             LOG.error("Failed to publish PRESS command to ESP")
-            text = (
-                "<b>❌ Ошибка отправки команды на ESP8266</b>\n\n"
-                "Не удалось отправить команду включения в MQTT."
-            )
             self.ui.send_message(
                 chat_id,
-                text,
+                get_esp_send_failed_text(),
                 reply_markup=self.ui.power_menu_markup(pc_state=pc_state, session=self.mqtt.system_session, system_status=self.mqtt.system_status),
                 message_id=mid
             )
@@ -382,7 +392,7 @@ class PowerFlowManager:
                 self.save_state()
 
         target_message = mid
-        if not mid and getattr(self.ui, "__dict__", {}).get("delivery") is not None:
+        if not mid and get_delivery(self.ui) is not None:
             def target_message():
                 return self.message_id if self.flow_id == flow_id else None
         send_message_with_callback(self.ui, cid, text, remember_card, reply_markup=markup, message_id=target_message)
@@ -402,17 +412,7 @@ class PowerFlowManager:
             with self._lock:
                 mid = self.message_id or message_id
                 stage = self.stage
-            if stage == PowerFlowStage.POWERING_ON:
-                text = (
-                    "<b>ПК запускается</b>\n\n"
-                    "Разблокировка Windows пропущена."
-                )
-            else:
-                text = (
-                    "<b>Разблокировка Windows пропущена</b>\n\n"
-                    "Запуск сценария отменён."
-                )
-            markup = {"inline_keyboard": [self.ui.back_button("menu")]}
+            text, markup = get_unlock_skipped_card(stage == PowerFlowStage.POWERING_ON, self.ui.back_button)
             self.ui.send_message(chat_id, text, reply_markup=markup, message_id=mid)
             self.reset_flow()
             return
@@ -453,10 +453,6 @@ class PowerFlowManager:
             self._update_launch_card(force=True, chat_id=chat_id)
             if not already_unlocking:
                 self.check_and_trigger_unlock(chat_id)
-
-    @staticmethod
-    def _btn(text, style, callback_data, icon=None):
-        return build_flow_btn(text, style, callback_data, icon=icon)
 
     @staticmethod
     def _invoke_cb_filtered(cb, cb_name, chat_id, card_message_id, optional_kwargs, **fixed_kwargs):
@@ -615,7 +611,9 @@ class PowerFlowManager:
                     self.message_id = res["message_id"]
                 self.save_state()
 
-        send_message_with_callback(self.ui, chat_id, text, remember_card, reply_markup=markup, message_id=self.message_id)
+        with self._lock:
+            mid = self.message_id
+        send_message_with_callback(self.ui, chat_id, text, remember_card, reply_markup=markup, message_id=mid)
 
     def start_manual_unlock(self, chat_id, message_id=None, auto_launch_workspace=False, *, workspace_vpn=None):
         already_in_flight = False
@@ -640,6 +638,7 @@ class PowerFlowManager:
                 self.auto_launch_game = self.selecting_mode = False
                 self.target_workspace_vpn = workspace_vpn if auto_launch_workspace else None
             flow_id = self.flow_id
+            existing_mid = self.message_id
 
         if already_in_flight:
             LOG.info("Manual unlock requested while an unlock command is already in-flight. Ignoring duplicate trigger.")
@@ -649,7 +648,7 @@ class PowerFlowManager:
                 "<b>🔐 Разблокировка уже выполняется...</b>\n\n"
                 "Ожидаю подтверждения от Windows."
             )
-            self.ui.send_message(chat_id, text, reply_markup=None, message_id=message_id or self.message_id)
+            self.ui.send_message(chat_id, text, reply_markup=None, message_id=message_id or existing_mid)
             return
 
         self.save_state()
@@ -917,9 +916,7 @@ class PowerFlowManager:
             self.ui.send_message(chat_id, text, reply_markup=self._get_unlocking_markup(), message_id=mid)
             self.check_and_trigger_unlock(chat_id)
         elif action == "reboot_done":
-            text = f"<b>ПК успешно перезагружен!</b>\n\nСостояние: {session}"
-            lock_btn = self._btn("Разблокировать Windows", "success", "unlock_windows_manual", ICONS.get("lock"))
-            markup = {"inline_keyboard": [[lock_btn], self.ui.back_button("menu")]}
+            text, markup = get_reboot_done_card(session, self.ui.back_button)
             self.ui.send_message(chat_id, text, reply_markup=markup, message_id=mid)
             self.reset_flow()
 
@@ -962,7 +959,7 @@ class PowerFlowManager:
 
         self.save_state()
 
-        delivery = getattr(self.ui, "__dict__", {}).get("delivery")
+        delivery = get_delivery(self.ui)
         if mode in ("game", "workspace") and not mid and delivery is not None and delivery.in_event_context():
             def start_after_card():
                 with self._lock:
@@ -1001,7 +998,7 @@ class PowerFlowManager:
 
         text, markup = get_unlock_success_markup(manual=manual)
         target_message = mid
-        if not mid and getattr(self.ui, "__dict__", {}).get("delivery") is not None:
+        if not mid and get_delivery(self.ui) is not None:
             def target_message():
                 return self.message_id if self.flow_id == flow_id else None
         self.ui.send_message(chat_id, text, reply_markup=markup, message_id=target_message)
@@ -1010,13 +1007,12 @@ class PowerFlowManager:
         with self._lock:
             self.stage = PowerFlowStage.UNLOCK_FAILED
             mid = self.message_id
+            flow_id = self.flow_id
         self.save_state()
 
         text, markup = get_unlock_failed_markup(reason)
         target_message = mid
-        if not mid and getattr(self.ui, "__dict__", {}).get("delivery") is not None:
-            flow_id = self.flow_id
-
+        if not mid and get_delivery(self.ui) is not None:
             def target_message():
                 return self.message_id if self.flow_id == flow_id else None
         self.ui.send_message(chat_id, text, reply_markup=markup, message_id=target_message)
@@ -1027,8 +1023,7 @@ class PowerFlowManager:
     def handle_unlock_cancel(self, chat_id):
         with self._lock:
             mid = self.message_id
-        text = "<b>Разблокировка отменена.</b>"
-        markup = {"inline_keyboard": [self.ui.back_button("menu")]}
+        text, markup = get_unlock_cancelled_card(self.ui.back_button)
         self.ui.send_message(chat_id, text, reply_markup=markup, message_id=mid)
         self.reset_flow()
 
@@ -1036,11 +1031,7 @@ class PowerFlowManager:
         if choice == "flow_workspace_no":
             with self._lock:
                 mid = self.message_id or message_id
-            text = (
-                "<b>Windows готова к работе</b>\n\n"
-                "Запуск рабочего сетапа пропущен."
-            )
-            markup = {"inline_keyboard": [self.ui.back_button("menu")]}
+            text, markup = get_workspace_skipped_card(self.ui.back_button)
             self.ui.send_message(chat_id, text, reply_markup=markup, message_id=mid)
             self.reset_flow()
             return
@@ -1064,8 +1055,7 @@ class PowerFlowManager:
             # Publish real cancel_workspace command with workspace_id to desktop agent
             self.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
 
-        text = "<b>Запуск рабочего сетапа отменён.</b>" if not (ws_id and str(ws_id).startswith("game")) else "<b>Запуск игры отменён.</b>"
-        markup = {"inline_keyboard": [self.ui.back_button("menu")]}
+        text, markup = get_setup_cancelled_card(bool(ws_id and str(ws_id).startswith("game")), self.ui.back_button)
         self.ui.send_message(chat_id, text, reply_markup=markup, message_id=mid)
         # Note: reset_flow() is called by the workspace runner thread upon clean exit so workspace_cancelled remains True while runner halts.
 
@@ -1116,17 +1106,7 @@ class PowerFlowManager:
 
         if chat_id:
             try:
-                if stage_at_timeout == PowerFlowStage.REBOOTING:
-                    text = (
-                        "<b>Время ожидания перезагрузки истекло.</b>\n\n"
-                        "ПК не вернулся в сеть в течение 5 минут."
-                    )
-                else:
-                    text = (
-                        "⏱ <b>Время ожидания запуска ПК истекло.</b>\n\n"
-                        "Процесс был автоматически отменён по таймауту безопасности (5 минут)."
-                    )
-                markup = {"inline_keyboard": [self.ui.back_button("menu")]}
+                text, markup = get_flow_timeout_card(stage_at_timeout == PowerFlowStage.REBOOTING, self.ui.back_button)
                 self.ui.send_message(chat_id, text, reply_markup=markup, message_id=msg_id)
             except Exception:
                 LOG.exception("Failed to send flow timeout notification to chat %s", chat_id)

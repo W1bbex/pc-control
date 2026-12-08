@@ -12,6 +12,11 @@ import time
 LOG = logging.getLogger("pc-control-bot.player")
 ALLOWED_USER_ID = int(os.environ.get("TELEGRAM_ALLOWED_USER_ID") or 0)
 
+try:
+    from .telegram_delivery import get_delivery
+except ImportError:
+    from telegram_delivery import get_delivery
+
 
 class PlayerManager:
     """Service managing media player state updates and interactive cards."""
@@ -60,7 +65,7 @@ class PlayerManager:
             app._pending_player_data = None
             app._last_rendered_media_data = dict(data)
 
-        delivery = app.ui.__dict__.get("delivery")
+        delivery = get_delivery(app.ui)
         if delivery is not None:
             delivery.submit(chat_id, lambda: self.render_and_send_player(chat_id, msg_id, data))
         else:
@@ -80,7 +85,7 @@ class PlayerManager:
         msg_id = getattr(app, "active_player_message_id", None)
         chat_id = getattr(app, "active_player_chat_id", None)
         if msg_id and chat_id:
-            delivery = app.ui.__dict__.get("delivery")
+            delivery = get_delivery(app.ui)
             if delivery is not None:
                 delivery.submit(chat_id, lambda: self.render_and_send_player(chat_id, msg_id, data))
             else:

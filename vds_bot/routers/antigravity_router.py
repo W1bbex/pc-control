@@ -3,16 +3,20 @@
 
 import hashlib
 import logging
-import threading
 import time
 import uuid
 from typing import Optional
+
+try:
+    from vds_bot.power_scheduler import get_app_state_lock
+except ImportError:
+    from power_scheduler import get_app_state_lock
 
 LOG = logging.getLogger("pc-control-bot.routers.antigravity")
 
 
 def _register_ag_cmd(app, cmd_id: str, item: tuple) -> None:
-    with getattr(app, "state_lock", threading.RLock()):
+    with get_app_state_lock(app):
         if not hasattr(app, "pending_antigravity_cmd_ids"):
             app.pending_antigravity_cmd_ids = {}
         if not hasattr(app, "pending_cmd_timestamps"):
@@ -26,7 +30,7 @@ def _publish_ag_cmd(app, action, args, item):
     _register_ag_cmd(app, cmd_id, item)
     sent_id = app.mqtt.publish_desktop_action(action, args, command_id=cmd_id)
     if not sent_id:
-        with getattr(app, "state_lock", threading.RLock()):
+        with get_app_state_lock(app):
             app.pending_antigravity_cmd_ids.pop(cmd_id, None)
             app.pending_cmd_timestamps.pop(cmd_id, None)
     return sent_id
@@ -41,6 +45,9 @@ def _resolve_account_id(app, account_id: str) -> str:
         raw_id = str(acc.get("id", ""))
         if hashlib.sha256(raw_id.encode("utf-8")).hexdigest()[:16] == target_hash:
             return raw_id
+    saved_hashes = getattr(app, "antigravity_id_hashes", None)
+    if isinstance(saved_hashes, dict) and target_hash in saved_hashes:
+        return str(saved_hashes[target_hash])
     return account_id
 
 

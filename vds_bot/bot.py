@@ -8,30 +8,21 @@ Power Scheduler, MQTT Dispatcher, and Telegram routers.
 import concurrent.futures
 import json
 import logging
+import math
 import os
 import signal
 import sys
 import threading
 import time
-from datetime import timedelta, timezone
 from pathlib import Path
 
 import requests
 
 try:
-    from zoneinfo import ZoneInfo
-    MOSCOW = ZoneInfo("Europe/Moscow")
-except Exception:
-    MOSCOW = timezone(timedelta(hours=3))
-
-try:
     from .console_service import ConsoleService
-    from .mqtt_dispatcher import (
-        MqttDispatcher,
-        unpack_screenshot_payload,  # noqa: F401
-    )
+    from .mqtt_dispatcher import MqttDispatcher
     from .player_manager import PlayerManager
-    from .power_scheduler import PowerScheduler
+    from .power_scheduler import PowerScheduler, get_app_state_lock
     from .routers import (
         route_antigravity_callback,
         route_console_callback,
@@ -42,24 +33,18 @@ try:
         route_power_callback,
         route_workspace_callback,
     )
-    from .telegram_delivery import send_message_with_callback
+    from .routers.antigravity_router import open_antigravity_menu
+    from .telegram_delivery import get_delivery, send_message_with_callback
     from .telegram_ui import TelegramBotApi
     from .workspace_runner import (
-        GAME_INFO,  # noqa: F401
         WORKSPACE_STEPS,
         WorkspaceRunner,
-        format_workspace_step_line,  # noqa: F401
-        get_game_steps,  # noqa: F401
-        get_workspace_steps,  # noqa: F401
     )
 except ImportError:
     from console_service import ConsoleService
-    from mqtt_dispatcher import (
-        MqttDispatcher,
-        unpack_screenshot_payload,  # noqa: F401
-    )
+    from mqtt_dispatcher import MqttDispatcher
     from player_manager import PlayerManager
-    from power_scheduler import PowerScheduler
+    from power_scheduler import PowerScheduler, get_app_state_lock
     from routers import (
         route_antigravity_callback,
         route_console_callback,
@@ -70,15 +55,12 @@ except ImportError:
         route_power_callback,
         route_workspace_callback,
     )
-    from telegram_delivery import send_message_with_callback
+    from routers.antigravity_router import open_antigravity_menu
+    from telegram_delivery import get_delivery, send_message_with_callback
     from telegram_ui import TelegramBotApi
     from workspace_runner import (
-        GAME_INFO,  # noqa: F401
         WORKSPACE_STEPS,
         WorkspaceRunner,
-        format_workspace_step_line,  # noqa: F401
-        get_game_steps,  # noqa: F401
-        get_workspace_steps,  # noqa: F401
     )
 
 try:
@@ -263,6 +245,7 @@ class PcControlBotApp:
         self.pending_antigravity_cmd_ids = {}
         self.pending_cmd_timestamps = {}
         self.latest_antigravity_data = None
+        self.antigravity_id_hashes = {}
         self.awaiting_shutdown_time_chat_id = None
         self.shutdown_candidate_ts = None
         self.scheduled_shutdown_ts = None
@@ -358,6 +341,9 @@ class PcControlBotApp:
                 self._remember_unlock_gesture_message,
             )
 
+    def refresh_antigravity_menu(self, chat_id, message_id=None):
+        open_antigravity_menu(self, chat_id, message_id=message_id)
+
     def _remember_unlock_gesture_message(self, res):
         if res and isinstance(res, dict) and "message_id" in res:
             self.last_unlock_gesture_msg_id = res["message_id"]
@@ -369,7 +355,7 @@ class PcControlBotApp:
             recent = previous and time.time() - getattr(self, "last_unlock_gesture_time", 0.0) < 5.0
             send_message_with_callback(self.ui, chat_id, text, self._remember_unlock_gesture_message, message_id=previous if recent else None)
 
-        delivery = getattr(self.ui, "__dict__", {}).get("delivery")
+        delivery = get_delivery(self.ui)
         if delivery is not None:
             delivery.run(chat_id, send)
         else:
@@ -405,7 +391,7 @@ class PcControlBotApp:
             self._send_unlock_gesture_update(chat_id, msg_text)
 
     def load_state(self):
-        with getattr(self, "state_lock", threading.RLock()):
+        with get_app_state_lock(self):
             try:
                 if not STATE_PATH.exists():
                     return
@@ -439,8 +425,10 @@ class PcControlBotApp:
 
             def _restore_shutdown():
                 scheduled = data.get("scheduled_shutdown_ts")
-                if scheduled:
-                    self.scheduled_shutdown_ts = float(scheduled)
+                if scheduled is not None and not isinstance(scheduled, bool):
+                    sched_val = float(scheduled)
+                    if math.isfinite(sched_val) and 0 < sched_val <= 4_102_444_800:
+                        self.scheduled_shutdown_ts = sched_val
                 pending_shutdown = data.get("pending_shutdown")
                 if isinstance(pending_shutdown, dict):
                     self.pending_shutdown_cmd_id = pending_shutdown.get("id")
@@ -469,8 +457,19 @@ class PcControlBotApp:
             _restore("user_led_color", lambda: setattr(self, "user_led_color", str(data.get("user_led_color") or "255,150,125")))
             _restore("user_led_brightness", lambda: setattr(self, "user_led_brightness", int(data.get("user_led_brightness", 160))))
 
+            def _restore_ag_hashes():
+                raw_hashes = data.get("antigravity_id_hashes")
+                if isinstance(raw_hashes, dict):
+                    self.antigravity_id_hashes = {
+                        str(k): str(v)
+                        for k, v in list(raw_hashes.items())[-200:]
+                        if isinstance(k, str) and isinstance(v, str)
+                    }
+
+            _restore("antigravity_id_hashes", _restore_ag_hashes)
+
     def save_state(self):
-        with getattr(self, "state_lock", threading.RLock()):
+        with get_app_state_lock(self):
             temp = STATE_PATH.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}")
             try:
                 STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -503,8 +502,9 @@ class PcControlBotApp:
                     "user_led_state": getattr(self, "user_led_state", "on"),
                     "user_led_color": getattr(self, "user_led_color", "255,150,125"),
                     "user_led_brightness": getattr(self, "user_led_brightness", 160),
+                    "antigravity_id_hashes": dict(getattr(self, "antigravity_id_hashes", {}) or {}) if isinstance(getattr(self, "antigravity_id_hashes", None), dict) else {},
                 }
-                temp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+                temp.write_text(json.dumps(data, indent=2, allow_nan=False), encoding="utf-8")
                 try:
                     os.chmod(temp, 0o600)
                 except Exception:
@@ -718,7 +718,7 @@ class PcControlBotApp:
                         break
                     next_offset = int(update["update_id"]) + 1
                     self._dispatch_update(update)
-                    with getattr(self, "state_lock", threading.RLock()):
+                    with get_app_state_lock(self):
                         self.offset = max(int(getattr(self, "offset", 0) or 0), next_offset)
                     self.save_state()
         except Exception as err:

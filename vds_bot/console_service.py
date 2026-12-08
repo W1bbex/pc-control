@@ -6,8 +6,12 @@ Handles dispatching PowerShell / CMD commands to Desktop and SYSTEM agents, and 
 
 import html
 import logging
-import threading
 import time
+
+try:
+    from .power_scheduler import get_app_state_lock
+except ImportError:
+    from power_scheduler import get_app_state_lock
 
 LOG = logging.getLogger("pc-control-bot.console")
 
@@ -73,14 +77,14 @@ class ConsoleService:
         gen_id = getattr(type(app.mqtt), "generate_command_id", None)
         if callable(gen_id):
             cmd_id = app.mqtt.generate_command_id("sys" if target == "system" else "desk")
-            with getattr(app, "state_lock", threading.RLock()):
+            with get_app_state_lock(app):
                 app.pending_console_cmds[cmd_id] = pending_info
             if target == "system":
                 sent_id = app.mqtt.publish_system_action(action, args=args, timeout=timeout_s, command_id=cmd_id)
             else:
                 sent_id = app.mqtt.publish_desktop_action(action, args=args, timeout=timeout_s, command_id=cmd_id)
             if not sent_id:
-                with getattr(app, "state_lock", threading.RLock()):
+                with get_app_state_lock(app):
                     app.pending_console_cmds.pop(cmd_id, None)
                 _send_publish_failed()
             return
@@ -95,7 +99,7 @@ class ConsoleService:
             return
 
         early_ack_data = None
-        with getattr(app, "state_lock", threading.RLock()):
+        with get_app_state_lock(app):
             early_acks = getattr(app, "early_console_acks", None)
             if early_acks is not None and cmd_id in early_acks:
                 early_ack_data = early_acks.pop(cmd_id)

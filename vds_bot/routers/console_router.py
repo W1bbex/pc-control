@@ -2,6 +2,7 @@
 """Console Router: handles callbacks for interactive terminal, target/shell toggling, and quick commands."""
 
 import logging
+from typing import Any
 
 LOG = logging.getLogger("pc-control-bot.routers.console")
 
@@ -35,7 +36,7 @@ def route_console_callback(app, data: str, chat_id: int, message_id: int, callba
 
     # 2. Close Console
     if data == "console_close":
-        state_updates = {"console_active_chat_id": None, "current_menu_view": "main"}
+        state_updates: dict[str, Any] = {"console_active_chat_id": None, "current_menu_view": "main"}
         if message_id:
             state_updates["active_main_menu_message_id"] = message_id
         _update_console_state(app, **state_updates)

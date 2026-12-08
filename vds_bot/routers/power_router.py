@@ -2,16 +2,16 @@
 """Power Router: handles callbacks for power, locks, displays, stealth, sleep, reboot, and shutdown."""
 
 import logging
+import math
 from datetime import datetime, timedelta
+from typing import Any
 
 from .workspace_router import GAME_INFO
 
 try:
-    from zoneinfo import ZoneInfo
-    MOSCOW = ZoneInfo("Europe/Moscow")
-except Exception:
-    from datetime import timezone
-    MOSCOW = timezone(timedelta(hours=3))
+    from vds_bot.tz import MOSCOW
+except ImportError:
+    from tz import MOSCOW
 
 LOG = logging.getLogger("pc-control-bot.routers.power")
 
@@ -149,7 +149,7 @@ def route_power_callback(app, data: str, chat_id: int, message_id: int, callback
             return True
         vpn = data.split(":", 1)[1]
         app.ui.answer_callback(callback_id, "Разблокирую...")
-        plan = {} if vpn == "plain" else {"auto_launch_workspace": True, "workspace_vpn": vpn}
+        plan: dict[str, Any] = {} if vpn == "plain" else {"auto_launch_workspace": True, "workspace_vpn": vpn}
         app.power_flow.start_manual_unlock(chat_id, message_id=message_id, **plan)
         return True
 
@@ -356,6 +356,9 @@ def route_power_callback(app, data: str, chat_id: int, message_id: int, callback
         except ValueError:
             app.ui.answer_callback(callback_id, "Некорректный таймер", alert=True)
             return True
+        if not (1 <= minutes <= 43200):
+            app.ui.answer_callback(callback_id, "Некорректный таймер", alert=True)
+            return True
         app.ui.answer_callback(callback_id)
         target = datetime.now(MOSCOW) + timedelta(minutes=minutes)
         app.scheduler.show_shutdown_schedule_confirmation(chat_id, target, message_id)
@@ -365,6 +368,9 @@ def route_power_callback(app, data: str, chat_id: int, message_id: int, callback
         try:
             target_ts = float(data.rsplit(":", 1)[1])
         except ValueError:
+            app.ui.answer_callback(callback_id, "Некорректное время", alert=True)
+            return True
+        if not math.isfinite(target_ts):
             app.ui.answer_callback(callback_id, "Некорректное время", alert=True)
             return True
         saved = app.scheduler.set_shutdown_schedule(chat_id, target_ts, message_id)

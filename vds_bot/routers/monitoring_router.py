@@ -5,13 +5,7 @@ import logging
 import threading
 import time
 import uuid
-from datetime import datetime, timedelta, timezone
-
-try:
-    from zoneinfo import ZoneInfo
-    MOSCOW = ZoneInfo("Europe/Moscow")
-except Exception:
-    MOSCOW = timezone(timedelta(hours=3))
+from datetime import datetime, timedelta
 
 try:
     from vds_bot.action_helpers import (
@@ -23,6 +17,7 @@ try:
     from vds_bot.power_flow import PowerFlowStage
     from vds_bot.power_scheduler import get_app_state_lock
     from vds_bot.telegram_ui import ICONS
+    from vds_bot.tz import MOSCOW
 except ImportError:
     from action_helpers import (
         LED_WHITE_PRESETS,
@@ -33,30 +28,22 @@ except ImportError:
     from power_flow import PowerFlowStage
     from power_scheduler import get_app_state_lock
     from telegram_ui import ICONS
+    from tz import MOSCOW
 
 LOG = logging.getLogger("pc-control-bot.routers.monitoring")
 _CHART_INIT_LOCK = threading.Lock()
+_LOCK_TYPES = (type(threading.Lock()), type(threading.RLock()))
 
 
 def _get_chart_render_state(app):
     lock = getattr(app, "_chart_render_lock", None)
     slots = getattr(app, "_chart_render_slots", None)
-    if (
-        isinstance(slots, dict)
-        and lock is not None
-        and hasattr(lock, "__enter__")
-        and type(lock).__name__ != "MagicMock"
-    ):
+    if isinstance(slots, dict) and isinstance(lock, _LOCK_TYPES):
         return lock, slots
     with _CHART_INIT_LOCK:
         lock = getattr(app, "_chart_render_lock", None)
         slots = getattr(app, "_chart_render_slots", None)
-        if not (
-            isinstance(slots, dict)
-            and lock is not None
-            and hasattr(lock, "__enter__")
-            and type(lock).__name__ != "MagicMock"
-        ):
+        if not (isinstance(slots, dict) and isinstance(lock, _LOCK_TYPES)):
             lock = threading.Lock()
             slots = {}
             app._chart_render_lock = lock
@@ -318,7 +305,7 @@ def route_monitoring_callback(app, data: str, chat_id: int, message_id: int, cal
             app.ui.answer_callback(callback_id, "Desktop-агент пока недоступен — свежую телеметрию получить нельзя.", alert=True)
             return True
         cmd_id = f"desk-{uuid.uuid4().hex}"
-        with getattr(app, "state_lock", threading.RLock()):
+        with get_app_state_lock(app):
             app.pending_telemetry_cmd_ids[cmd_id] = (chat_id, message_id)
             if not hasattr(app, "pending_cmd_timestamps"):
                 app.pending_cmd_timestamps = {}
@@ -327,7 +314,7 @@ def route_monitoring_callback(app, data: str, chat_id: int, message_id: int, cal
         if sent_id:
             app.ui.answer_callback(callback_id, "Обновляю состояние...")
         else:
-            with getattr(app, "state_lock", threading.RLock()):
+            with get_app_state_lock(app):
                 app.pending_telemetry_cmd_ids.pop(cmd_id, None)
                 app.pending_cmd_timestamps.pop(cmd_id, None)
             app.ui.answer_callback(callback_id, "❌ Не удалось запросить телеметрию: сбой MQTT", alert=True)

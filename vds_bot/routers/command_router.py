@@ -6,13 +6,6 @@ import time
 import uuid
 from datetime import datetime, timedelta
 
-try:
-    from zoneinfo import ZoneInfo
-    MOSCOW = ZoneInfo("Europe/Moscow")
-except Exception:
-    from datetime import timezone
-    MOSCOW = timezone(timedelta(hours=3))
-
 LOG = logging.getLogger("pc-control-bot.routers.command")
 
 try:
@@ -22,9 +15,11 @@ try:
         apply_stealth_state,
     )
     from vds_bot.power_scheduler import get_app_state_lock
+    from vds_bot.tz import MOSCOW
 except ImportError:
     from action_helpers import apply_led_power, apply_led_preset, apply_stealth_state
     from power_scheduler import get_app_state_lock
+    from tz import MOSCOW
 
 
 def _handle_player_command(app, chat_id: int, incoming_msg_id=None) -> None:

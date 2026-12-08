@@ -13,8 +13,24 @@ import uuid
 
 try:
     from .telegram_ui import ICONS
+    from .workspace_ui import (
+        build_minimize_failed_markup,
+        build_setup_cancel_markup,
+        build_setup_checklist_text,
+        build_setup_locked_card,
+        build_setup_retry_markup,
+        build_setup_success_markup,
+    )
 except ImportError:
     from telegram_ui import ICONS
+    from workspace_ui import (
+        build_minimize_failed_markup,
+        build_setup_cancel_markup,
+        build_setup_checklist_text,
+        build_setup_locked_card,
+        build_setup_retry_markup,
+        build_setup_success_markup,
+    )
 
 LOG = logging.getLogger("pc-control-bot.workspace")
 
@@ -156,34 +172,6 @@ def get_game_steps(game_key="gta5", vpn="incy"):
     ]
 
 
-def format_workspace_step_line(step, status_str):
-    app_emoji_id = step.get("emoji_id")
-    fallback = step.get("fallback_emoji", "📱")
-    if app_emoji_id:
-        app_icon_tag = f'<tg-emoji emoji-id="{app_emoji_id}">{fallback}</tg-emoji> '
-    else:
-        app_icon_tag = f"{fallback} "
-
-    clock_id = ICONS.get("clock")
-    check_id = ICONS.get("check")
-    cross_id = ICONS.get("cross")
-    refresh_id = ICONS.get("refresh")
-
-    raw_status = str(status_str or "⏳ В очереди")
-    if raw_status in ("⏳ В очереди", "queued", "None"):
-        status_display = f'<tg-emoji emoji-id="{clock_id}">⏳</tg-emoji> В очереди' if clock_id else "⏳ В очереди"
-    elif raw_status in ("🔄 Запуск...", "starting", "running"):
-        status_display = f'<tg-emoji emoji-id="{refresh_id}">🔄</tg-emoji> Запуск...' if refresh_id else "🔄 Запуск..."
-    elif raw_status in ("✅", "✅ Запущен", "verified", "already_running_verified"):
-        status_display = f'<tg-emoji emoji-id="{check_id}">✅</tg-emoji>' if check_id else "✅"
-    elif "❌" in raw_status or "Ошибка" in raw_status or raw_status == "failed":
-        status_display = f'<tg-emoji emoji-id="{cross_id}">❌</tg-emoji> {raw_status.replace("❌", "").strip()}' if cross_id else raw_status
-    else:
-        status_display = raw_status
-
-    return f"{app_icon_tag}{step['label']} — {status_display}"
-
-
 WORKSPACE_STEPS = get_workspace_steps("happ")
 
 
@@ -200,13 +188,8 @@ class WorkspaceRunner:
         if app.mqtt.system_status == "online" and app.mqtt.system_session == "unlocked":
             return False
         LOG.warning("Workspace cannot continue without a confirmed unlocked Windows session")
-        button = {"text": "Разблокировать Windows", "style": "primary", "callback_data": "unlock_windows_manual"}
-        if ICONS.get("lock"):
-            button["icon_custom_emoji_id"] = ICONS["lock"]
-        app.ui.send_message(
-            chat_id, "<b>Сетап не подтверждён</b>\n\nБот потерял подтверждение, что Windows разблокирована.",
-            reply_markup={"inline_keyboard": [[button]]}, message_id=message_id,
-        )
+        text, markup = build_setup_locked_card()
+        app.ui.send_message(chat_id, text, reply_markup=markup, message_id=message_id)
         app.power_flow.reset_flow()
         return True
 
@@ -227,39 +210,26 @@ class WorkspaceRunner:
             return
 
         title = getattr(app, "current_scenario_title", None) or "Запуск рабочего сетапа..."
-        lines = [
-            format_workspace_step_line(step, getattr(app, "app_statuses", {}).get(step["id"], "⏳ В очереди"))
-            for step in getattr(app, "current_workspace_steps", WORKSPACE_STEPS)
-        ]
-        text = f"<b>{title}</b>\n\n" + "\n".join(lines)
-
-        cancel_btn = {"text": "Отменить запуск", "style": "danger", "callback_data": "flow_workspace_cancel"}
-        if ICONS.get("cross"):
-            cancel_btn["icon_custom_emoji_id"] = ICONS.get("cross")
-        markup = {"inline_keyboard": [[cancel_btn]]}
+        steps = getattr(app, "current_workspace_steps", WORKSPACE_STEPS)
+        text = build_setup_checklist_text(title, steps, getattr(app, "app_statuses", {}))
+        markup = build_setup_cancel_markup()
 
         target_user = getattr(app, "workspace_card_chat_id", None) or getattr(app, "allowed_user_id", None)
         app.ui.send_message(target_user, text, reply_markup=markup, message_id=msg_id)
 
-    def start_async_workspace_setup(self, chat_id, card_message_id=None, workspace_id=None, vpn=None):
+    def _start_async_runner(self, runner_fn, thread_name, log_label):
         app = self.app
         with self._workspace_start_lock:
             if self._workspace_running:
-                LOG.warning("Workspace setup runner is already active, ignoring duplicate start request")
+                LOG.warning("%s runner is already active, ignoring duplicate start request", log_label)
                 return
             self._workspace_running = True
 
-        selected_vpn = vpn or getattr(app, "chosen_vpn", None) or "incy"
-
         def _runner():
             try:
-                sig = inspect.signature(self.run_workspace_setup_steps)
-                if "vpn" in sig.parameters or any(p.kind == p.VAR_KEYWORD for p in sig.parameters.values()):
-                    self.run_workspace_setup_steps(chat_id, card_message_id, workspace_id, vpn=selected_vpn)
-                else:
-                    self.run_workspace_setup_steps(chat_id, card_message_id, workspace_id)
+                runner_fn()
             except Exception:
-                LOG.exception("Workspace setup runner crashed unexpectedly")
+                LOG.exception("%s runner crashed unexpectedly", log_label)
                 if hasattr(app, "power_flow") and app.power_flow:
                     try:
                         app.power_flow.reset_flow()
@@ -271,9 +241,245 @@ class WorkspaceRunner:
 
         threading.Thread(
             target=_runner,
-            name="workspace-runner-thread",
+            name=thread_name,
             daemon=True,
         ).start()
+
+    def start_async_workspace_setup(self, chat_id, card_message_id=None, workspace_id=None, vpn=None):
+        selected_vpn = vpn or getattr(self.app, "chosen_vpn", None) or "incy"
+
+        def _invoke():
+            sig = inspect.signature(self.run_workspace_setup_steps)
+            if "vpn" in sig.parameters or any(p.kind == p.VAR_KEYWORD for p in sig.parameters.values()):
+                self.run_workspace_setup_steps(chat_id, card_message_id, workspace_id, vpn=selected_vpn)
+            else:
+                self.run_workspace_setup_steps(chat_id, card_message_id, workspace_id)
+
+        self._start_async_runner(_invoke, "workspace-runner-thread", "Workspace setup")
+
+    def _wait_desktop_online(self):
+        app = self.app
+        if app.mqtt.desktop_status == "online":
+            return "online"
+        LOG.info("Desktop agent not online yet, waiting up to 15s...")
+        for _ in range(30):
+            if app.workspace_cancel_event.is_set():
+                return "cancelled"
+            if app.mqtt.desktop_status == "online":
+                return "online"
+            time.sleep(0.5)
+        return "online" if app.mqtt.desktop_status == "online" else "offline"
+
+    def _finish_setup_message(self, chat_id, msg_id, text, markup):
+        self.app.ui.send_message(chat_id, text, reply_markup=markup, message_id=msg_id)
+        self.app.power_flow.reset_flow()
+
+    def _run_minimize_windows_step(self, chat_id, msg_id, render_checklist):
+        app = self.app
+        if app.workspace_execution_data.get("desktop_minimized") is True:
+            return True
+
+        min_cmd_id = f"desk-{uuid.uuid4().hex}"
+        app.pending_minimize_cmd_id = min_cmd_id
+        sent_id = app.mqtt.publish_desktop_action("minimize_all", {"verify_codex": True}, command_id=min_cmd_id)
+        min_ack_received = self.wait_event_or_cancel(app.minimize_ack_event, 10.0) if sent_id else False
+
+        if app.workspace_cancel_event.is_set():
+            LOG.info("Runner thread detected cancellation during minimize_all wait. Halting.")
+            app.power_flow.reset_flow()
+            return False
+
+        if not min_ack_received or app.minimize_ack_result != "executed":
+            notice_text = render_checklist() + "\n\n<b>Рабочий сетап запущен, но не удалось свернуть окна.</b>"
+            self._finish_setup_message(chat_id, msg_id, notice_text, build_minimize_failed_markup())
+            return False
+        return True
+
+    def _run_setup_flow(
+        self,
+        chat_id,
+        *,
+        active_vpn,
+        steps,
+        title,
+        launch_app_name,
+        ws_id,
+        retry_label,
+        retry_callback,
+        vpn_fail_note,
+        cancelled_header,
+        exec_fail_header,
+        incomplete_header,
+        success_body,
+        minimize_windows=False,
+        include_esc=False,
+        card_message_id=None,
+    ):
+        app = self.app
+        app.chosen_vpn = active_vpn
+        app.current_workspace_steps = steps
+        app.app_statuses = {step["id"]: "⏳ В очереди" for step in steps}
+        app.workspace_cancel_event.clear()
+
+        vpn_ev = getattr(app, "vpn_ready_event", None)
+        if vpn_ev:
+            vpn_ev.clear()
+        happ_ev = getattr(app, "happ_ready_event", None)
+        if happ_ev:
+            happ_ev.clear()
+
+        app.workspace_executed_event.clear()
+        if minimize_windows:
+            app.minimize_ack_event.clear()
+            app.minimize_ack_result = None
+        app.workspace_execution_result = None
+        app.workspace_execution_data = {}
+        app.current_scenario_title = f"{title}..."
+
+        def render_checklist():
+            return build_setup_checklist_text(app.current_scenario_title, app.current_workspace_steps, app.app_statuses)
+
+        res = app.ui.send_message(
+            chat_id,
+            render_checklist(),
+            reply_markup=build_setup_cancel_markup(),
+            message_id=card_message_id,
+        )
+        msg_id = res["message_id"] if res and res.get("message_id") else card_message_id
+        app.workspace_card_msg_id = msg_id
+        app.workspace_card_chat_id = chat_id
+        if hasattr(app, "power_flow") and app.power_flow:
+            with getattr(app.power_flow, "_lock", threading.Lock()):
+                if not getattr(app.power_flow, "message_id", None):
+                    app.power_flow.message_id = msg_id
+            app.power_flow.workspace_card_msg_id = msg_id
+
+        try:
+            online_state = self._wait_desktop_online()
+            if online_state == "cancelled":
+                app.power_flow.reset_flow()
+                return
+            if online_state != "online":
+                LOG.warning("Desktop agent still not online after 15s wait.")
+                error_text = render_checklist() + "\n\n<b>Desktop-агент не в сети.</b>\nWindows загружается или desktop-агент ещё не подключился к брокеру."
+                self._finish_setup_message(
+                    chat_id,
+                    msg_id,
+                    error_text,
+                    build_setup_retry_markup(retry_label, retry_callback, cancel_menu=True),
+                )
+                return
+
+            if self.stop_workspace_if_locked(chat_id, msg_id):
+                return
+
+            cmd_id = f"desk-{uuid.uuid4().hex}"
+            app.active_workspace_cmd_id = cmd_id
+            sent_id = app.mqtt.publish_desktop_action(
+                "launch_app",
+                {"app": launch_app_name, "workspace_id": ws_id, "vpn": active_vpn},
+                timeout=120,
+                command_id=cmd_id,
+            )
+            if not sent_id:
+                LOG.error("Failed to publish launch_app action (%s) to MQTT broker", launch_app_name)
+                error_text = render_checklist() + "\n\n<b>Не удалось отправить команду запуска в MQTT.</b>\nПроверь статус соединения с брокером."
+                self._finish_setup_message(
+                    chat_id,
+                    msg_id,
+                    error_text,
+                    build_setup_retry_markup(retry_label, retry_callback, cancel_menu=True),
+                )
+                return
+
+            vpn_event = getattr(app, "vpn_ready_event", None) or getattr(app, "happ_ready_event", None)
+            vpn_ready = self.wait_event_or_cancel(vpn_event, 55.0) if vpn_event else True
+
+            if app.workspace_cancel_event.is_set():
+                LOG.info("Runner thread detected cancellation during VPN wait. Halting.")
+                app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
+                app.power_flow.reset_flow()
+                return
+
+            vpn_step_id = "incy_vpn" if active_vpn == "incy" else "happ_vpn"
+            vpn_name = "INCY" if active_vpn == "incy" else "Happ"
+
+            terminal_failure = app.workspace_execution_result not in (None, "executed")
+            if not terminal_failure and ((not vpn_ready and (vpn_event and not vpn_event.is_set())) or app.app_statuses.get(vpn_step_id) in ("❌", "❌ Ошибка VPN")):
+                app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
+                app.app_statuses[vpn_step_id] = "❌ Ошибка VPN"
+                error_text = render_checklist() + f"\n\n<b>Не удалось подтвердить подключение {vpn_name} (VPN).</b>\n{vpn_fail_note}"
+                self._finish_setup_message(
+                    chat_id,
+                    msg_id,
+                    error_text,
+                    build_setup_retry_markup(retry_label, retry_callback, include_screenshot=True),
+                )
+                return
+
+            ws_executed = self.wait_event_or_cancel(app.workspace_executed_event, 65.0)
+
+            if app.workspace_cancel_event.is_set():
+                LOG.info("Runner thread detected cancellation during setup execution wait. Halting.")
+                app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
+                app.power_flow.reset_flow()
+                return
+
+            if getattr(app, "workspace_execution_result", None) == "cancelled":
+                LOG.info("Desktop agent reported setup execution cancelled.")
+                cancel_text = render_checklist() + f"\n\n<b>{cancelled_header}</b>"
+                self._finish_setup_message(
+                    chat_id,
+                    msg_id,
+                    cancel_text,
+                    build_setup_retry_markup(retry_label, retry_callback),
+                )
+                return
+
+            if not ws_executed or app.workspace_execution_result != "executed":
+                app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
+                error_text = render_checklist() + f"\n\n<b>{exec_fail_header}</b>\nDesktop-агент сообщил о сбое или запуск превысил таймаут."
+                if app.workspace_execution_result:
+                    reason = app.workspace_execution_data.get("error") or app.workspace_execution_result
+                    error_text += f"\nПричина: {html.escape(str(reason))}"
+                self._finish_setup_message(
+                    chat_id,
+                    msg_id,
+                    error_text,
+                    build_setup_retry_markup(retry_label, retry_callback, include_screenshot=True),
+                )
+                return
+
+            unverified = [s["label"] for s in app.current_workspace_steps if app.app_statuses.get(s["id"]) != "✅"]
+            if unverified:
+                notice_text = render_checklist() + f"\n\n<b>{incomplete_header}</b>\nНе подтверждены: {', '.join(unverified)}"
+                self._finish_setup_message(
+                    chat_id,
+                    msg_id,
+                    notice_text,
+                    build_setup_retry_markup(retry_label, retry_callback, include_screenshot=True),
+                )
+                return
+
+            if self.stop_workspace_if_locked(chat_id, msg_id):
+                return
+
+            if minimize_windows and not self._run_minimize_windows_step(chat_id, msg_id, render_checklist):
+                return
+
+            if minimize_windows and self.stop_workspace_if_locked(chat_id, msg_id):
+                return
+
+            final_text = render_checklist() + f"\n\n{success_body}"
+            self._finish_setup_message(
+                chat_id,
+                msg_id,
+                final_text,
+                build_setup_success_markup(include_esc=include_esc),
+            )
+        finally:
+            app.active_workspace_cmd_id = None
+            app.pending_minimize_cmd_id = None
 
     def run_workspace_setup_steps(self, chat_id, card_message_id=None, workspace_id=None, vpn=None):
         """
@@ -283,7 +489,7 @@ class WorkspaceRunner:
         - Strict VPN check: verifies VPN ready ACK. Halts & renders error if VPN fails/times out.
         - Strict full execution ACK check: verifies launch_app executed ACK.
         - Strict verification check: every step must be verified (no queued/unverified checkmarks).
-        - Strict minimize_all ACK check: verifies minimize_all executed ACK before rendering final success!
+        - Strict minimize_all ACK check: verifies minimize_all executed ACK before rendering final success.
         """
         app = self.app
         active_vpn = vpn or getattr(app, "chosen_vpn", None)
@@ -292,464 +498,56 @@ class WorkspaceRunner:
                 active_vpn = "happ"
             else:
                 active_vpn = "incy"
-        app.chosen_vpn = active_vpn
-        steps = get_workspace_steps(active_vpn)
-        app.current_workspace_steps = steps
-        app.app_statuses = {step["id"]: "⏳ В очереди" for step in steps}
-        app.workspace_cancel_event.clear()
 
-        vpn_ev = getattr(app, "vpn_ready_event", None)
-        if vpn_ev:
-            vpn_ev.clear()
-        happ_ev = getattr(app, "happ_ready_event", None)
-        if happ_ev:
-            happ_ev.clear()
-
-        app.workspace_executed_event.clear()
-        app.minimize_ack_event.clear()
-        app.workspace_execution_result = None
-        app.workspace_execution_data = {}
-        app.minimize_ack_result = None
-        app.current_scenario_title = "Запуск рабочего сетапа..."
-
-        def render_checklist():
-            lines = [
-                format_workspace_step_line(step, app.app_statuses.get(step["id"], "⏳ В очереди"))
-                for step in app.current_workspace_steps
-            ]
-            return "<b>Запуск рабочего сетапа...</b>\n\n" + "\n".join(lines)
-
-        cancel_btn = {"text": "Отменить запуск", "style": "danger", "callback_data": "flow_workspace_cancel"}
-        if ICONS.get("cross"):
-            cancel_btn["icon_custom_emoji_id"] = ICONS.get("cross")
-        markup = {"inline_keyboard": [[cancel_btn]]}
-
-        res = app.ui.send_message(chat_id, render_checklist(), reply_markup=markup, message_id=card_message_id)
-        msg_id = res["message_id"] if res and res.get("message_id") else card_message_id
-        app.workspace_card_msg_id = msg_id
-        app.workspace_card_chat_id = chat_id
-        if hasattr(app, "power_flow") and app.power_flow:
-            with getattr(app.power_flow, "_lock", threading.Lock()):
-                if not getattr(app.power_flow, "message_id", None):
-                    app.power_flow.message_id = msg_id
-            app.power_flow.workspace_card_msg_id = msg_id
-
-        try:
-            if app.mqtt.desktop_status != "online":
-                LOG.info("Desktop agent not online yet, waiting up to 15s...")
-                for _ in range(30):
-                    if app.workspace_cancel_event.is_set():
-                        app.power_flow.reset_flow()
-                        return
-                    if app.mqtt.desktop_status == "online":
-                        break
-                    time.sleep(0.5)
-
-            if app.mqtt.desktop_status != "online":
-                LOG.warning("Desktop agent still not online after 15s wait.")
-                error_text = render_checklist() + "\n\n<b>Desktop-агент не в сети.</b>\nWindows загружается или desktop-агент ещё не подключился к брокеру."
-                error_markup = {
-                    "inline_keyboard": [
-                        [{"text": "Повторить сетап", "style": "primary", "icon_custom_emoji_id": ICONS.get("refresh"), "callback_data": "workspace_start_direct"}],
-                        [{"text": "Отмена", "style": "danger", "icon_custom_emoji_id": ICONS.get("cross"), "callback_data": "menu"}],
-                    ]
-                }
-                app.ui.send_message(chat_id, error_text, reply_markup=error_markup, message_id=msg_id)
-                app.power_flow.reset_flow()
-                return
-
-            if self.stop_workspace_if_locked(chat_id, msg_id):
-                return
-
-            ws_id = workspace_id or f"desk-ws-{int(time.time())}"
-            cmd_id = f"desk-{uuid.uuid4().hex}"
-            app.active_workspace_cmd_id = cmd_id
-            sent_id = app.mqtt.publish_desktop_action(
-                "launch_app",
-                {"app": "Рабочий сетап", "workspace_id": ws_id, "vpn": active_vpn},
-                timeout=120,
-                command_id=cmd_id,
-            )
-            if not sent_id:
-                LOG.error("Failed to publish launch_app action to MQTT broker")
-                error_text = render_checklist() + "\n\n<b>Не удалось отправить команду запуска в MQTT.</b>\nПроверь статус соединения с брокером."
-                error_markup = {
-                    "inline_keyboard": [
-                        [{"text": "Повторить сетап", "style": "primary", "icon_custom_emoji_id": ICONS.get("refresh"), "callback_data": "workspace_start_direct"}],
-                        [{"text": "Отмена", "style": "danger", "icon_custom_emoji_id": ICONS.get("cross"), "callback_data": "menu"}],
-                    ]
-                }
-                app.ui.send_message(chat_id, error_text, reply_markup=error_markup, message_id=msg_id)
-                app.power_flow.reset_flow()
-                return
-
-            vpn_event = getattr(app, "vpn_ready_event", None) or getattr(app, "happ_ready_event", None)
-            vpn_ready = self.wait_event_or_cancel(vpn_event, 55.0) if vpn_event else True
-
-            if app.workspace_cancel_event.is_set():
-                LOG.info("Runner thread detected cancellation during VPN wait. Halting.")
-                app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
-                app.power_flow.reset_flow()
-                return
-
-            vpn_step_id = "incy_vpn" if active_vpn == "incy" else "happ_vpn"
-            vpn_name = "INCY" if active_vpn == "incy" else "Happ"
-
-            terminal_failure = app.workspace_execution_result not in (None, "executed")
-            if not terminal_failure and ((not vpn_ready and (vpn_event and not vpn_event.is_set())) or app.app_statuses.get(vpn_step_id) in ("❌", "❌ Ошибка VPN")):
-                app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
-                app.app_statuses[vpn_step_id] = "❌ Ошибка VPN"
-                error_text = render_checklist() + f"\n\n<b>Не удалось подтвердить подключение {vpn_name} (VPN).</b>\nЗапуск зависимых приложений отменён в целях безопасности."
-                error_markup = {
-                    "inline_keyboard": [
-                        [{"text": "Повторить сетап", "style": "primary", "icon_custom_emoji_id": ICONS.get("refresh"), "callback_data": "workspace_start_direct"}],
-                        [
-                            {"text": "Скриншот", "style": "primary", "icon_custom_emoji_id": ICONS.get("screenshot"), "callback_data": "screenshot"},
-                            {"text": "Главное меню", "style": "primary", "icon_custom_emoji_id": ICONS.get("back"), "callback_data": "menu"},
-                        ],
-                    ]
-                }
-                app.ui.send_message(chat_id, error_text, reply_markup=error_markup, message_id=msg_id)
-                app.power_flow.reset_flow()
-                return
-
-            ws_executed = self.wait_event_or_cancel(app.workspace_executed_event, 65.0)
-
-            if app.workspace_cancel_event.is_set():
-                LOG.info("Runner thread detected cancellation during workspace execution wait. Halting.")
-                app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
-                app.power_flow.reset_flow()
-                return
-
-            if getattr(app, "workspace_execution_result", None) == "cancelled":
-                LOG.info("Desktop agent reported workspace execution cancelled.")
-                cancel_text = render_checklist() + "\n\n<b>Запуск рабочего сетапа отменён.</b>"
-                cancel_markup = {
-                    "inline_keyboard": [
-                        [{"text": "Повторить сетап", "style": "primary", "icon_custom_emoji_id": ICONS.get("refresh"), "callback_data": "workspace_start_direct"}],
-                        [{"text": "Главное меню", "style": "primary", "icon_custom_emoji_id": ICONS.get("back"), "callback_data": "menu"}],
-                    ]
-                }
-                app.ui.send_message(chat_id, cancel_text, reply_markup=cancel_markup, message_id=msg_id)
-                app.power_flow.reset_flow()
-                return
-
-            if not ws_executed or app.workspace_execution_result != "executed":
-                app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
-                error_text = render_checklist() + "\n\n<b>Ошибка выполнения рабочего сетапа.</b>\nDesktop-агент сообщил о сбое или запуск превысил таймаут."
-                if app.workspace_execution_result:
-                    reason = app.workspace_execution_data.get("error") or app.workspace_execution_result
-                    error_text += f"\nПричина: {html.escape(str(reason))}"
-                error_markup = {
-                    "inline_keyboard": [
-                        [{"text": "Повторить сетап", "style": "primary", "icon_custom_emoji_id": ICONS.get("refresh"), "callback_data": "workspace_start_direct"}],
-                        [
-                            {"text": "Скриншот", "style": "primary", "icon_custom_emoji_id": ICONS.get("screenshot"), "callback_data": "screenshot"},
-                            {"text": "Главное меню", "style": "primary", "icon_custom_emoji_id": ICONS.get("back"), "callback_data": "menu"},
-                        ],
-                    ]
-                }
-                app.ui.send_message(chat_id, error_text, reply_markup=error_markup, message_id=msg_id)
-                app.power_flow.reset_flow()
-                return
-
-            unverified = [s["label"] for s in app.current_workspace_steps if app.app_statuses.get(s["id"]) != "✅"]
-            if unverified:
-                notice_text = render_checklist() + f"\n\n<b>Рабочий сетап завершён с неполным подтверждением.</b>\nНе подтверждены: {', '.join(unverified)}"
-                notice_markup = {
-                    "inline_keyboard": [
-                        [{"text": "Повторить сетап", "style": "primary", "icon_custom_emoji_id": ICONS.get("refresh"), "callback_data": "workspace_start_direct"}],
-                        [
-                            {"text": "Скриншот", "style": "primary", "icon_custom_emoji_id": ICONS.get("screenshot"), "callback_data": "screenshot"},
-                            {"text": "Главное меню", "style": "primary", "icon_custom_emoji_id": ICONS.get("back"), "callback_data": "menu"},
-                        ],
-                    ]
-                }
-                app.ui.send_message(chat_id, notice_text, reply_markup=notice_markup, message_id=msg_id)
-                app.power_flow.reset_flow()
-                return
-
-            if self.stop_workspace_if_locked(chat_id, msg_id):
-                return
-
-            already_minimized = app.workspace_execution_data.get("desktop_minimized") is True
-            if not already_minimized:
-                min_cmd_id = f"desk-{uuid.uuid4().hex}"
-                app.pending_minimize_cmd_id = min_cmd_id
-                sent_id = app.mqtt.publish_desktop_action("minimize_all", {"verify_codex": True}, command_id=min_cmd_id)
-                min_ack_received = self.wait_event_or_cancel(app.minimize_ack_event, 10.0) if sent_id else False
-
-                if app.workspace_cancel_event.is_set():
-                    LOG.info("Runner thread detected cancellation during minimize_all wait. Halting.")
-                    app.power_flow.reset_flow()
-                    return
-
-                if not min_ack_received or app.minimize_ack_result != "executed":
-                    notice_text = render_checklist() + "\n\n<b>Рабочий сетап запущен, но не удалось свернуть окна.</b>"
-                    notice_markup = {
-                        "inline_keyboard": [
-                            [{"text": "Свернуть окна", "style": "primary", "icon_custom_emoji_id": ICONS.get("screen"), "callback_data": "minimize_windows"}],
-                            [
-                                {"text": "Скриншот", "style": "primary", "icon_custom_emoji_id": ICONS.get("screenshot"), "callback_data": "screenshot"},
-                                {"text": "Главное меню", "style": "primary", "icon_custom_emoji_id": ICONS.get("back"), "callback_data": "menu"},
-                            ],
-                        ]
-                    }
-                    app.ui.send_message(chat_id, notice_text, reply_markup=notice_markup, message_id=msg_id)
-                    app.power_flow.reset_flow()
-                    return
-
-            if self.stop_workspace_if_locked(chat_id, msg_id):
-                return
-
-            final_text = render_checklist() + "\n\n<b>✅ Рабочий сетап успешно запущен!</b>\nВсе приложения открыты, VPN активен, окна свернуты."
-            final_markup = {
-                "inline_keyboard": [
-                    [
-                        {"text": "Скриншот", "style": "primary", "icon_custom_emoji_id": ICONS.get("screenshot"), "callback_data": "screenshot"},
-                        {"text": "Главное меню", "style": "primary", "icon_custom_emoji_id": ICONS.get("back"), "callback_data": "menu"},
-                    ],
-                ]
-            }
-            app.ui.send_message(chat_id, final_text, reply_markup=final_markup, message_id=msg_id)
-            app.power_flow.reset_flow()
-        finally:
-            app.active_workspace_cmd_id = None
-            app.pending_minimize_cmd_id = None
+        self._run_setup_flow(
+            chat_id,
+            active_vpn=active_vpn,
+            steps=get_workspace_steps(active_vpn),
+            title="Запуск рабочего сетапа",
+            launch_app_name="Рабочий сетап",
+            ws_id=workspace_id or f"desk-ws-{int(time.time())}",
+            retry_label="Повторить сетап",
+            retry_callback="workspace_start_direct",
+            vpn_fail_note="Запуск зависимых приложений отменён в целях безопасности.",
+            cancelled_header="Запуск рабочего сетапа отменён.",
+            exec_fail_header="Ошибка выполнения рабочего сетапа.",
+            incomplete_header="Рабочий сетап завершён с неполным подтверждением.",
+            success_body="<b>✅ Рабочий сетап успешно запущен!</b>\nВсе приложения открыты, VPN активен, окна свернуты.",
+            minimize_windows=True,
+            include_esc=False,
+            card_message_id=card_message_id,
+        )
 
     def start_async_game_setup(self, chat_id, card_message_id=None, game="gta5", vpn=None, workspace_id=None):
-        app = self.app
-        with self._workspace_start_lock:
-            if self._workspace_running:
-                LOG.warning("Setup runner is already active, ignoring duplicate start request")
-                return
-            self._workspace_running = True
-
-        selected_vpn = vpn or getattr(app, "chosen_vpn", None) or "incy"
-
-        def _runner():
-            try:
-                self.run_game_setup_steps(chat_id, card_message_id, game=game, vpn=selected_vpn, workspace_id=workspace_id)
-            except Exception:
-                LOG.exception("Game setup runner crashed unexpectedly")
-                if hasattr(app, "power_flow") and app.power_flow:
-                    try:
-                        app.power_flow.reset_flow()
-                    except Exception:
-                        pass
-            finally:
-                with self._workspace_start_lock:
-                    self._workspace_running = False
-
-        threading.Thread(
-            target=_runner,
-            name="game-runner-thread",
-            daemon=True,
-        ).start()
+        selected_vpn = vpn or getattr(self.app, "chosen_vpn", None) or "incy"
+        self._start_async_runner(
+            lambda: self.run_game_setup_steps(chat_id, card_message_id, game=game, vpn=selected_vpn, workspace_id=workspace_id),
+            "game-runner-thread",
+            "Game setup",
+        )
 
     def run_game_setup_steps(self, chat_id, card_message_id=None, game="gta5", vpn=None, workspace_id=None):
-        app = self.app
-        active_vpn = vpn or getattr(app, "chosen_vpn", None) or "incy"
-        app.chosen_vpn = active_vpn
+        active_vpn = vpn or getattr(self.app, "chosen_vpn", None) or "incy"
         g_info = GAME_INFO.get(game, GAME_INFO["gta5"])
         game_name = g_info["name"]
         scenario_name = g_info["scenario"]
+        vpn_name = "INCY" if active_vpn == "incy" else "Happ"
 
-        steps = get_game_steps(game, active_vpn)
-        app.current_workspace_steps = steps
-        app.app_statuses = {step["id"]: "⏳ В очереди" for step in steps}
-        app.workspace_cancel_event.clear()
-
-        vpn_ev = getattr(app, "vpn_ready_event", None)
-        if vpn_ev:
-            vpn_ev.clear()
-        happ_ev = getattr(app, "happ_ready_event", None)
-        if happ_ev:
-            happ_ev.clear()
-
-        app.workspace_executed_event.clear()
-        app.workspace_execution_result = None
-        app.workspace_execution_data = {}
-        app.current_scenario_title = f"{scenario_name}..."
-
-        def render_checklist():
-            lines = [
-                format_workspace_step_line(step, app.app_statuses.get(step["id"], "⏳ В очереди"))
-                for step in app.current_workspace_steps
-            ]
-            return f"<b>{scenario_name}...</b>\n\n" + "\n".join(lines)
-
-        cancel_btn = {"text": "Отменить запуск", "style": "danger", "callback_data": "flow_workspace_cancel"}
-        if ICONS.get("cross"):
-            cancel_btn["icon_custom_emoji_id"] = ICONS.get("cross")
-        markup = {"inline_keyboard": [[cancel_btn]]}
-
-        res = app.ui.send_message(chat_id, render_checklist(), reply_markup=markup, message_id=card_message_id)
-        msg_id = res["message_id"] if res and res.get("message_id") else card_message_id
-        app.workspace_card_msg_id = msg_id
-        app.workspace_card_chat_id = chat_id
-        if hasattr(app, "power_flow") and app.power_flow:
-            with getattr(app.power_flow, "_lock", threading.Lock()):
-                if not getattr(app.power_flow, "message_id", None):
-                    app.power_flow.message_id = msg_id
-            app.power_flow.workspace_card_msg_id = msg_id
-
-        try:
-            if app.mqtt.desktop_status != "online":
-                LOG.info("Desktop agent not online yet, waiting up to 15s...")
-                for _ in range(30):
-                    if app.workspace_cancel_event.is_set():
-                        app.power_flow.reset_flow()
-                        return
-                    if app.mqtt.desktop_status == "online":
-                        break
-                    time.sleep(0.5)
-
-            if app.mqtt.desktop_status != "online":
-                LOG.warning("Desktop agent still not online after 15s wait.")
-                error_text = render_checklist() + "\n\n<b>Desktop-агент не в сети.</b>\nWindows загружается или desktop-агент ещё не подключился к брокеру."
-                error_markup = {
-                    "inline_keyboard": [
-                        [{"text": "Повторить запуск", "style": "primary", "icon_custom_emoji_id": ICONS.get("refresh"), "callback_data": f"direct_game_vpn:{game}:{active_vpn}"}],
-                        [{"text": "Отмена", "style": "danger", "icon_custom_emoji_id": ICONS.get("cross"), "callback_data": "menu"}],
-                    ]
-                }
-                app.ui.send_message(chat_id, error_text, reply_markup=error_markup, message_id=msg_id)
-                app.power_flow.reset_flow()
-                return
-
-            if self.stop_workspace_if_locked(chat_id, msg_id):
-                return
-
-            ws_id = workspace_id or f"game-ws-{int(time.time())}"
-            cmd_id = f"desk-{uuid.uuid4().hex}"
-            app.active_workspace_cmd_id = cmd_id
-            sent_id = app.mqtt.publish_desktop_action(
-                "launch_app",
-                {"app": scenario_name, "workspace_id": ws_id, "vpn": active_vpn},
-                timeout=120,
-                command_id=cmd_id,
-            )
-            if not sent_id:
-                LOG.error("Failed to publish launch_app for game scenario to MQTT broker")
-                error_text = render_checklist() + "\n\n<b>Не удалось отправить команду запуска в MQTT.</b>\nПроверь статус соединения с брокером."
-                error_markup = {
-                    "inline_keyboard": [
-                        [{"text": "Повторить запуск", "style": "primary", "icon_custom_emoji_id": ICONS.get("refresh"), "callback_data": f"direct_game_vpn:{game}:{active_vpn}"}],
-                        [{"text": "Отмена", "style": "danger", "icon_custom_emoji_id": ICONS.get("cross"), "callback_data": "menu"}],
-                    ]
-                }
-                app.ui.send_message(chat_id, error_text, reply_markup=error_markup, message_id=msg_id)
-                app.power_flow.reset_flow()
-                return
-
-            vpn_event = getattr(app, "vpn_ready_event", None) or getattr(app, "happ_ready_event", None)
-            vpn_ready = self.wait_event_or_cancel(vpn_event, 55.0) if vpn_event else True
-
-            if app.workspace_cancel_event.is_set():
-                LOG.info("Runner thread detected cancellation during VPN wait. Halting.")
-                app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
-                app.power_flow.reset_flow()
-                return
-
-            vpn_step_id = "incy_vpn" if active_vpn == "incy" else "happ_vpn"
-            vpn_name = "INCY" if active_vpn == "incy" else "Happ"
-
-            terminal_failure = app.workspace_execution_result not in (None, "executed")
-            if not terminal_failure and ((not vpn_ready and (vpn_event and not vpn_event.is_set())) or app.app_statuses.get(vpn_step_id) in ("❌", "❌ Ошибка VPN")):
-                app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
-                app.app_statuses[vpn_step_id] = "❌ Ошибка VPN"
-                error_text = render_checklist() + f"\n\n<b>Не удалось подтвердить подключение {vpn_name} (VPN).</b>\nЗапуск игры отменён в целях безопасности."
-                error_markup = {
-                    "inline_keyboard": [
-                        [{"text": "Повторить запуск", "style": "primary", "icon_custom_emoji_id": ICONS.get("refresh"), "callback_data": f"direct_game_vpn:{game}:{active_vpn}"}],
-                        [
-                            {"text": "Скриншот", "style": "primary", "icon_custom_emoji_id": ICONS.get("screenshot"), "callback_data": "screenshot"},
-                            {"text": "Главное меню", "style": "primary", "icon_custom_emoji_id": ICONS.get("back"), "callback_data": "menu"},
-                        ],
-                    ]
-                }
-                app.ui.send_message(chat_id, error_text, reply_markup=error_markup, message_id=msg_id)
-                app.power_flow.reset_flow()
-                return
-
-            ws_executed = self.wait_event_or_cancel(app.workspace_executed_event, 65.0)
-
-            if app.workspace_cancel_event.is_set():
-                LOG.info("Runner thread detected cancellation during game execution wait. Halting.")
-                app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
-                app.power_flow.reset_flow()
-                return
-
-            if getattr(app, "workspace_execution_result", None) == "cancelled":
-                LOG.info("Desktop agent reported game execution cancelled.")
-                cancel_text = render_checklist() + f"\n\n<b>Запуск {game_name} отменён.</b>"
-                cancel_markup = {
-                    "inline_keyboard": [
-                        [{"text": "Повторить запуск", "style": "primary", "icon_custom_emoji_id": ICONS.get("refresh"), "callback_data": f"direct_game_vpn:{game}:{active_vpn}"}],
-                        [{"text": "Главное меню", "style": "primary", "icon_custom_emoji_id": ICONS.get("back"), "callback_data": "menu"}],
-                    ]
-                }
-                app.ui.send_message(chat_id, cancel_text, reply_markup=cancel_markup, message_id=msg_id)
-                app.power_flow.reset_flow()
-                return
-
-            if not ws_executed or app.workspace_execution_result != "executed":
-                app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
-                error_text = render_checklist() + f"\n\n<b>Ошибка запуска {game_name}.</b>\nDesktop-агент сообщил о сбое или запуск превысил таймаут."
-                if app.workspace_execution_result:
-                    reason = app.workspace_execution_data.get("error") or app.workspace_execution_result
-                    error_text += f"\nПричина: {html.escape(str(reason))}"
-                error_markup = {
-                    "inline_keyboard": [
-                        [{"text": "Повторить запуск", "style": "primary", "icon_custom_emoji_id": ICONS.get("refresh"), "callback_data": f"direct_game_vpn:{game}:{active_vpn}"}],
-                        [
-                            {"text": "Скриншот", "style": "primary", "icon_custom_emoji_id": ICONS.get("screenshot"), "callback_data": "screenshot"},
-                            {"text": "Главное меню", "style": "primary", "icon_custom_emoji_id": ICONS.get("back"), "callback_data": "menu"},
-                        ],
-                    ]
-                }
-                app.ui.send_message(chat_id, error_text, reply_markup=error_markup, message_id=msg_id)
-                app.power_flow.reset_flow()
-                return
-
-            unverified = [s["label"] for s in app.current_workspace_steps if app.app_statuses.get(s["id"]) != "✅"]
-            if unverified:
-                notice_text = render_checklist() + f"\n\n<b>Игровой сетап завершён с неполным подтверждением.</b>\nНе подтверждены: {', '.join(unverified)}"
-                notice_markup = {
-                    "inline_keyboard": [
-                        [{"text": "Повторить запуск", "style": "primary", "icon_custom_emoji_id": ICONS.get("refresh"), "callback_data": f"direct_game_vpn:{game}:{active_vpn}"}],
-                        [
-                            {"text": "Скриншот", "style": "primary", "icon_custom_emoji_id": ICONS.get("screenshot"), "callback_data": "screenshot"},
-                            {"text": "Главное меню", "style": "primary", "icon_custom_emoji_id": ICONS.get("back"), "callback_data": "menu"},
-                        ],
-                    ]
-                }
-                app.ui.send_message(chat_id, notice_text, reply_markup=notice_markup, message_id=msg_id)
-                app.power_flow.reset_flow()
-                return
-
-            if self.stop_workspace_if_locked(chat_id, msg_id):
-                return
-
-            final_text = (
-                render_checklist()
-                + f"\n\n<b>✅ Игровой сетап успешно запущен!</b>\n"
-                f"{vpn_name} VPN подключен, Antigravity активен, {game_name} запущена."
-            )
-            final_markup = {
-                "inline_keyboard": [
-                    [
-                        {"text": "⚡ Нажать ESC", "style": "primary", "icon_custom_emoji_id": ICONS.get("terminal"), "callback_data": "press_esc"},
-                    ],
-                    [
-                        {"text": "Скриншот", "style": "primary", "icon_custom_emoji_id": ICONS.get("screenshot"), "callback_data": "screenshot"},
-                        {"text": "Главное меню", "style": "primary", "icon_custom_emoji_id": ICONS.get("back"), "callback_data": "menu"},
-                    ],
-                ]
-            }
-            app.ui.send_message(chat_id, final_text, reply_markup=final_markup, message_id=msg_id)
-            app.power_flow.reset_flow()
-        finally:
-            app.active_workspace_cmd_id = None
-            app.pending_minimize_cmd_id = None
+        self._run_setup_flow(
+            chat_id,
+            active_vpn=active_vpn,
+            steps=get_game_steps(game, active_vpn),
+            title=scenario_name,
+            launch_app_name=scenario_name,
+            ws_id=workspace_id or f"game-ws-{int(time.time())}",
+            retry_label="Повторить запуск",
+            retry_callback=f"direct_game_vpn:{game}:{active_vpn}",
+            vpn_fail_note="Запуск игры отменён в целях безопасности.",
+            cancelled_header=f"Запуск {game_name} отменён.",
+            exec_fail_header=f"Ошибка запуска {game_name}.",
+            incomplete_header="Игровой сетап завершён с неполным подтверждением.",
+            success_body=f"<b>✅ Игровой сетап успешно запущен!</b>\n{vpn_name} VPN подключен, Antigravity активен, {game_name} запущена.",
+            minimize_windows=False,
+            include_esc=True,
+            card_message_id=card_message_id,
+        )

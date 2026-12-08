@@ -1,9 +1,10 @@
 from unittest.mock import MagicMock, patch
 
 from agent import PCControlAgent
-from vds_bot.bot import ALLOWED_USER_ID, PcControlBotApp, get_game_steps
+from vds_bot.bot import ALLOWED_USER_ID, PcControlBotApp
 from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
 from vds_bot.telegram_ui import TelegramBotApi
+from vds_bot.workspace_runner import get_game_steps
 
 # ==============================================================================
 # Game Steps Tests

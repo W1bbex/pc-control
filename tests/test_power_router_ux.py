@@ -259,3 +259,33 @@ def test_power_router_publish_failure_answers_toast():
     handled = route_power_callback(app, "emergency_power_off_confirm", 123, 456, callback_id="cb-emerg")
     assert handled is True
     app.ui.answer_callback.assert_called_with("cb-emerg", "❌ Сбой отправки команды на ESP8266: MQTT недоступен", alert=True)
+
+
+def test_shutdown_schedule_rejects_non_finite_and_out_of_range_minutes():
+    from vds_bot.bot import PcControlBotApp
+    from vds_bot.routers.power_router import route_power_callback
+
+    ui = MagicMock()
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=MagicMock(),
+        power_flow=MagicMock(),
+        physical_btn=MagicMock(),
+        monitoring=MagicMock(),
+        allowed_user_id=123,
+    )
+    app.save_state = MagicMock()
+
+    for bad_ts in ("nan", "inf", "-inf"):
+        assert route_power_callback(app, f"shutdown_schedule_confirm:{bad_ts}", 123, 10, "cb-nan") is True
+        assert app.scheduled_shutdown_ts is None
+        assert ui.answer_callback.call_args[1]["alert"] is True
+
+    assert app.scheduler.set_shutdown_schedule(123, float("nan"), message_id=10) is False
+    assert app.scheduled_shutdown_ts is None
+    app.save_state.assert_not_called()
+
+    for bad_min in ("-5", "0", "999999999"):
+        ui.reset_mock()
+        assert route_power_callback(app, f"shutdown_after:{bad_min}", 123, 10, "cb-min") is True
+        assert ui.answer_callback.call_args[1]["alert"] is True

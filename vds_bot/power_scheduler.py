@@ -6,21 +6,28 @@ Handles delayed power-off countdowns, SHUTDOWN_OBSERVED confirmation loops, auto
 
 import html
 import logging
+import math
 import os
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 
 try:
-    from zoneinfo import ZoneInfo
-    MOSCOW = ZoneInfo("Europe/Moscow")
-except Exception:
-    MOSCOW = timezone(timedelta(hours=3))
-
-try:
-    from .telegram_ui import ICONS
+    from .power_ui import (
+        get_activity_timeout_card,
+        get_ag_timeout_card,
+        get_shutdown_schedule_confirm_card,
+        get_shutdown_timeout_card,
+    )
+    from .tz import MOSCOW
 except ImportError:
-    from telegram_ui import ICONS
+    from power_ui import (
+        get_activity_timeout_card,
+        get_ag_timeout_card,
+        get_shutdown_schedule_confirm_card,
+        get_shutdown_timeout_card,
+    )
+    from tz import MOSCOW
 
 LOG = logging.getLogger("pc-control-bot.scheduler")
 ALLOWED_USER_ID = int(os.environ.get("TELEGRAM_ALLOWED_USER_ID") or 0)
@@ -126,6 +133,7 @@ class PowerScheduler:
             and app.mqtt.desktop_status in ("offline", "stale", "unknown")
         )
 
+        confirmed_now = False
         if (
             ack
             and getattr(app.mqtt, "mqtt_online", False)
@@ -149,7 +157,10 @@ class PowerScheduler:
                         return False
                     LOG.info("Shutdown criteria sustained for >= 20s. Confirming SHUTDOWN_OBSERVED.")
                     app.mqtt.health.set_shutdown_observed(ttl=3600.0, now=now)
-                    self.clear_pending_shutdown()
+                    self._clear_pending_shutdown_locked()
+                    confirmed_now = True
+                if confirmed_now:
+                    app.save_state()
                     return True
         else:
             with app_lock:
@@ -177,21 +188,18 @@ class PowerScheduler:
         app = self.app
         app.shutdown_candidate_ts = target.timestamp()
         target_text = target.astimezone(MOSCOW).strftime("%d.%m.%Y в %H:%M МСК")
-        markup = {
-            "inline_keyboard": [
-                [{"text": "Установить таймер", "style": "success", "callback_data": f"shutdown_schedule_confirm:{int(app.shutdown_candidate_ts)}"}],
-                [{"text": "Отмена", "callback_data": "shutdown_pc"}],
-            ]
-        }
-        app.ui.send_message(
-            chat_id,
-            f"<b>Подтверди выключение</b>\n\nПК будет выключен <b>{target_text}</b>.",
-            reply_markup=markup,
-            message_id=message_id,
-        )
+        text, markup = get_shutdown_schedule_confirm_card(target_text, app.shutdown_candidate_ts)
+        app.ui.send_message(chat_id, text, reply_markup=markup, message_id=message_id)
 
     def set_shutdown_schedule(self, chat_id, target_ts, message_id=None):
         app = self.app
+        if isinstance(target_ts, bool) or not isinstance(target_ts, (int, float)):
+            app.ui.send_message(chat_id, "❌ Некорректное время выключения.", reply_markup=app.ui.shutdown_menu_markup())
+            return False
+        target_ts = float(target_ts)
+        if not math.isfinite(target_ts) or target_ts > 4_102_444_800:
+            app.ui.send_message(chat_id, "❌ Некорректное время выключения.", reply_markup=app.ui.shutdown_menu_markup())
+            return False
         if target_ts <= time.time():
             app.ui.send_message(chat_id, "❌ Это время уже прошло. Выбери новое.", reply_markup=app.ui.shutdown_menu_markup())
             return False
@@ -549,13 +557,6 @@ class PowerScheduler:
 
             p_cmd = getattr(app, "pending_shutdown_cmd_id", None)
             p_started = getattr(app, "pending_shutdown_started_at", None)
-            if p_cmd and p_started:
-                confirmed = self.check_shutdown_confirmation(now)
-                if confirmed:
-                    shutdown_confirmed_notify = True
-                elif (now - float(p_started) >= SHUTDOWN_CONFIRM_TIMEOUT_SECONDS):
-                    shutdown_timeout_acknowledged = getattr(app, "shutdown_acknowledged", False)
-                    self.clear_pending_shutdown()
 
             sched_ts = getattr(app, "scheduled_shutdown_ts", None)
             sched_seq = getattr(app, "_scheduled_shutdown_seq", 0)
@@ -569,6 +570,20 @@ class PowerScheduler:
                 elif now - last_attempt >= 15:
                     app.last_schedule_attempt_at = now
                     schedule_action = "evaluate"
+
+        if p_cmd and p_started:
+            confirmed = self.check_shutdown_confirmation(now)
+            if confirmed:
+                shutdown_confirmed_notify = True
+            elif (now - float(p_started) >= SHUTDOWN_CONFIRM_TIMEOUT_SECONDS):
+                cleared_timeout = False
+                with app_lock:
+                    if getattr(app, "pending_shutdown_cmd_id", None) == p_cmd:
+                        shutdown_timeout_acknowledged = getattr(app, "shutdown_acknowledged", False)
+                        self._clear_pending_shutdown_locked()
+                        cleared_timeout = True
+                if cleared_timeout:
+                    app.save_state()
 
         for pending in timed_out_screenshots:
             chat_id = pending.get("chat_id") if isinstance(pending, dict) else None
@@ -593,33 +608,17 @@ class PowerScheduler:
         for ag_item in timed_out_ag:
             if isinstance(ag_item, tuple) and len(ag_item) >= 3:
                 c_id, m_id, act = ag_item
-                action_name = {
-                    "list": "запрос списка профилей",
-                    "switch": "переключение профиля",
-                    "restart": "перезапуск IDE",
-                    "heal": "лечение Antigravity & VPN",
-                    "export": "экспорт аккаунтов",
-                }.get(act, "операция с Antigravity")
                 try:
-                    back_target = "antigravity_menu" if m_id else "menu"
-                    app.ui.send_message(
-                        c_id,
-                        f"⏱ <b>Таймаут: {action_name}</b>\n\nDesktop-агент не прислал ответ за 60 секунд.",
-                        reply_markup={"inline_keyboard": [app.ui.back_button(back_target)]},
-                        message_id=m_id,
-                    )
+                    text, markup = get_ag_timeout_card(act, bool(m_id), app.ui.back_button)
+                    app.ui.send_message(c_id, text, reply_markup=markup, message_id=m_id)
                 except Exception:
                     pass
 
         if timed_out_activity:
             act_chat, act_msg = timed_out_activity
             try:
-                app.ui.send_message(
-                    act_chat,
-                    "⏱ <b>Desktop-агент не прислал статистику активности вовремя.</b>",
-                    reply_markup={"inline_keyboard": [app.ui.back_button("menu")]},
-                    message_id=act_msg,
-                )
+                text, markup = get_activity_timeout_card(app.ui.back_button)
+                app.ui.send_message(act_chat, text, reply_markup=markup, message_id=act_msg)
             except Exception:
                 LOG.exception("Failed to send activity timeout notification")
 
@@ -627,27 +626,8 @@ class PowerScheduler:
             self.notify_shutdown_confirmed()
 
         if shutdown_timeout_acknowledged is not None:
-            emerg_btn = {"text": "⚡ Аварийное выключение (ESP)", "style": "danger", "callback_data": "emergency_power_off"}
-            if ICONS.get("power"):
-                emerg_btn["icon_custom_emoji_id"] = ICONS.get("power")
-            timeout_markup = {
-                "inline_keyboard": [
-                    [emerg_btn],
-                    app.ui.back_button("power_menu"),
-                ]
-            }
-            if shutdown_timeout_acknowledged:
-                app.ui.send_message(
-                    target_user,
-                    "<b>⚠️ Связь потеряна, состояние ПК неизвестно.</b>\n\nКоманда выключения была принята Windows, но подтверждение завершения работы не получено за 2 минуты.",
-                    reply_markup=timeout_markup,
-                )
-            else:
-                app.ui.send_message(
-                    target_user,
-                    "<b>❌ Выключение не подтверждено.</b>\n\nWindows не ответила на команду выключения за 2 минуты.",
-                    reply_markup=timeout_markup,
-                )
+            text, timeout_markup = get_shutdown_timeout_card(bool(shutdown_timeout_acknowledged), app.ui.back_button)
+            app.ui.send_message(target_user, text, reply_markup=timeout_markup)
 
         if schedule_action == "save_stale":
             app.save_state()

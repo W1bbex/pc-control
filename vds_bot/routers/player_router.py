@@ -4,6 +4,7 @@
 import logging
 import math
 import time
+from typing import Any
 
 LOG = logging.getLogger("pc-control-bot.routers.player")
 
@@ -18,7 +19,7 @@ def _safe_float(val, default=0.0):
     return parsed if math.isfinite(parsed) else default
 
 
-def route_player_callback(app, data: str, chat_id: int, message_id: int, callback_id: str, business_connection_id: str = None) -> bool:
+def route_player_callback(app, data: str, chat_id: int, message_id: int, callback_id: str, business_connection_id: str | None = None) -> bool:
     """Handle media player and sound callback queries. Returns True if handled, False otherwise."""
     # 1. Player Controls
     if data.startswith("player_"):
@@ -140,6 +141,7 @@ def route_player_callback(app, data: str, chat_id: int, message_id: int, callbac
     # 4. Volume Adjustment
     if data.startswith("volume:"):
         value = data.split(":", 1)[1]
+        args: dict[str, Any]
         if value == "toggle":
             args = {"toggle": True}
         elif value in {"25", "50", "75", "100"}:
