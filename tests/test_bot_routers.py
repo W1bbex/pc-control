@@ -359,7 +359,9 @@ def test_player_router_aborts_optimistic_update_when_mqtt_fails():
     with patch("vds_bot.routers.player_router.time.sleep"):
         route_player_callback(app, "player_toggle_play", 123, 77, "cb1")
     assert app.latest_media_state["is_playing"] is True
-    assert "не доставлена" in app.ui.send_message.call_args[0][1]
+    app.ui.send_message.assert_not_called()
+    assert "не доставлена" in app.ui.answer_callback.call_args[0][1]
+    assert app.ui.answer_callback.call_args.kwargs.get("alert") is True
 
     app.latest_media_state = {"active": False}
     route_player_callback(app, "player_toggle_like", 123, 77, "cb2")
@@ -369,7 +371,7 @@ def test_player_router_aborts_optimistic_update_when_mqtt_fails():
 
 
 def test_player_router_optimistic_update_and_business_id():
-    """Verify route_player_callback passes business_connection_id on failure and merges optimistic updates."""
+    """Verify route_player_callback stays private via callback alert on failure and merges optimistic updates."""
     from vds_bot.routers.player_router import route_player_callback
 
     app = SimpleNamespace()
@@ -395,11 +397,12 @@ def test_player_router_optimistic_update_and_business_id():
     assert app.active_player_business_connection_id == "biz_1"
     app.player.render_and_send_player.assert_called_once()
 
-    # Failure case: publish fails -> sends message with business_connection_id
+    # Failure case: publish fails -> answers privately with alert=True and does NOT leak to third-party business chat
     app.mqtt.send_media_command.return_value = False
     route_player_callback(app, "player_toggle_play", chat_id=111, message_id=222, callback_id="cb_fail", business_connection_id="biz_2")
-    app.ui.send_message.assert_called_once()
-    assert app.ui.send_message.call_args[1].get("business_connection_id") == "biz_2"
+    app.ui.send_message.assert_not_called()
+    assert app.ui.answer_callback.call_args[0][0] == "cb_fail"
+    assert app.ui.answer_callback.call_args.kwargs.get("alert") is True
 
 
 

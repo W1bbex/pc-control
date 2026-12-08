@@ -46,9 +46,6 @@ def route_player_callback(app, data: str, chat_id: int, message_id: int, callbac
         else:
             media_state = _claim_active()
 
-        if action != "toggle_like":
-            app.ui.answer_callback(callback_id)
-
         # Optimistic state update for instant UI button feedback (<50ms)
         is_active = bool(media_state.get("active"))
         optimistic_patch = {}
@@ -100,12 +97,15 @@ def route_player_callback(app, data: str, chat_id: int, message_id: int, callbac
             else:
                 app.ui.answer_callback(callback_id)
 
-        if not sent_ok and action != "toggle_like":
-            app.ui.send_message(
-                chat_id,
-                "❌ Команда управления плеером не доставлена (MQTT/ПК недоступен).",
-                business_connection_id=business_connection_id,
-            )
+        if action != "toggle_like":
+            if sent_ok:
+                app.ui.answer_callback(callback_id)
+            else:
+                app.ui.answer_callback(
+                    callback_id,
+                    "Команда управления плеером не доставлена (MQTT/ПК недоступен).",
+                    alert=True,
+                )
 
         if optimistic_patch and message_id:
             def _apply_patch():
