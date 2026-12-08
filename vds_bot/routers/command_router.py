@@ -150,10 +150,20 @@ def route_message(app, message: dict) -> None:
     if cmd_head in ("/esc", "esc") or cmd_head.startswith("/esc@"):
         app.awaiting_shutdown_time_chat_id = None
         count = 1
-        if len(cmd_parts) > 1 and cmd_parts[1].isdigit():
-            count = max(1, min(int(cmd_parts[1]), 20))
-        app.mqtt.publish_desktop_action("press_esc", {"count": count})
-        app.ui.send_message(chat_id, f"⚡ Отправлено нажатие <b>ESC</b> ({count}x) на ПК.")
+        if len(cmd_parts) > 1:
+            raw_count = cmd_parts[1]
+            if not (raw_count.isascii() and raw_count.isdigit()):
+                app.ui.send_message(chat_id, "Укажите целое число от 1 до 20, например: <code>/esc 3</code>")
+                return
+            count = max(1, min(int(raw_count), 20))
+        if getattr(app.mqtt, "desktop_status", None) != "online":
+            app.ui.send_message(chat_id, "Desktop-агент не в сети. Невозможно отправить нажатие <b>ESC</b>.")
+            return
+        cmd_id = app.mqtt.publish_desktop_action("press_esc", {"count": count})
+        if not cmd_id:
+            app.ui.send_message(chat_id, "Не удалось отправить нажатие <b>ESC</b>: MQTT недоступен.")
+            return
+        app.ui.send_message(chat_id, f"Отправлено нажатие <b>ESC</b> ({count}x) на ПК.")
         return
 
     # 5. Stealth Mode (Blackout)

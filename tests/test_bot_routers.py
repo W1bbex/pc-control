@@ -270,13 +270,30 @@ def test_monitoring_router_sends_history_chart_with_png_filename():
 def test_command_router_esc_requires_slash_command_token():
     app = MagicMock()
     app.allowed_user_id = 12345
+    app.mqtt.desktop_status = "online"
+    app.mqtt.publish_desktop_action.return_value = "cmd-esc-1"
 
     route_message(app, {"chat": {"id": 12345, "type": "private"}, "from": {"id": 12345}, "text": "escape from tarkov"})
     assert not app.mqtt.publish_desktop_action.called
 
+    route_message(app, {"chat": {"id": 12345, "type": "private"}, "from": {"id": 12345}, "text": "/esc ²"})
+    assert not app.mqtt.publish_desktop_action.called
+    assert "от 1 до 20" in app.ui.send_message.call_args[0][1]
+
     route_message(app, {"chat": {"id": 12345, "type": "private"}, "from": {"id": 12345}, "text": "/esc 3"})
     assert app.mqtt.publish_desktop_action.called
     assert app.mqtt.publish_desktop_action.call_args[0][1] == {"count": 3}
+
+    app.mqtt.publish_desktop_action.reset_mock()
+    app.mqtt.desktop_status = "offline"
+    route_message(app, {"chat": {"id": 12345, "type": "private"}, "from": {"id": 12345}, "text": "/esc 2"})
+    assert not app.mqtt.publish_desktop_action.called
+    assert "не в сети" in app.ui.send_message.call_args[0][1]
+
+    app.mqtt.desktop_status = "online"
+    app.mqtt.publish_desktop_action.return_value = None
+    route_message(app, {"chat": {"id": 12345, "type": "private"}, "from": {"id": 12345}, "text": "/esc 2"})
+    assert "MQTT недоступен" in app.ui.send_message.call_args[0][1]
 
 
 

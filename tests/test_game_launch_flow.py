@@ -228,6 +228,8 @@ def test_bot_message_esc_command():
     ui = TelegramBotApi("token")
     ui.send_message = MagicMock()
     mqtt = MagicMock()
+    mqtt.desktop_status = "online"
+    mqtt.publish_desktop_action.return_value = "cmd-esc-1"
     app = PcControlBotApp.create_for_tests(
         ui=ui,
         mqtt=mqtt,
