@@ -6,15 +6,18 @@ import os
 import queue
 import signal
 import socket
-import ssl
 import sys
 import threading
 import time
 
-import certifi
 import paho.mqtt.client as mqtt
 import psutil
 
+from core.agent_common import (
+    build_paho_mqtt_client,
+    ensure_mqtt_thread,
+    parse_and_validate_command,
+)
 from core.mqtt_fallback import MqttClientWithIpFallback, patch_paho_sockpair
 from system.action_dispatcher import ActionDispatcher
 from system.command_history import (
@@ -40,13 +43,19 @@ from system.constants import (
 from system.hardware_monitor import HardwareMonitorMixin
 from system.process_manager import ProcessManagerMixin
 from system.session_manager import (
-    WTSINFOEX_LEVEL1_W,  # noqa: F401
-    WTSINFOEXW,  # noqa: F401
+    WTSINFOEX_LEVEL1_W as WTSINFOEX_LEVEL1_W,
+)
+from system.session_manager import (
+    WTSINFOEXW as WTSINFOEXW,
+)
+from system.session_manager import (
     acquire_single_instance,
     active_console_session,
-    find_active_interactive_session_id,  # noqa: F401
     get_boot_info,
     release_single_instance,
+)
+from system.session_manager import (
+    find_active_interactive_session_id as find_active_interactive_session_id,
 )
 
 patch_paho_sockpair(LOG)
@@ -123,71 +132,28 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
         self.action_dispatcher.execute_action(command_id, action, args)
 
     def setup_mqtt_client(self):
-        if hasattr(self, "mqtt") and self.mqtt:
-            try:
-                self.mqtt.loop_stop()
-            except Exception:
-                pass
-            try:
-                self.mqtt.disconnect()
-            except Exception:
-                pass
-
-        fallback_ip = self.config["mqtt"].get("fallback_ip")
-        client_class = MqttClientWithIpFallback if fallback_ip else mqtt.Client
-        fallback_options = {"fallback_ip": fallback_ip} if fallback_ip else {}
-        self.mqtt = client_class(
-            mqtt.CallbackAPIVersion.VERSION2,
+        mqtt_cfg = self.config.get("mqtt", {})
+        self.mqtt = build_paho_mqtt_client(
+            mqtt_cfg,
             client_id=f"windows-system-{socket.gethostname().lower()}",
-            clean_session=True,
-            protocol=mqtt.MQTTv311,
-            **fallback_options,
+            will_topic=TOPIC_STATUS,
+            will_payload='{"state":"offline"}',
+            on_connect=self.on_connect,
+            on_disconnect=self.on_disconnect,
+            on_message=self.on_message,
+            default_client_cls=mqtt.Client,
+            fallback_client_cls=MqttClientWithIpFallback,
+            old_client=getattr(self, "mqtt", None),
         )
-        mqtt_user = self.config.get("mqtt", {}).get("username")
-        mqtt_pw = self.config.get("mqtt", {}).get("password")
-        if mqtt_user:
-            self.mqtt.username_pw_set(mqtt_user, mqtt_pw)
-        self.mqtt.tls_set(
-            ca_certs=certifi.where(),
-            tls_version=ssl.PROTOCOL_TLS_CLIENT,
-        )
-        self.mqtt.reconnect_delay_set(1, 30)
-        self.mqtt.will_set(
-            TOPIC_STATUS,
-            payload='{"state":"offline"}',
-            qos=1,
-            retain=True,
-        )
-        self.mqtt.on_connect = self.on_connect
-        self.mqtt.on_disconnect = self.on_disconnect
-        self.mqtt.on_message = self.on_message
 
     def ensure_mqtt_connection(self):
-        thread_alive = (
-            getattr(self, "mqtt", None) is not None
-            and getattr(self.mqtt, "_thread", None) is not None
-            and self.mqtt._thread.is_alive()
+        ensure_mqtt_thread(
+            self,
+            setup_fn=self.setup_mqtt_client,
+            connect_fn=self.connect_with_retry,
+            label="System",
+            log=LOG,
         )
-
-        if thread_alive:
-            return
-
-        self.mqtt_online = False
-        now = time.time()
-        last_attempt = getattr(self, "_last_reconnect_attempt", 0.0)
-        if now - last_attempt < 10.0:
-            return
-
-        self._last_reconnect_attempt = now
-        LOG.warning("System MQTT loop thread died! Resurrecting MQTT client...")
-        try:
-            self.setup_mqtt_client()
-            if self.connect_with_retry(max_attempts=1, timeout_per_attempt=5):
-                self.mqtt.loop_start()
-                LOG.info("System MQTT loop restarted successfully")
-        except Exception:
-            self.mqtt_online = False
-            LOG.exception("Failed to re-establish System MQTT connection in watchdog")
 
     def load_state(self):
         try:
@@ -347,42 +313,17 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
             executor.shutdown(wait=False, cancel_futures=True)
 
     def process_command(self, command):
-        if not isinstance(command, dict):
-            LOG.warning("Ignoring non-object system command payload")
+        parsed = parse_and_validate_command(
+            command,
+            acknowledge=self.acknowledge,
+            remember_command=lambda cid: self.remember_command(cid),
+            max_id_len=MAX_COMMAND_ID_LENGTH,
+            log=LOG,
+            label="system command",
+        )
+        if parsed is None:
             return
-        raw_id = command.get("id")
-        command_id = str(raw_id).strip() if raw_id is not None else ""
-        raw_action = command.get("action")
-        action = str(raw_action) if raw_action is not None else ""
-        try:
-            raw_exp = command.get("expires")
-            expires = int(raw_exp if raw_exp is not None else 0)
-        except (TypeError, ValueError):
-            LOG.warning("Ignoring system command with invalid expiry: %s", command_id)
-            if command_id and len(command_id) <= MAX_COMMAND_ID_LENGTH:
-                self.acknowledge(command_id, "invalid_command")
-            return
-        raw_args = command.get("args")
-        args = {} if raw_args is None else raw_args
-        if not isinstance(args, dict):
-            LOG.warning("Ignoring system command with invalid args: %s", command_id)
-            if command_id and len(command_id) <= MAX_COMMAND_ID_LENGTH:
-                self.acknowledge(command_id, "invalid_command")
-            return
-        now = int(time.time())
-        if not command_id or len(command_id) > MAX_COMMAND_ID_LENGTH:
-            return
-        if expires < now - 30 or expires > now + 300:
-            self.acknowledge(command_id, "expired")
-            return
-        try:
-            accepted = self.remember_command(command_id)
-        except OSError:
-            self.acknowledge(command_id, "failed", {"error": "state_persistence_failed"})
-            return
-        if not accepted:
-            self.acknowledge(command_id, "duplicate_ignored")
-            return
+        command_id, action, args = parsed
         LOG.info("Executing system action=%s id=%s", action, command_id)
         self._get_action_executor().submit(self.execute_action, command_id, action, args)
 

@@ -14,20 +14,23 @@ import os
 import queue
 import signal
 import socket
-import ssl
 import sys
 import threading
 import time
 from ctypes import wintypes
 from pathlib import Path
 
-import certifi
 import paho.mqtt.client as mqtt
 import psutil
 
 from core.activity_logger import ActivityTracker
+from core.agent_common import (
+    build_paho_mqtt_client,
+    ensure_mqtt_thread,
+)
 from core.antigravity_switcher import AntigravityAccountManager
 from core.app_emoji_manager import IGNORED_PROCESSES, AppEmojiManager
+from core.atomic_files import write_json_atomic
 from core.mqtt_fallback import MqttClientWithIpFallback, patch_paho_sockpair
 from core.stealth_guard import StealthManager
 from desktop.action_dispatcher import ActionDispatcherMixin
@@ -252,72 +255,28 @@ class PCControlAgent(
         self.setup_mqtt_client()
 
     def setup_mqtt_client(self):
-        if hasattr(self, "mqtt") and self.mqtt:
-            try:
-                self.mqtt.loop_stop()
-            except Exception:
-                pass
-            try:
-                self.mqtt.disconnect()
-            except Exception:
-                pass
-
         mqtt_cfg = self.config.get("mqtt", {})
-        fallback_ip = mqtt_cfg.get("fallback_ip")
-        client_class = MqttClientWithIpFallback if fallback_ip else mqtt.Client
-        fallback_options = {"fallback_ip": fallback_ip} if fallback_ip else {}
-        self.mqtt = client_class(
-            mqtt.CallbackAPIVersion.VERSION2,
+        self.mqtt = build_paho_mqtt_client(
+            mqtt_cfg,
             client_id=f"windows-agent-{socket.gethostname().lower()}",
-            clean_session=True,
-            protocol=mqtt.MQTTv311,
-            **fallback_options,
+            will_topic=TOPIC_STATUS,
+            will_payload=json.dumps({"state": "offline", "agent": "desktop"}),
+            on_connect=self.on_connect,
+            on_disconnect=self.on_disconnect,
+            on_message=self.on_message,
+            default_client_cls=mqtt.Client,
+            fallback_client_cls=MqttClientWithIpFallback,
+            old_client=getattr(self, "mqtt", None),
         )
-        self.mqtt.username_pw_set(
-            mqtt_cfg.get("username", ""),
-            mqtt_cfg.get("password", ""),
-        )
-        self.mqtt.tls_set(
-            ca_certs=certifi.where(),
-            tls_version=ssl.PROTOCOL_TLS_CLIENT,
-        )
-        self.mqtt.reconnect_delay_set(1, 30)
-        self.mqtt.will_set(
-            TOPIC_STATUS,
-            payload=json.dumps({"state": "offline", "agent": "desktop"}),
-            qos=1,
-            retain=True,
-        )
-        self.mqtt.on_connect = self.on_connect
-        self.mqtt.on_disconnect = self.on_disconnect
-        self.mqtt.on_message = self.on_message
 
     def ensure_mqtt_connection(self):
-        thread_alive = (
-            getattr(self, "mqtt", None) is not None
-            and getattr(self.mqtt, "_thread", None) is not None
-            and self.mqtt._thread.is_alive()
+        ensure_mqtt_thread(
+            self,
+            setup_fn=self.setup_mqtt_client,
+            connect_fn=self.connect_with_retry,
+            label="Desktop",
+            log=LOG,
         )
-
-        if thread_alive:
-            return
-
-        self.mqtt_online = False
-        now = time.time()
-        last_attempt = getattr(self, "_last_reconnect_attempt", 0.0)
-        if now - last_attempt < 10.0:
-            return
-
-        self._last_reconnect_attempt = now
-        LOG.warning("Desktop MQTT loop thread died! Resurrecting MQTT client...")
-        try:
-            self.setup_mqtt_client()
-            if self.connect_with_retry(max_attempts=1, timeout_per_attempt=5):
-                self.mqtt.loop_start()
-                LOG.info("Desktop MQTT loop restarted successfully")
-        except Exception:
-            self.mqtt_online = False
-            LOG.exception("Failed to recover MQTT in desktop ensure_mqtt_connection")
 
     def publish_media_status(self, state):
         if not getattr(self, "mqtt_online", False):
@@ -340,22 +299,11 @@ class PCControlAgent(
             self.processed_ids = []
 
     def save_state(self):
-        temporary = STATE_PATH.with_suffix(f".tmp.{os.getpid()}")
         try:
-            STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
-            temporary.write_text(
-                json.dumps({"processed_ids": self.processed_ids[-50:]}),
-                encoding="utf-8",
-            )
-            os.replace(temporary, STATE_PATH)
+            write_json_atomic(STATE_PATH, {"processed_ids": self.processed_ids[-50:]})
         except Exception:
             LOG.exception("Could not save state")
             raise
-        finally:
-            try:
-                temporary.unlink(missing_ok=True)
-            except OSError:
-                LOG.exception("Could not remove temporary state file")
 
     def remember_command(self, command_id):
         with self.state_lock:
@@ -896,9 +844,8 @@ class PCControlAgent(
                 except Exception:
                     pass
             try:
-                from core.activity_db import _GLOBAL_DB
-                if _GLOBAL_DB is not None:
-                    _GLOBAL_DB.close()
+                from core.activity_db import close_activity_db
+                close_activity_db()
             except Exception:
                 pass
 

@@ -1,4 +1,3 @@
-import ctypes
 import os
 import shutil
 import subprocess
@@ -6,7 +5,7 @@ import sys
 import time
 from pathlib import Path
 
-from core.process_utils import run_shell_command
+from core.agent_common import execute_shell_action, suspend_windows_system
 from system.constants import BASE_DIR, LOG
 from system.session_manager import (
     active_console_session,
@@ -146,7 +145,7 @@ class ActionDispatcher:
                 # Send ACK before SetSuspendState because sleep freezes the OS immediately.
                 self.acknowledge(command_id, "executed")
                 time.sleep(1)
-                ctypes.windll.powrprof.SetSuspendState(False, False, False)
+                suspend_windows_system()
                 return
             if action == "hibernate":
                 self._turn_off_led_esp()
@@ -184,30 +183,9 @@ class ActionDispatcher:
                 )
                 return
             if action in ("cmd", "exec", "powershell"):
-                cmd_text = args.get("command") or args.get("cmd") or ""
-                use_ps = action == "powershell" or args.get("shell") == "powershell"
-                raw_to = args.get("timeout")
-                timeout_s = max(1, min(int(raw_to) if raw_to is not None else 60, 300))
-                cwd = args.get("cwd") or os.environ.get("USERPROFILE") or "C:\\"
-
-                code, stdout, stderr = run_shell_command(
-                    cmd_text,
-                    use_ps=use_ps,
-                    timeout_s=timeout_s,
-                    cwd=cwd,
-                )
-
-                self.acknowledge(
-                    command_id,
-                    "executed" if code == 0 else "failed",
-                    {
-                        "stdout": stdout,
-                        "stderr": stderr,
-                        "exit_code": code,
-                        "command": cmd_text,
-                        "shell": "powershell" if use_ps else "cmd",
-                    },
-                )
+                default_cwd = os.environ.get("USERPROFILE") or "C:\\"
+                status, payload = execute_shell_action(action, args, default_cwd)
+                self.acknowledge(command_id, status, payload)
                 return
             if action == "unlock":
                 if not self.unlock_lock.acquire(blocking=False):

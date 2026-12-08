@@ -16,6 +16,7 @@ from pathlib import Path
 
 import psutil
 
+from core.atomic_files import write_json_atomic
 from core.process_utils import shell_execute_runas
 
 LOG = logging.getLogger("pc-control-agent")
@@ -31,6 +32,10 @@ if hasattr(ctypes, "windll") and hasattr(ctypes.windll, "user32"):
         user32.SetThreadDesktop.restype = wintypes.BOOL
         user32.CloseDesktop.argtypes = [wintypes.HANDLE]
         user32.CloseDesktop.restype = wintypes.BOOL
+        user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+        user32.SetCursorPos.restype = wintypes.BOOL
+        user32.mouse_event.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.c_size_t]
+        user32.mouse_event.restype = None
     except Exception as _e:
         LOG.warning("Failed to initialize Win32 desktop types: %s", _e)
 
@@ -115,13 +120,7 @@ class VpnManagerMixin:
 
     @staticmethod
     def _write_incy_preferences_atomic(pref_path: Path, prefs: dict):
-        pref_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = pref_path.with_suffix(".json.tmp")
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(prefs, f, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_path, pref_path)
+        write_json_atomic(pref_path, prefs, indent=2)
 
     def _finalize_incy_connection(self, verify_google: bool, already_connected: bool = False) -> dict:
         if verify_google and not self.probe_google_https(timeout=3.0):
@@ -285,22 +284,29 @@ class VpnManagerMixin:
             LOG.info("INCY VPN is already active and verified")
             return self._finalize_incy_connection(verify_google, already_connected=True)
 
-        with self._get_incy_lock():
-            incy_cmd = self.config.get("apps", {}).get("INCY", r"C:\Program Files\INCY\incy.exe")
-            resolved_exe = os.path.expandvars(str(incy_cmd))
-            if not Path(resolved_exe).exists():
-                LOG.warning("INCY executable not found: %s", resolved_exe)
-                return {"verified": False, "reason": "executable_not_found"}
-            # If incy is running but tunnel is not active, stop it before mutating preferences
-            # so clean process shutdown cannot overwrite autoConnect=True, and relaunch fresh
-            is_running = any(
-                (p.info["name"] or "").lower() == "incy.exe"
-                for p in psutil.process_iter(["name"])
-            )
-            if is_running:
-                LOG.info("INCY process is running but disconnected; stopping to apply autoConnect on fresh launch")
-                self._stop_incy_processes()
+        incy_cmd = self.config.get("apps", {}).get("INCY", r"C:\Program Files\INCY\incy.exe")
+        resolved_exe = os.path.expandvars(str(incy_cmd))
+        if not Path(resolved_exe).exists():
+            LOG.warning("INCY executable not found: %s", resolved_exe)
+            return {"verified": False, "reason": "executable_not_found"}
 
+        with self._get_incy_lock():
+            connect_seq = getattr(self, "_incy_connect_seq", 0) + 1
+            self._incy_connect_seq = connect_seq
+
+        # If incy is running but tunnel is not active, stop it before mutating preferences
+        # so clean process shutdown cannot overwrite autoConnect=True, and relaunch fresh
+        is_running = any(
+            (p.info["name"] or "").lower() == "incy.exe"
+            for p in psutil.process_iter(["name"])
+        )
+        if is_running:
+            LOG.info("INCY process is running but disconnected; stopping to apply autoConnect on fresh launch")
+            self._stop_incy_processes()
+
+        with self._get_incy_lock():
+            if getattr(self, "_incy_connect_seq", connect_seq) != connect_seq:
+                return {"verified": False, "reason": "superseded"}
             try:
                 pref_path = Path(os.path.expandvars(r"%APPDATA%\incy\preferences.json"))
                 if pref_path.exists():
@@ -312,22 +318,22 @@ class VpnManagerMixin:
             except Exception as e:
                 LOG.warning("Could not update INCY preferences: %s", e)
 
-            LOG.info("Launching INCY: %s", resolved_exe)
-            try:
-                subprocess.Popen(
-                    [resolved_exe],
-                    cwd=str(Path(resolved_exe).parent),
-                    creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
-                )
-            except OSError as e:
-                if getattr(e, "winerror", None) == 740:
-                    LOG.warning("WinError 740 for %s, elevating via ShellExecuteW 'runas'", resolved_exe)
-                    ret = shell_execute_runas(str(resolved_exe), "", Path(resolved_exe).parent)
-                    if ret <= 32:
-                        LOG.warning("ShellExecuteW 'runas' for %s failed or cancelled (code=%s)", resolved_exe, ret)
-                        return {"verified": False, "reason": "uac_denied_or_failed", "code": ret}
-                else:
-                    raise
+        LOG.info("Launching INCY: %s", resolved_exe)
+        try:
+            subprocess.Popen(
+                [resolved_exe],
+                cwd=str(Path(resolved_exe).parent),
+                creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+            )
+        except OSError as e:
+            if getattr(e, "winerror", None) == 740:
+                LOG.warning("WinError 740 for %s, elevating via ShellExecuteW 'runas'", resolved_exe)
+                ret = shell_execute_runas(str(resolved_exe), "", Path(resolved_exe).parent)
+                if ret <= 32:
+                    LOG.warning("ShellExecuteW 'runas' for %s failed or cancelled (code=%s)", resolved_exe, ret)
+                    return {"verified": False, "reason": "uac_denied_or_failed", "code": ret}
+            else:
+                raise
 
         if timeout is None:
             timeout = max(45, int(self.config.get("vpn_ready_delay_seconds", self.config.get("happ_ready_delay_seconds", 45))))
@@ -390,16 +396,25 @@ class VpnManagerMixin:
         Switches INCY VPN to the specified server or the next best healthy server from incy.db.
         Stops incy.exe before updating preferences.json atomically, relaunches, and awaits tunnel readiness.
         """
+        servers = self.get_incy_servers()
+        if not servers:
+            return {"success": False, "error": "No available servers in INCY database"}
+
         with self._get_incy_lock():
-            servers = self.get_incy_servers()
-            if not servers:
-                return {"success": False, "error": "No available servers in INCY database"}
+            gen = getattr(self, "_incy_generation", 0) + 1
+            self._incy_generation = gen
 
-            # Stop running incy.exe BEFORE mutating preferences.json so clean exit cannot overwrite changes
-            if not self._stop_incy_processes():
-                return {"success": False, "error": "Failed to stop running INCY VPN processes before updating preferences"}
+        # Stop running incy.exe BEFORE mutating preferences.json so clean exit cannot overwrite changes
+        if not self._stop_incy_processes():
+            return {"success": False, "error": "Failed to stop running INCY VPN processes before updating preferences"}
 
-            pref_path = Path(os.path.expandvars(r"%APPDATA%\incy\preferences.json"))
+        pref_path = Path(os.path.expandvars(r"%APPDATA%\incy\preferences.json"))
+        with self._get_incy_lock():
+            if getattr(self, "_incy_generation", 0) != gen:
+                return {
+                    "success": False,
+                    "error": "Superseded by a newer server switch request",
+                }
             try:
                 prefs = self._load_incy_preferences(pref_path)
             except Exception as e:
@@ -424,9 +439,6 @@ class VpnManagerMixin:
                 target = servers[next_idx]
 
             LOG.info("Switching INCY VPN server to: %s (%s, %dms)", target["name"], target["id"], target["latency"])
-            gen = getattr(self, "_incy_generation", 0) + 1
-            self._incy_generation = gen
-
             prefs["selectedServerId"] = target["id"]
             prefs["lastConnectedServerId"] = target["id"]
             prefs["autoConnect"] = True
@@ -436,44 +448,44 @@ class VpnManagerMixin:
                 LOG.warning("Failed to write INCY preferences: %s", e)
                 return {"success": False, "error": f"Failed to write preferences: {e}"}
 
-            # Launch incy.exe
-            incy_cmd = self.config.get("apps", {}).get("INCY", r"C:\Program Files\INCY\incy.exe")
-            resolved_exe = os.path.expandvars(str(incy_cmd))
-            if Path(resolved_exe).exists():
-                try:
-                    subprocess.Popen(
-                        [resolved_exe],
-                        cwd=str(Path(resolved_exe).parent),
-                        creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
-                    )
-                except OSError as e:
-                    if getattr(e, "winerror", None) == 740:
-                        ret = shell_execute_runas(str(resolved_exe), "", Path(resolved_exe).parent)
-                        if ret <= 32:
-                            LOG.warning("ShellExecuteW 'runas' for %s failed or cancelled (code=%s)", resolved_exe, ret)
-                            return {
-                                "success": False,
-                                "error": f"Elevation failed or was cancelled (code {ret})",
-                                "server": target["name"],
-                                "server_id": target["id"],
-                            }
-                    else:
-                        raise
-            else:
-                if self.check_incy_vpn_active():
-                    return {
-                        "success": True,
-                        "server": target["name"],
-                        "server_id": target["id"],
-                        "latency": target.get("latency", 0),
-                    }
-                LOG.warning("INCY executable not found at %s", resolved_exe)
+        # Launch incy.exe outside lock (may trigger UAC prompt)
+        incy_cmd = self.config.get("apps", {}).get("INCY", r"C:\Program Files\INCY\incy.exe")
+        resolved_exe = os.path.expandvars(str(incy_cmd))
+        if Path(resolved_exe).exists():
+            try:
+                subprocess.Popen(
+                    [resolved_exe],
+                    cwd=str(Path(resolved_exe).parent),
+                    creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+                )
+            except OSError as e:
+                if getattr(e, "winerror", None) == 740:
+                    ret = shell_execute_runas(str(resolved_exe), "", Path(resolved_exe).parent)
+                    if ret <= 32:
+                        LOG.warning("ShellExecuteW 'runas' for %s failed or cancelled (code=%s)", resolved_exe, ret)
+                        return {
+                            "success": False,
+                            "error": f"Elevation failed or was cancelled (code {ret})",
+                            "server": target["name"],
+                            "server_id": target["id"],
+                        }
+                else:
+                    raise
+        else:
+            if self.check_incy_vpn_active():
                 return {
-                    "success": False,
-                    "error": f"INCY executable not found at {resolved_exe}",
+                    "success": True,
                     "server": target["name"],
                     "server_id": target["id"],
+                    "latency": target.get("latency", 0),
                 }
+            LOG.warning("INCY executable not found at %s", resolved_exe)
+            return {
+                "success": False,
+                "error": f"INCY executable not found at {resolved_exe}",
+                "server": target["name"],
+                "server_id": target["id"],
+            }
 
         deadline = time.monotonic() + 25.0
         while time.monotonic() < deadline:
@@ -612,6 +624,10 @@ class VpnManagerMixin:
         user32.SetThreadDesktop.restype = wintypes.BOOL
         user32.CloseDesktop.argtypes = [wintypes.HANDLE]
         user32.CloseDesktop.restype = wintypes.BOOL
+        user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+        user32.SetCursorPos.restype = wintypes.BOOL
+        user32.mouse_event.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.c_size_t]
+        user32.mouse_event.restype = None
         user32.IsWindowVisible.argtypes = [wintypes.HWND]
         user32.IsWindowVisible.restype = wintypes.BOOL
         user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
@@ -646,14 +662,8 @@ class VpnManagerMixin:
             user32.EnumWindows.argtypes = [EnumWindowsProc, wintypes.LPARAM]
             user32.EnumWindows.restype = wintypes.BOOL
 
-            while time.monotonic() < deadline:
-                if cancel_event and cancel_event.is_set():
-                    return {"cancelled": True}
-                if self.check_happ_vpn_active():
-                    LOG.info("HAPP VPN became active during window check; skipping click")
-                    return {"verified": True, "already_connected": True}
-
-                happ_windows = []
+            def _collect_happ_windows():
+                found = []
 
                 def _enum_cb(hwnd, _):
                     if not user32.IsWindowVisible(hwnd):
@@ -665,17 +675,25 @@ class VpnManagerMixin:
                         if "happ" in buff.value.lower():
                             rect = wintypes.RECT()
                             user32.GetWindowRect(hwnd, ctypes.byref(rect))
-                            happ_windows.append((hwnd, buff.value, rect))
+                            found.append((hwnd, buff.value, rect))
                     return True
 
-                proc_cb = EnumWindowsProc(_enum_cb)
-                user32.EnumWindows(proc_cb, 0)
+                user32.EnumWindows(EnumWindowsProc(_enum_cb), 0)
+                return found
 
+            while time.monotonic() < deadline:
+                if cancel_event and cancel_event.is_set():
+                    return {"cancelled": True}
+                if self.check_happ_vpn_active():
+                    LOG.info("HAPP VPN became active during window check; skipping click")
+                    return {"verified": True, "already_connected": True}
+
+                happ_windows = _collect_happ_windows()
                 if not happ_windows:
                     time.sleep(0.5)
                     continue
 
-                for hwnd, title, rect in happ_windows:
+                for hwnd, _title, _rect in happ_windows:
                     try:
                         user32.ShowWindow(hwnd, 9)  # SW_RESTORE
                         user32.SetForegroundWindow(hwnd)
@@ -684,14 +702,12 @@ class VpnManagerMixin:
 
                 time.sleep(0.4)
 
-                happ_windows.clear()
-                proc_cb2 = EnumWindowsProc(_enum_cb)
-                user32.EnumWindows(proc_cb2, 0)
+                happ_windows = _collect_happ_windows()
                 if not happ_windows:
                     time.sleep(0.5)
                     continue
 
-                target_hwnd, target_title, target_rect = max(
+                _target_hwnd, target_title, target_rect = max(
                     happ_windows,
                     key=lambda item: (item[2].right - item[2].left) * (item[2].bottom - item[2].top),
                 )

@@ -13,12 +13,22 @@ if str(BASE_DIR) not in sys.path:
 if str(CORE_DIR) not in sys.path:
     sys.path.insert(0, str(CORE_DIR))
 
-from core.runtime_config import (  # noqa: E402
-    AGENT_VERSION,  # noqa: F401
-    CONFIG_PATH,  # noqa: F401
-    LOG_DIR,  # noqa: F401
-    PROTECTED_PROCESSES,  # noqa: F401
-    ensure_env_loaded,  # noqa: F401
+from core.runtime_config import (
+    AGENT_VERSION as AGENT_VERSION,
+)
+from core.runtime_config import (
+    CONFIG_PATH as CONFIG_PATH,
+)
+from core.runtime_config import (
+    LOG_DIR as LOG_DIR,
+)
+from core.runtime_config import (
+    PROTECTED_PROCESSES as PROTECTED_PROCESSES,
+)
+from core.runtime_config import (
+    ensure_env_loaded as ensure_env_loaded,
+)
+from core.runtime_config import (
     get_cached_boot_time,
     resolve_state_path,
 )

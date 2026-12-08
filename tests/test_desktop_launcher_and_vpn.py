@@ -1052,3 +1052,40 @@ def test_stop_incy_processes_escalates_to_kill_and_aborts_switch_if_alive(tmp_pa
 
     assert res["success"] is False
     assert pref_file.read_text(encoding="utf-8") == orig_prefs
+
+
+def test_incy_vpn_operations_do_not_hold_incy_lock_during_process_stop_or_launch(tmp_path):
+    class TestVpn(VpnManagerMixin):
+        def __init__(self):
+            self.config = {"apps": {"INCY": str(tmp_path / "incy.exe")}, "vpn_ready_delay_seconds": 0}
+
+    (tmp_path / "incy.exe").write_text("", encoding="utf-8")
+    vpn = TestVpn()
+    lock_held_events = []
+
+    def record_lock(name):
+        lock = vpn._get_incy_lock()
+        lock_held_events.append((name, lock._is_owned()))
+
+    def fake_stop():
+        record_lock("stop")
+        return True
+
+    def fake_popen(*args, **kwargs):
+        record_lock("popen")
+        return MagicMock()
+
+    vpn._stop_incy_processes = fake_stop
+    vpn.get_incy_servers = MagicMock(return_value=[{"id": "1", "name": "NL", "latency": 10}])
+    vpn._load_incy_preferences = MagicMock(return_value={})
+    vpn._write_incy_preferences_atomic = MagicMock()
+    vpn.check_incy_vpn_active = MagicMock(side_effect=[False, True, True, True])
+
+    with patch("desktop.vpn_manager.psutil.process_iter", return_value=[MagicMock(info={"name": "incy.exe"})]), \
+         patch("desktop.vpn_manager.subprocess.Popen", side_effect=fake_popen):
+        res_conn = vpn.connect_incy_vpn(verify_google=False)
+        res_sw = vpn.switch_next_incy_server(target_server_id="1")
+
+    assert res_conn.get("verified") is True
+    assert res_sw.get("success") is True
+    assert lock_held_events == [("stop", False), ("popen", False), ("stop", False), ("popen", False)]

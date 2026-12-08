@@ -7,7 +7,11 @@ import os
 import subprocess
 import time
 
-from core.process_utils import run_shell_command
+from core.agent_common import (
+    execute_shell_action,
+    parse_and_validate_command,
+    suspend_windows_system,
+)
 from desktop.codex_launch import diagnose_codex_launch
 from desktop.constants import BASE_DIR
 
@@ -64,7 +68,7 @@ class ActionDispatcherMixin:
                 # Send ACK before SetSuspendState because sleep freezes the OS and drops TCP immediately.
                 self.acknowledge(command_id, "executed")
                 time.sleep(1)
-                ctypes.windll.powrprof.SetSuspendState(False, False, False)
+                suspend_windows_system()
                 return
 
             if action == "hibernate":
@@ -225,30 +229,9 @@ class ActionDispatcherMixin:
                 return
 
             if action in ("cmd", "exec", "powershell"):
-                cmd_text = args.get("command") or args.get("cmd") or ""
-                use_ps = action == "powershell" or args.get("shell") == "powershell"
-                raw_to = args.get("timeout")
-                timeout_s = max(1, min(int(raw_to if raw_to is not None else 60), 300))
-                cwd = args.get("cwd") or os.environ.get("USERPROFILE") or "C:\\"
-
-                code, stdout, stderr = run_shell_command(
-                    cmd_text,
-                    use_ps=use_ps,
-                    timeout_s=timeout_s,
-                    cwd=cwd,
-                )
-
-                self.acknowledge(
-                    command_id,
-                    "executed" if code == 0 else "failed",
-                    {
-                        "stdout": stdout,
-                        "stderr": stderr,
-                        "exit_code": code,
-                        "command": cmd_text,
-                        "shell": "powershell" if use_ps else "cmd",
-                    },
-                )
+                default_cwd = os.environ.get("USERPROFILE") or "C:\\"
+                status, payload = execute_shell_action(action, args, default_cwd)
+                self.acknowledge(command_id, status, payload)
                 return
 
             if action == "antigravity_list":
@@ -352,43 +335,16 @@ class ActionDispatcherMixin:
             executor.shutdown(wait=False, cancel_futures=True)
 
     def process_command(self, command):
-        if not isinstance(command, dict):
-            LOG.warning("Ignoring non-object command payload")
+        parsed = parse_and_validate_command(
+            command,
+            acknowledge=self.acknowledge,
+            remember_command=lambda cid: self.remember_command(cid),
+            max_id_len=80,
+            log=LOG,
+            label="command",
+        )
+        if parsed is None:
             return
-        raw_id = command.get("id")
-        command_id = str(raw_id).strip() if raw_id is not None else ""
-        if not command_id or len(command_id) > 80:
-            LOG.warning("Ignoring command with invalid or missing id: %r", command_id)
-            return
-        raw_action = command.get("action")
-        action = str(raw_action) if raw_action is not None else ""
-        try:
-            raw_exp = command.get("expires")
-            expires = int(raw_exp if raw_exp is not None else 0)
-        except (TypeError, ValueError):
-            LOG.warning("Ignoring command with invalid expiry: %s", command_id)
-            if command_id and len(command_id) <= 80:
-                self.acknowledge(command_id, "invalid_command")
-            return
-        args = command.get("args") or {}
-        if not isinstance(args, dict):
-            LOG.warning("Ignoring command with invalid args: %s", command_id)
-            if command_id and len(command_id) <= 80:
-                self.acknowledge(command_id, "invalid_command")
-            return
-        now = int(time.time())
-
-        if expires < now - 30 or expires > now + 300:
-            self.acknowledge(command_id, "expired")
-            return
-        try:
-            accepted = self.remember_command(command_id)
-        except OSError:
-            self.acknowledge(command_id, "failed", {"error": "state_persistence_failed"})
-            return
-        if not accepted:
-            self.acknowledge(command_id, "duplicate_ignored")
-            return
-
+        command_id, action, args = parsed
         LOG.info("Executing action=%s id=%s", action, command_id)
         self._get_action_executor().submit(self.execute_action, command_id, action, args)
