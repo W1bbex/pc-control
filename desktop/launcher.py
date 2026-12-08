@@ -253,7 +253,7 @@ class LauncherMixin:
             })
         return normalized
 
-    def _resolve_launch_step(self, step, idx, app_key, selected_vpn, connect_vpn):
+    def _resolve_launch_step(self, step, idx, app_key, selected_vpn, connect_vpn, total_steps=1):
         step_id = step.get("id") or step.get("step_id", f"step_{idx}")
         label = step.get("label", step_id)
         raw_cmd = step.get("command") or ([step.get("executable")] if step.get("executable") else [])
@@ -271,7 +271,7 @@ class LauncherMixin:
             return None
 
         executable = cmd[0]
-        is_codex = step_id.lower() in ("chatgpt", "codex")
+        is_codex = step_id.lower() in ("chatgpt", "codex") or (app_key == "ChatGPT" and total_steps == 1)
         if is_codex:
             return {
                 "step_id": step_id,
@@ -613,11 +613,13 @@ class LauncherMixin:
                         "desktop_minimized": False,
                     }
 
-                spec = self._resolve_launch_step(step, idx, app_key, selected_vpn, connect_vpn)
+                spec = self._resolve_launch_step(
+                    step, idx, app_key, selected_vpn, connect_vpn, total_steps=len(normalized_steps)
+                )
                 if spec is None:
                     continue
 
-                if spec["is_codex"] or (app_key == "ChatGPT" and len(normalized_steps) == 1):
+                if spec["is_codex"]:
                     step_codex_ok, early = self._run_codex_step(
                         spec, app_key, launched, verified_steps, cancel_event, progress_callback
                     )
