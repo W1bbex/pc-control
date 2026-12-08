@@ -71,7 +71,7 @@ class StealthMixin:
             wintypes.LPARAM,
             wintypes.UINT,
             wintypes.UINT,
-            ctypes.POINTER(wintypes.DWORD),
+            ctypes.c_void_p,
         ]
         user32.SendMessageTimeoutW.restype = wintypes.LPARAM
         ret = user32.SendMessageTimeoutW(

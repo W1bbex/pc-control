@@ -1206,3 +1206,26 @@ def test_stealth_manager_handles_null_config_and_serializes_concurrent_actions()
     t1.join(timeout=2)
     t2.join(timeout=2)
     assert host._prev_mute_state is False
+
+
+def test_stealth_guard_kbd_struct_and_send_message_timeout_ctypes():
+    import sys
+    if sys.platform != "win32":
+        pytest.skip("Win32 ctypes signatures test applies only to Windows")
+    from ctypes import wintypes
+
+    from core.stealth_guard import KBDLLHOOKSTRUCT, user32
+
+    extra_field = dict(KBDLLHOOKSTRUCT._fields_)["dwExtraInfo"]
+    assert extra_field is ctypes.c_void_p
+    assert ctypes.sizeof(extra_field) == ctypes.sizeof(ctypes.c_void_p)
+    assert user32.SendMessageTimeoutW.argtypes == [
+        wintypes.HWND,
+        wintypes.UINT,
+        wintypes.WPARAM,
+        wintypes.LPARAM,
+        wintypes.UINT,
+        wintypes.UINT,
+        ctypes.c_void_p,
+    ]
+    assert user32.SendMessageTimeoutW.restype == wintypes.LPARAM

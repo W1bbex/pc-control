@@ -275,7 +275,7 @@ def test_type_password_attaches_to_input_desktop_handle(tmp_path, monkeypatch):
 
     fake_hdesk = 0xCAFE
     with patch.object(tp.kernel32, "CreateMutexW", return_value=0x1111), \
-         patch.object(tp.kernel32, "GetLastError", return_value=0), \
+         patch("ctypes.get_last_error", return_value=0), \
          patch.object(tp.user32, "OpenInputDesktop", return_value=fake_hdesk), \
          patch.object(tp.user32, "SetThreadDesktop") as mock_set_desk, \
          patch.object(tp.kernel32, "CloseHandle"), \
@@ -292,7 +292,7 @@ def test_type_password_mutex_closes_handle_on_existing_mutex():
 
     fake_mutex = 0x8888
     with patch.object(tp.kernel32, "CreateMutexW", return_value=fake_mutex) as mock_mutex, \
-         patch.object(tp.kernel32, "GetLastError", return_value=183), \
+         patch("ctypes.get_last_error", return_value=183), \
          patch.object(tp.kernel32, "CloseHandle") as mock_close, \
          patch.object(tp.user32, "OpenInputDesktop") as mock_open:
         tp.run_unlock()
@@ -522,7 +522,7 @@ def test_type_password_aborts_if_winlogon_open_or_attach_fails(tmp_path, monkeyp
             return 0
 
         with patch.object(tp.kernel32, "CreateMutexW", return_value=0x1111), \
-             patch.object(tp.kernel32, "GetLastError", return_value=0), \
+             patch("ctypes.get_last_error", return_value=0), \
              patch.object(tp.kernel32, "ReleaseMutex"), \
              patch.object(tp.kernel32, "CloseHandle"), \
              patch.object(tp.user32, "GetThreadDesktop", return_value=0x100), \

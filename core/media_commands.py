@@ -2,6 +2,7 @@
 
 import ctypes
 import logging
+from ctypes import wintypes
 from datetime import timedelta
 
 LOG = logging.getLogger("media_manager")
@@ -10,17 +11,20 @@ LOG = logging.getLogger("media_manager")
 async def execute_session_command(action: str, session, **kwargs) -> bool:
     if not session:
         LOG.info("No active SMTC session for %s, simulating Windows media key", action)
+        user32 = ctypes.windll.user32
+        user32.keybd_event.argtypes = [ctypes.c_ubyte, ctypes.c_ubyte, wintypes.DWORD, ctypes.c_size_t]
+        user32.keybd_event.restype = None
         if action in ("toggle_play", "play", "pause"):
-            ctypes.windll.user32.keybd_event(0xB3, 0, 0, 0)
-            ctypes.windll.user32.keybd_event(0xB3, 0, 2, 0)
+            user32.keybd_event(0xB3, 0, 0, 0)
+            user32.keybd_event(0xB3, 0, 2, 0)
             return True
         elif action in ("next", "wave"):
-            ctypes.windll.user32.keybd_event(0xB0, 0, 0, 0)
-            ctypes.windll.user32.keybd_event(0xB0, 0, 2, 0)
+            user32.keybd_event(0xB0, 0, 0, 0)
+            user32.keybd_event(0xB0, 0, 2, 0)
             return True
         elif action == "prev":
-            ctypes.windll.user32.keybd_event(0xB1, 0, 0, 0)
-            ctypes.windll.user32.keybd_event(0xB1, 0, 2, 0)
+            user32.keybd_event(0xB1, 0, 0, 0)
+            user32.keybd_event(0xB1, 0, 2, 0)
             return True
         return False
 

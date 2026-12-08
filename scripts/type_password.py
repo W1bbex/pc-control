@@ -13,7 +13,7 @@ LOG_PATH = LOG_DIR / "type_password.log"
 CONFIG_PATH = BASE_DIR / "config.json"
 ENV_PATH = BASE_DIR / ".env"
 
-kernel32 = ctypes.windll.kernel32
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 user32 = ctypes.windll.user32
 
 user32.GetThreadDesktop.argtypes = [wintypes.DWORD]
@@ -212,7 +212,7 @@ def run_unlock():
 
         # OS-level global mutex to prevent concurrent type_password execution
         mutex = kernel32.CreateMutexW(None, True, "Global\\W1bbexPCControlTypePasswordMutex")
-        if kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+        if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
             log(f"Another type_password process is already active. PID {pid} exiting immediately.")
             if mutex:
                 kernel32.CloseHandle(mutex)
