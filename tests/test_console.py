@@ -103,7 +103,8 @@ class TestConsoleApp(unittest.TestCase):
             patch.object(bot_module, "TELEGRAM_TOKEN", "test_token_123"),
             patch.object(PcControlBotApp, "load_state"),
         ):
-            self.app = PcControlBotApp()
+            self.app = PcControlBotApp(acquire_lock=False)
+        self.addCleanup(self.app.stop)
         self.app.ui = MagicMock()
         self.app.mqtt = MagicMock()
         self.app.mqtt.desktop_status = "online"

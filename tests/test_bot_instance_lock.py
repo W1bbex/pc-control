@@ -244,3 +244,42 @@ def test_acquire_lock_fails_fast_on_permission_error(tmp_path, monkeypatch):
         app._acquire_lock()
 
     assert exc_info.value.code == 1
+
+
+def test_bot_app_init_acquires_lock_before_side_effects_and_passes_premium_cache_path(tmp_path, monkeypatch):
+    import vds_bot.bot as bot_mod
+    import vds_bot.power_flow as pf_mod
+
+    lock_file = tmp_path / "bot.lock"
+    state_file = tmp_path / "state.json"
+    flow_file = tmp_path / "flow_state.json"
+    flow_file.write_text('{"stage": "WORKSPACE_RUNNING", "expires_at": 9999999999}', encoding="utf-8")
+
+    monkeypatch.setattr(bot_mod, "LOCK_PATH", lock_file)
+    monkeypatch.setattr(bot_mod, "STATE_PATH", state_file)
+    monkeypatch.setattr(bot_mod, "TELEGRAM_TOKEN", "test_tok")
+    monkeypatch.setattr(bot_mod, "ALLOWED_USER_ID", 123456)
+    monkeypatch.setattr(pf_mod, "FLOW_STATE_PATH", flow_file)
+
+    holder = bot_mod.PcControlBotApp.create_for_tests()
+    holder._acquire_lock()
+    try:
+        with patch.object(bot_mod, "PowerFlowManager") as pf_cls, \
+             patch.object(bot_mod, "MonitoringManager") as mon_cls, \
+             pytest.raises(SystemExit) as exc_info:
+            bot_mod.PcControlBotApp()
+        assert exc_info.value.code == 0
+        pf_cls.assert_not_called()
+        mon_cls.assert_not_called()
+        assert flow_file.exists()
+    finally:
+        holder._release_lock()
+
+    with patch.object(bot_mod, "TelegramBotApi"), \
+         patch.object(bot_mod, "MqttGateway"), \
+         patch("core.premium_checker.PremiumChecker") as prem_cls:
+        app = bot_mod.PcControlBotApp()
+        try:
+            prem_cls.assert_called_once_with(cache_path=state_file.parent / "premium_cache.json")
+        finally:
+            app.stop()

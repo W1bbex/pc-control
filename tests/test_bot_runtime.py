@@ -566,14 +566,17 @@ def test_bot_is_shutting_down_handles_malformed_timestamp_safely():
          patch.object(bot_mod, "ALLOWED_USER_ID", 123456), \
          patch.object(bot_mod, "TelegramBotApi"), \
          patch.object(bot_mod, "MqttGateway"):
-        app = bot_mod.PcControlBotApp()
-        app.pending_shutdown_cmd_id = "cmd-123"
-        app.pending_shutdown_started_at = "corrupted_timestamp"
+        app = bot_mod.PcControlBotApp(acquire_lock=False)
+        try:
+            app.pending_shutdown_cmd_id = "cmd-123"
+            app.pending_shutdown_started_at = "corrupted_timestamp"
 
-        assert app.monitoring.is_shutting_down() is False
+            assert app.monitoring.is_shutting_down() is False
 
-        app.pending_shutdown_started_at = time.time()
-        assert app.monitoring.is_shutting_down() is True
+            app.pending_shutdown_started_at = time.time()
+            assert app.monitoring.is_shutting_down() is True
+        finally:
+            app.stop()
 
 
 

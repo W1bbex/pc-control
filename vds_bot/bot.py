@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import Any, Optional
 
 import requests
 
@@ -87,8 +88,6 @@ MQTT_PASSWORD = os.environ.get("MQTT_PASSWORD", "")
 MQTT_HOST = os.environ.get("MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.environ.get("MQTT_PORT") or 1883)
 
-from typing import Optional
-
 STATE_PATH = Path(os.environ.get("STATE_PATH", "/var/lib/pc-control-bot/state.json"))
 LOCK_PATH = Path(os.environ.get("BOT_LOCK_PATH", str(STATE_PATH.parent / "bot.lock")))
 
@@ -152,10 +151,13 @@ class PcControlBotApp:
     def allowed_user_id(self, val):
         self._allowed_user_id = val
 
-    def __init__(self):
+    def __init__(self, *, acquire_lock: bool = True):
         if not TELEGRAM_TOKEN or not ALLOWED_USER_ID:
             LOG.error("TELEGRAM_BOT_TOKEN and TELEGRAM_ALLOWED_USER_ID must be set.")
             sys.exit(1)
+
+        if acquire_lock:
+            self._acquire_lock()
 
         self.ui = TelegramBotApi(TELEGRAM_TOKEN)
         self.polling_session = requests.Session()
@@ -183,9 +185,10 @@ class PcControlBotApp:
         )
         self.physical_btn = PhysicalButtonManager(self.ui, self.mqtt)
         self.monitoring = MonitoringManager(self.ui, self.mqtt)
+        self.premium_checker: Optional[Any] = None
         try:
             from core.premium_checker import PremiumChecker
-            self.premium_checker = PremiumChecker()
+            self.premium_checker = PremiumChecker(cache_path=STATE_PATH.parent / "premium_cache.json")
         except Exception:
             self.premium_checker = None
 
@@ -828,7 +831,8 @@ class PcControlBotApp:
             LOG.warning("Failed to register Telegram commands: %s", e)
 
     def run(self):
-        self._acquire_lock()
+        if getattr(self, "_instance_lock", None) is None:
+            self._acquire_lock()
         def _sig_handler(signum, frame):
             LOG.info("Received termination signal %s, initiating graceful shutdown...", signum)
             self.running = False
