@@ -255,6 +255,7 @@ def test_power_flow_blocks_duplicate_start_power_on_while_powering_on():
 def test_power_flow_auto_launch_game_sets_workspace_id_for_cancel():
     flow = PowerFlowManager(MagicMock(), MagicMock())
     flow.reset_flow()
+    flow.stage = PowerFlowStage.UNLOCKING
     flow.auto_launch_game = True
     flow.target_game = "gta5"
     flow.message_id = 999
@@ -719,4 +720,116 @@ def test_power_flow_busy_ack_rolls_back_attempt_and_rejects_stale_unlock_click()
     flow.stage = PowerFlowStage.WORKSPACE_RUNNING
     flow.handle_unlock_decision("flow_unlock_yes", 123)
     assert flow.stage == PowerFlowStage.WORKSPACE_RUNNING
+
+
+def test_reset_flow_serializes_with_save_state_under_save_lock(tmp_path, monkeypatch):
+    import vds_bot.power_flow as pf_mod
+
+    flow_path = tmp_path / "flow_state.json"
+    monkeypatch.setattr(pf_mod, "FLOW_STATE_PATH", flow_path)
+
+    flow = PowerFlowManager(MagicMock(), MagicMock())
+    flow.stage = PowerFlowStage.UNLOCKING
+    flow.flow_id = "f-race"
+    flow.expires_at = time.time() + 120
+
+    write_started = threading.Event()
+    allow_write_finish = threading.Event()
+    real_save = pf_mod.save_persisted_flow_state
+
+    def slow_save(data, path):
+        write_started.set()
+        assert allow_write_finish.wait(timeout=3)
+        return real_save(data, path)
+
+    monkeypatch.setattr(pf_mod, "save_persisted_flow_state", slow_save)
+    t_save = threading.Thread(target=flow.save_state)
+    t_save.start()
+    assert write_started.wait(timeout=2)
+
+    reset_done = threading.Event()
+
+    def run_reset():
+        flow.reset_flow()
+        reset_done.set()
+
+    t_reset = threading.Thread(target=run_reset)
+    t_reset.start()
+    time.sleep(0.05)
+    assert not reset_done.is_set()
+
+    allow_write_finish.set()
+    t_save.join(timeout=3)
+    t_reset.join(timeout=3)
+    assert reset_done.is_set()
+    assert not flow_path.exists()
+    assert flow.stage == PowerFlowStage.IDLE
+
+
+def test_on_unlock_transitions_reject_idle_and_running_and_persist_headless_recovery(tmp_path, monkeypatch):
+    import vds_bot.power_flow as pf_mod
+
+    flow_path = tmp_path / "flow_state.json"
+    flow_path.write_text(
+        f'{{"stage": "UNLOCKING", "flow_id": "f1", "chat_id": null, "message_id": null, "expires_at": {time.time() + 300}}}',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(pf_mod, "FLOW_STATE_PATH", flow_path)
+
+    flow = PowerFlowManager(MagicMock(), MagicMock())
+    assert flow.stage == PowerFlowStage.UNLOCK_FAILED
+    assert '"UNLOCK_FAILED"' in flow_path.read_text(encoding="utf-8")
+
+    flow.reset_flow()
+    flow.on_unlock_success(123)
+    assert flow.stage == PowerFlowStage.IDLE
+    flow.on_unlock_failed(123, "stale")
+    assert flow.stage == PowerFlowStage.IDLE
+
+    flow.stage = PowerFlowStage.WORKSPACE_RUNNING
+    flow.on_unlock_failed(123, "late timeout")
+    assert flow.stage == PowerFlowStage.WORKSPACE_RUNNING
+
+
+def test_start_power_on_guards_message_id_stage_and_resets_stale_fields(tmp_path, monkeypatch):
+    import vds_bot.power_flow as pf_mod
+
+    flow_path = tmp_path / "flow_state.json"
+    monkeypatch.setattr(pf_mod, "FLOW_STATE_PATH", flow_path)
+
+    ui = MagicMock()
+    mqtt = MagicMock(esp_status="offline", system_status="offline", system_session="unknown")
+    mqtt.health.evaluate_pc_state.return_value = SimpleNamespace(state="OFFLINE", label="Выключен")
+    flow = PowerFlowManager(ui, mqtt)
+
+    # Rejection by _request_power_on must NOT overwrite self.message_id
+    flow.message_id = 111
+    flow.start_power_on(123, message_id=999)
+    assert flow.message_id == 111
+
+    # WORKSPACE_RUNNING / WAITING_WORKSPACE_DECISION must be rejected
+    mqtt.esp_status = "online"
+    mqtt.publish_esp_action.return_value = "esp-1"
+    for blocked in (PowerFlowStage.WORKSPACE_RUNNING, PowerFlowStage.WAITING_WORKSPACE_DECISION):
+        flow.stage = blocked
+        flow.start_power_on(123, message_id=555)
+        mqtt.publish_esp_action.assert_not_called()
+
+    # Successful start resets stale reboot/workspace fields and still saves if LED prefs fail
+    flow.stage = PowerFlowStage.IDLE
+    flow.reboot_with_unlock = True
+    flow.reboot_started_at = 1234.0
+    flow.reboot_offline_detected = True
+    flow.active_workspace_id = "ws-old"
+    flow.workspace_card_msg_id = 777
+    flow.get_user_led_prefs = MagicMock(side_effect=RuntimeError("prefs broken"))
+
+    flow.start_power_on(123, message_id=555)
+    assert flow.stage == PowerFlowStage.POWERING_ON
+    assert flow.reboot_with_unlock is False
+    assert flow.reboot_started_at == 0.0
+    assert flow.reboot_offline_detected is False
+    assert flow.active_workspace_id is None
+    assert flow.workspace_card_msg_id is None
+    assert flow_path.exists()
 

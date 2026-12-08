@@ -86,6 +86,7 @@ class PowerFlowManager:
         self.pending_unlock_command_id = None
         self.pending_unlock_sent_at = 0.0
         self.active_workspace_id = None
+        self.workspace_card_msg_id = None
         self.workspace_cancelled = False
         self.auto_launch_workspace = False
         self.auto_launch_game = False
@@ -142,11 +143,14 @@ class PowerFlowManager:
                 LOG.info("Bot restarted during UNLOCKING. Pausing auto-retry, requiring user interaction.")
                 self.stage = PowerFlowStage.UNLOCK_FAILED
                 self.pending_unlock_command_id = None
+                self.pending_unlock_sent_at = 0.0
                 if self.chat_id and self.message_id:
                     try:
                         self.on_unlock_failed(self.chat_id, "Разблокировка была прервана перезапуском бота.")
                     except Exception as e:
                         LOG.warning("Could not send unlock failed notification during startup: %s", e)
+                else:
+                    self.save_state()
             elif self.stage == PowerFlowStage.WORKSPACE_RUNNING:
                 LOG.warning("Bot restarted during WORKSPACE_RUNNING. Background thread was lost; resetting flow to IDLE.")
                 self.reset_flow()
@@ -156,12 +160,15 @@ class PowerFlowManager:
             LOG.exception("Could not load flow_state.json")
             self.reset_flow()
 
-    def save_state(self):
+    def _ensure_save_lock(self):
         save_lock = getattr(self, "_save_lock", None)
         if save_lock is None:
             save_lock = threading.Lock()
             self._save_lock = save_lock
-        with save_lock:
+        return save_lock
+
+    def save_state(self):
+        with self._ensure_save_lock():
             with self._lock:
                 msg_id = None
                 if isinstance(self.message_id, int):
@@ -196,47 +203,60 @@ class PowerFlowManager:
             return save_persisted_flow_state(data, FLOW_STATE_PATH)
 
     def reset_flow(self):
-        with self._lock:
-            self.flow_id = None
-            self.chat_id = None
-            self.stage = PowerFlowStage.IDLE
-            self.message_id = None
-            self.created_at = 0.0
-            self.expires_at = 0.0
-            self.unlock_attempts = 0
-            self.pending_unlock_command_id = None
-            self.active_workspace_id = None
-            self.workspace_cancelled = False
-            self.auto_launch_workspace = False
-            self.auto_launch_game = False
-            self.target_game = None
-            self.target_game_vpn = None
-            self.target_workspace_vpn = None
-            self.reboot_with_unlock = False
-            self.reboot_started_at = 0.0
-            self.reboot_offline_detected = False
-            self.last_card_update_at = 0.0
-            self.win_online_at = None
-            self.logon_ready_at = None
-            self.unlocked_at = None
-            self.selecting_mode = False
-        clear_persisted_flow_state(FLOW_STATE_PATH)
+        with self._ensure_save_lock():
+            with self._lock:
+                self.flow_id = None
+                self.chat_id = None
+                self.stage = PowerFlowStage.IDLE
+                self.message_id = None
+                self.created_at = 0.0
+                self.expires_at = 0.0
+                self.unlock_attempts = 0
+                self.pending_unlock_command_id = None
+                self.pending_unlock_sent_at = 0.0
+                self.active_workspace_id = None
+                self.workspace_card_msg_id = None
+                self.workspace_cancelled = False
+                self.auto_launch_workspace = False
+                self.auto_launch_game = False
+                self.target_game = None
+                self.target_game_vpn = None
+                self.target_workspace_vpn = None
+                self.reboot_with_unlock = False
+                self.reboot_started_at = 0.0
+                self.reboot_offline_detected = False
+                self.last_card_update_at = 0.0
+                self.win_online_at = None
+                self.logon_ready_at = None
+                self.unlocked_at = None
+                self.selecting_mode = False
+            clear_persisted_flow_state(FLOW_STATE_PATH)
 
     def start_power_on(self, chat_id, message_id=None, *, vpn=None, game=None):
         with self._lock:
-            if self.stage in (PowerFlowStage.POWERING_ON, PowerFlowStage.REBOOTING, PowerFlowStage.UNLOCKING) or getattr(self, "_starting_power_on", False):
-                LOG.warning("start_power_on ignored: a power or unlock flow is active")
+            if (
+                self.stage in (
+                    PowerFlowStage.POWERING_ON,
+                    PowerFlowStage.REBOOTING,
+                    PowerFlowStage.UNLOCKING,
+                    PowerFlowStage.WORKSPACE_RUNNING,
+                    PowerFlowStage.WAITING_WORKSPACE_DECISION,
+                )
+                or getattr(self, "_starting_power_on", False)
+            ):
+                LOG.warning("start_power_on ignored: a power or unlock flow is active (stage=%s)", self.stage)
                 return
             self._starting_power_on = True
-            if message_id:
-                self.message_id = message_id
-            mid = self.message_id
+            mid = message_id or self.message_id
 
         try:
             if not self._request_power_on(chat_id, mid):
                 return
 
             with self._lock:
+                if message_id:
+                    self.message_id = message_id
+                self.workspace_card_msg_id = None
                 self.flow_id = str(uuid.uuid4())
                 self.chat_id = chat_id
                 self.stage = PowerFlowStage.UNLOCKING if vpn else PowerFlowStage.POWERING_ON
@@ -249,28 +269,37 @@ class PowerFlowManager:
                 self.expires_at = self.created_at + FLOW_TTL_SECONDS
                 self.unlock_attempts = 0
                 self.pending_unlock_command_id = None
+                self.pending_unlock_sent_at = 0.0
+                self.active_workspace_id = None
                 self.workspace_cancelled = False
+                self.reboot_with_unlock = False
+                self.reboot_started_at = 0.0
+                self.reboot_offline_detected = False
                 self.last_card_update_at = self.created_at
                 self.win_online_at = None
                 self.logon_ready_at = None
                 self.unlocked_at = None
 
-            # Send LED command via ESP if enabled by user
-            if callable(getattr(self, "get_user_led_prefs", None)):
-                led_state, user_color = self.get_user_led_prefs()
-            else:
-                led_state, user_color = "on", None
-            if led_state != "off":
-                if user_color:
-                    self.mqtt.publish_esp_action("LED_COLOR", value=user_color)
+            self.save_state()
+
+            # Send LED command via ESP if enabled by user (best-effort; never block power flow persistence)
+            try:
+                if callable(getattr(self, "get_user_led_prefs", None)):
+                    led_state, user_color = self.get_user_led_prefs()
                 else:
-                    self.mqtt.publish_esp_action("LED_ON")
+                    led_state, user_color = "on", None
+                if led_state != "off":
+                    if user_color:
+                        self.mqtt.publish_esp_action("LED_COLOR", value=user_color)
+                    else:
+                        self.mqtt.publish_esp_action("LED_ON")
+            except Exception:
+                LOG.exception("Failed sending optional LED action on power on")
         finally:
             with self._lock:
                 self._starting_power_on = False
 
         self._update_launch_card(force=True, is_initial=True)
-        self.save_state()
 
     def _request_power_on(self, chat_id, mid):
         # Hardware protection: NEVER pulse power button if PC is already on/booting
@@ -928,7 +957,12 @@ class PowerFlowManager:
         mid = None
 
         with self._lock:
-            if self.stage in (PowerFlowStage.WORKSPACE_RUNNING, PowerFlowStage.WAITING_WORKSPACE_DECISION):
+            if self.stage not in (
+                PowerFlowStage.UNLOCKING,
+                PowerFlowStage.POWERING_ON,
+                PowerFlowStage.UNLOCK_FAILED,
+            ):
+                LOG.info("Ignoring stale on_unlock_success while stage=%s", self.stage)
                 return
             self.pending_unlock_command_id = None
             mid = self.message_id
@@ -1005,6 +1039,14 @@ class PowerFlowManager:
 
     def on_unlock_failed(self, chat_id, reason):
         with self._lock:
+            if self.stage not in (
+                PowerFlowStage.UNLOCKING,
+                PowerFlowStage.POWERING_ON,
+                PowerFlowStage.REBOOTING,
+                PowerFlowStage.UNLOCK_FAILED,
+            ):
+                LOG.info("Ignoring stale on_unlock_failed while stage=%s", self.stage)
+                return
             self.stage = PowerFlowStage.UNLOCK_FAILED
             mid = self.message_id
             flow_id = self.flow_id
