@@ -961,3 +961,32 @@ def test_media_manager_poll_step_offloads_on_status_change_to_thread():
     loop_tid = asyncio.run(run())
     assert len(observed_threads) == 1
     assert observed_threads[0] != loop_tid
+
+
+def test_player_manager_ignores_non_dict_and_guards_cover_url_under_lock():
+    from vds_bot.bot import PcControlBotApp
+
+    ui = MagicMock()
+    ui.player_card_markup.return_value = {"inline_keyboard": []}
+    ui.player_card_caption.return_value = "Caption"
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=MagicMock(),
+        allowed_user_id=123,
+        active_player_message_id=77,
+        active_player_chat_id=123,
+        active_player_is_photo=True,
+        active_player_cover_url="https://old.jpg",
+    )
+
+    app.player.handle_media_status_event("not-a-dict")
+    ui.edit_message_media.assert_not_called()
+
+    def replace_active_card(*_args, **_kwargs):
+        app.active_player_message_id = 88
+        app.active_player_cover_url = "https://newer-card.jpg"
+        return {"message_id": 77}
+
+    ui.edit_message_media.side_effect = replace_active_card
+    app.player.render_and_send_player(123, 77, {"title": "T", "cover_url": "https://stale.jpg"})
+    assert app.active_player_cover_url == "https://newer-card.jpg"
