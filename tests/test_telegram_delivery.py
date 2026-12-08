@@ -380,3 +380,22 @@ def test_telegram_ui_call_raw_rejects_non_dict_json():
             assert res["ok"] is False
     finally:
         api.close_sessions()
+
+
+def test_get_delivery_rejects_magicmock_and_bot_api_composes_templates():
+    from vds_bot.telegram_delivery import get_delivery
+    from vds_bot.ui_templates import UiTemplatesMixin
+
+    assert get_delivery(MagicMock()) is None
+
+    api = TelegramBotApi("123:TOKEN")
+    try:
+        assert isinstance(get_delivery(api), TelegramDelivery)
+        assert not isinstance(api, UiTemplatesMixin)
+        assert isinstance(api.templates, UiTemplatesMixin)
+        assert isinstance(api.main_menu_markup(), dict)
+    finally:
+        api.close_sessions()
+
+    uninit = TelegramBotApi.__new__(TelegramBotApi)
+    assert isinstance(uninit.workspace_vpn_choice_markup(), dict)

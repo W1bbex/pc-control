@@ -34,7 +34,7 @@ LED_WHITE_PRESETS = {
 def led_brightness_percent(level: int) -> int:
     """Convert raw 0..255 PWM level to UI percentage 0..100."""
     clamped = max(0, min(255, int(level)))
-    return int(round(clamped * 100.0 / 255.0))
+    return round(clamped * 100.0 / 255.0)
 
 
 def apply_led_power(app, turn_on: bool):

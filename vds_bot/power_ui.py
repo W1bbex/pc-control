@@ -109,6 +109,113 @@ def get_unlock_failed_markup(reason: str) -> Tuple[str, Dict[str, Any]]:
     )
     retry_btn = build_flow_btn("Попробовать снова", "success", "flow_unlock_retry", ICONS.get("refresh"))
     cancel_btn = build_flow_btn("Отмена", "danger", "flow_unlock_cancel", ICONS.get("cross"))
-    emerg_btn = build_flow_btn("⚡ Аварийное выключение", "danger", "emergency_power_off", ICONS.get("power"))
+    emerg_btn = build_flow_btn("Аварийное выключение", "danger", "emergency_power_off", ICONS.get("power"))
     markup = {"inline_keyboard": [[retry_btn, cancel_btn], [emerg_btn]]}
     return text, markup
+
+
+def back_markup(back_button_fn, target: str = "menu") -> Dict[str, Any]:
+    return {"inline_keyboard": [back_button_fn(target)]}
+
+
+def get_already_on_text(label: str) -> str:
+    return f"ℹ️ <b>Компьютер уже включен!</b>\n\nТекущее состояние: {label}"
+
+
+def get_esp_offline_text(esp_status: Any) -> str:
+    safe_status = html.escape(str(esp_status))
+    return (
+        "<b>❌ Модуль питания (ESP8266) не в сети!</b>\n\n"
+        f"Статус платы: <code>{safe_status}</code>.\n\n"
+        "Плата ESP8266 отключена от питания или потеряла связь с сервером.\n"
+        "Сигнал включения (импульс реле) не может быть доставлен.\n\n"
+        "👉 <i>Подключите плату к питанию или включите ПК вручную кнопкой на корпусе.</i>"
+    )
+
+
+def get_esp_send_failed_text() -> str:
+    return (
+        "<b>❌ Ошибка отправки команды на ESP8266</b>\n\n"
+        "Не удалось отправить команду включения в MQTT."
+    )
+
+
+def get_reboot_done_card(session: Any, back_button_fn) -> Tuple[str, Dict[str, Any]]:
+    text = f"<b>ПК успешно перезагружен!</b>\n\nСостояние: {html.escape(str(session))}"
+    lock_btn = build_flow_btn("Разблокировать Windows", "success", "unlock_windows_manual", ICONS.get("lock"))
+    markup = {"inline_keyboard": [[lock_btn], back_button_fn("menu")]}
+    return text, markup
+
+
+def get_unlock_skipped_card(powering_on: bool, back_button_fn) -> Tuple[str, Dict[str, Any]]:
+    if powering_on:
+        text = "<b>ПК запускается</b>\n\nРазблокировка Windows пропущена."
+    else:
+        text = "<b>Разблокировка Windows пропущена</b>\n\nЗапуск сценария отменён."
+    return text, back_markup(back_button_fn, "menu")
+
+
+def get_unlock_cancelled_card(back_button_fn) -> Tuple[str, Dict[str, Any]]:
+    return "<b>Разблокировка отменена.</b>", back_markup(back_button_fn, "menu")
+
+
+def get_workspace_skipped_card(back_button_fn) -> Tuple[str, Dict[str, Any]]:
+    text = "<b>Windows готова к работе</b>\n\nЗапуск рабочего сетапа пропущен."
+    return text, back_markup(back_button_fn, "menu")
+
+
+def get_setup_cancelled_card(is_game: bool, back_button_fn) -> Tuple[str, Dict[str, Any]]:
+    text = "<b>Запуск игры отменён.</b>" if is_game else "<b>Запуск рабочего сетапа отменён.</b>"
+    return text, back_markup(back_button_fn, "menu")
+
+
+def get_flow_timeout_card(is_reboot: bool, back_button_fn) -> Tuple[str, Dict[str, Any]]:
+    if is_reboot:
+        text = "<b>Время ожидания перезагрузки истекло.</b>\n\nПК не вернулся в сеть в течение 5 минут."
+    else:
+        text = (
+            "⏱ <b>Время ожидания запуска ПК истекло.</b>\n\n"
+            "Процесс был автоматически отменён по таймауту безопасности (5 минут)."
+        )
+    return text, back_markup(back_button_fn, "menu")
+
+
+def get_shutdown_schedule_confirm_card(target_text: str, candidate_ts: float) -> Tuple[str, Dict[str, Any]]:
+    markup = {
+        "inline_keyboard": [
+            [{"text": "Установить таймер", "style": "success", "callback_data": f"shutdown_schedule_confirm:{int(candidate_ts)}"}],
+            [{"text": "Отмена", "callback_data": "shutdown_pc"}],
+        ]
+    }
+    return f"<b>Подтверди выключение</b>\n\nПК будет выключен <b>{html.escape(target_text)}</b>.", markup
+
+
+def get_shutdown_timeout_card(acknowledged: bool, back_button_fn) -> Tuple[str, Dict[str, Any]]:
+    emerg_btn = build_flow_btn("Аварийное выключение (ESP)", "danger", "emergency_power_off", ICONS.get("power"))
+    markup = {"inline_keyboard": [[emerg_btn], back_button_fn("power_menu")]}
+    if acknowledged:
+        text = (
+            "<b>⚠️ Связь потеряна, состояние ПК неизвестно.</b>\n\n"
+            "Команда выключения была принята Windows, но подтверждение завершения работы не получено за 2 минуты."
+        )
+    else:
+        text = "<b>❌ Выключение не подтверждено.</b>\n\nWindows не ответила на команду выключения за 2 минуты."
+    return text, markup
+
+
+def get_ag_timeout_card(action_kind: str, has_message_id: bool, back_button_fn) -> Tuple[str, Dict[str, Any]]:
+    action_name = {
+        "list": "запрос списка профилей",
+        "switch": "переключение профиля",
+        "restart": "перезапуск IDE",
+        "heal": "лечение Antigravity & VPN",
+        "export": "экспорт аккаунтов",
+    }.get(action_kind, "операция с Antigravity")
+    back_target = "antigravity_menu" if has_message_id else "menu"
+    text = f"⏱ <b>Таймаут: {action_name}</b>\n\nDesktop-агент не прислал ответ за 60 секунд."
+    return text, back_markup(back_button_fn, back_target)
+
+
+def get_activity_timeout_card(back_button_fn) -> Tuple[str, Dict[str, Any]]:
+    text = "⏱ <b>Desktop-агент не прислал статистику активности вовремя.</b>"
+    return text, back_markup(back_button_fn, "menu")

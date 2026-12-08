@@ -9,7 +9,6 @@ from unittest.mock import MagicMock
 import pytest
 
 import vds_bot.monitoring as monitoring_mod
-import vds_bot.telegram_ui as telegram_ui_mod
 from vds_bot.bot import PcControlBotApp, resolve_menu_view
 from vds_bot.health_engine import HealthEngine
 from vds_bot.monitoring import MonitoringManager
@@ -158,6 +157,8 @@ def test_main_menu_markup_excludes_player_and_activity():
 
 
 def test_main_menu_markup_structure_and_custom_emojis():
+    from vds_bot import ui_icons
+
     ui = TelegramBotApi("dummy_token")
     markup = ui.main_menu_markup()
     rows = markup["inline_keyboard"]
@@ -165,19 +166,19 @@ def test_main_menu_markup_structure_and_custom_emojis():
     buttons = {btn["callback_data"]: btn for row in rows for btn in row}
 
     assert buttons["power_menu"]["text"] == "Питание"
-    assert buttons["power_menu"]["icon_custom_emoji_id"] == telegram_ui_mod.EMOJI_BTN_POWER
+    assert buttons["power_menu"]["icon_custom_emoji_id"] == ui_icons.EMOJI_BTN_POWER
 
     assert buttons["screenshot"]["text"] == "Скриншот"
-    assert buttons["screenshot"]["icon_custom_emoji_id"] == telegram_ui_mod.EMOJI_BTN_SCREENSHOT
+    assert buttons["screenshot"]["icon_custom_emoji_id"] == ui_icons.EMOJI_BTN_SCREENSHOT
 
     assert buttons["apps_menu"]["text"] == "Программы"
-    assert buttons["apps_menu"]["icon_custom_emoji_id"] == telegram_ui_mod.EMOJI_BTN_APPS
+    assert buttons["apps_menu"]["icon_custom_emoji_id"] == ui_icons.EMOJI_BTN_APPS
 
     assert buttons["sound_menu"]["text"] == "Звук"
-    assert buttons["sound_menu"]["icon_custom_emoji_id"] == telegram_ui_mod.EMOJI_BTN_SOUND
+    assert buttons["sound_menu"]["icon_custom_emoji_id"] == ui_icons.EMOJI_BTN_SOUND
 
     assert buttons["settings_menu"]["text"] == "Настройки"
-    assert buttons["settings_menu"]["icon_custom_emoji_id"] == telegram_ui_mod.EMOJI_BTN_SETTINGS
+    assert buttons["settings_menu"]["icon_custom_emoji_id"] == ui_icons.EMOJI_BTN_SETTINGS
 
     assert any(
         cb in buttons for cb in ("shutdown_pc", "unlock_windows_manual", "power_on")
@@ -1093,3 +1094,12 @@ def test_history_chart_coalesces_rapid_clicks_and_discards_stale_result(monkeypa
     assert len(sent_captions) == 1
     assert "30 дней" in sent_captions[0]
     assert app._chart_render_slots[123]["active"] is False
+
+
+def test_chart_render_state_initializes_real_lock_for_magicmock_app():
+    from vds_bot.routers.monitoring_router import _LOCK_TYPES, _get_chart_render_state
+
+    mock_app = MagicMock()
+    lock, slots = _get_chart_render_state(mock_app)
+    assert isinstance(lock, _LOCK_TYPES)
+    assert isinstance(slots, dict)

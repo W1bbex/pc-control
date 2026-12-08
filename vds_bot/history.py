@@ -3,17 +3,16 @@ import math
 import sqlite3
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from pathlib import Path
+
+try:
+    from .tz import MOSCOW
+except ImportError:
+    from tz import MOSCOW
 
 _MIN_VALID_TS = 0
 _MAX_VALID_TS = 4_102_444_800
-
-try:
-    from zoneinfo import ZoneInfo
-    MOSCOW = ZoneInfo("Europe/Moscow")
-except Exception:
-    MOSCOW = timezone(timedelta(hours=3))
 
 try:
     import matplotlib
@@ -37,7 +36,6 @@ class TelemetryHistory:
 
     def _connect(self):
         connection = sqlite3.connect(self.path, timeout=10)
-        connection.execute("PRAGMA journal_mode=WAL")
         connection.execute("PRAGMA synchronous=NORMAL")
         return connection
 
@@ -46,6 +44,7 @@ class TelemetryHistory:
         conn = self._connect()
         try:
             with conn:
+                conn.execute("PRAGMA journal_mode=WAL")
                 conn.execute(
                     """
                     CREATE TABLE IF NOT EXISTS telemetry (

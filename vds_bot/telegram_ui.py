@@ -13,25 +13,11 @@ from requests.adapters import HTTPAdapter
 
 try:
     from .telegram_delivery import TelegramDelivery
-    from .ui_icons import (
-        EMOJI_BTN_APPS,  # noqa: F401
-        EMOJI_BTN_POWER,  # noqa: F401
-        EMOJI_BTN_SCREENSHOT,  # noqa: F401
-        EMOJI_BTN_SETTINGS,  # noqa: F401
-        EMOJI_BTN_SOUND,  # noqa: F401
-        ICONS,  # noqa: F401
-    )
+    from .ui_icons import ICONS as ICONS
     from .ui_templates import UiTemplatesMixin
 except ImportError:
     from telegram_delivery import TelegramDelivery
-    from ui_icons import (
-        EMOJI_BTN_APPS,  # noqa: F401
-        EMOJI_BTN_POWER,  # noqa: F401
-        EMOJI_BTN_SCREENSHOT,  # noqa: F401
-        EMOJI_BTN_SETTINGS,  # noqa: F401
-        EMOJI_BTN_SOUND,  # noqa: F401
-        ICONS,  # noqa: F401
-    )
+    from ui_icons import ICONS as ICONS
     from ui_templates import UiTemplatesMixin
 
 LOG = logging.getLogger("pc-control-bot.telegram_ui")
@@ -43,7 +29,9 @@ EMOJI_PREFIX_RE = re.compile(
 )
 
 
-class TelegramBotApi(UiTemplatesMixin):
+class TelegramBotApi:
+    """Telegram Bot API HTTP transport with thread-pooled sessions and composed UI templates."""
+
     def __init__(self, token):
         self.token = token
         self.api_url = f"https://api.telegram.org/bot{token}"
@@ -53,6 +41,18 @@ class TelegramBotApi(UiTemplatesMixin):
         self._thread_sessions = []
         self._sessions_lock = threading.Lock()
         self.delivery = TelegramDelivery()
+        self.templates = UiTemplatesMixin()
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        if hasattr(UiTemplatesMixin, name):
+            templates = object.__getattribute__(self, "__dict__").get("templates")
+            if templates is None:
+                templates = UiTemplatesMixin()
+                object.__setattr__(self, "templates", templates)
+            return getattr(templates, name)
+        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
 
     @staticmethod
     def _build_session():

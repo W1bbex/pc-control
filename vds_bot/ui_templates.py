@@ -80,7 +80,7 @@ class UiTemplatesMixin(UiMarkupsMixin):
             display_pos = min(display_dur, display_pos)
 
         def format_time(seconds):
-            total_sec = max(0, int(round(seconds)))
+            total_sec = max(0, round(seconds))
             m = total_sec // 60
             s = total_sec % 60
             return f"{m:02d}:{s:02d}"
@@ -94,7 +94,7 @@ class UiTemplatesMixin(UiMarkupsMixin):
         bar_len = 12
         if display_dur > 0:
             pct = min(1.0, max(0.0, display_pos / display_dur))
-            filled = int(round(pct * (bar_len - 1)))
+            filled = round(pct * (bar_len - 1))
             bar = "━" * filled + dot + "━" * (bar_len - 1 - filled)
         else:
             bar = "━" * (bar_len // 2) + dot + "━" * (bar_len // 2)
@@ -318,12 +318,12 @@ class UiTemplatesMixin(UiMarkupsMixin):
         elapsed_seconds: int = 0,
         session_status: str = "unknown",
         system_status: str = "offline",
-        target_mode: str = None,
-        target_detail: str = None,
+        target_mode: str | None = None,
+        target_detail: str | None = None,
         unlock_attempts: int = 0,
-        win_online_elapsed: int = None,
-        logon_ready_elapsed: int = None,
-        unlocked_elapsed: int = None,
+        win_online_elapsed: int | None = None,
+        logon_ready_elapsed: int | None = None,
+        unlocked_elapsed: int | None = None,
         is_delayed: bool = False,
     ) -> str:
         power_id = ICONS.get("power")
@@ -483,7 +483,7 @@ class UiTemplatesMixin(UiMarkupsMixin):
             # Format 2026-10-15T03:23:09Z -> 15.10 03:23 UTC
             try:
                 date_part, time_part = reset_time.split("T")
-                y, m, d = date_part.split("-")
+                _y, m, d = date_part.split("-")
                 hh, mm = time_part.split(":")[:2]
                 reset_time = f"{d}.{m} {hh}:{mm} UTC"
             except Exception:

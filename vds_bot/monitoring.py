@@ -83,7 +83,7 @@ def format_number(value, suffix="", digits=0):
         return "н/д"
     if not math.isfinite(number):
         return "н/д"
-    return f"{number:.{digits}f}{suffix}" if digits else f"{int(round(number))}{suffix}"
+    return f"{number:.{digits}f}{suffix}" if digits else f"{round(number)}{suffix}"
 
 
 def _format_memory_gib(memory, field):
@@ -143,7 +143,7 @@ class MonitoringManager:
             if self.latest_telemetry and (received_at - getattr(self, "latest_desktop_at", 0.0)) < 20.0:
                 merged = dict(self.latest_telemetry)
                 for key in ("cpu", "gpu", "memory", "disks", "sensors", "network"):
-                    if key in telemetry_data and telemetry_data[key]:
+                    if telemetry_data.get(key):
                         merged[key] = telemetry_data[key]
                 if telemetry_data.get("uptime_seconds") is not None:
                     merged["uptime_seconds"] = telemetry_data["uptime_seconds"]

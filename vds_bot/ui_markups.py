@@ -573,8 +573,8 @@ class UiMarkupsMixin:
     def launch_card_markup(
         self,
         stage: str = "POWERING_ON",
-        target_mode: str = None,
-        target_label: str = None,
+        target_mode: str | None = None,
+        target_label: str | None = None,
         show_emergency: bool = False,
     ) -> dict:
         apps_icon = ICONS.get("apps")

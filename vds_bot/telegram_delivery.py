@@ -10,9 +10,17 @@ from contextlib import contextmanager
 LOG = logging.getLogger("pc-control-bot.telegram_delivery")
 
 
+def get_delivery(ui):
+    delivery = getattr(ui, "delivery", None)
+    return delivery if isinstance(delivery, TelegramDelivery) else None
+
+
 def send_message_with_callback(ui, chat_id, text, callback, **kwargs):
     method = getattr(type(ui), "send_message_with_callback", None)
-    if method is not None and "send_message" not in getattr(ui, "__dict__", {}):
+    cls_send = getattr(type(ui), "send_message", None)
+    inst_send = getattr(ui, "send_message", None)
+    has_unpatched_send = cls_send is not None and getattr(inst_send, "__func__", None) is cls_send
+    if method is not None and has_unpatched_send:
         return method(ui, chat_id, text, callback, **kwargs)
     result = ui.send_message(chat_id, text, **kwargs)
     callback(result)
