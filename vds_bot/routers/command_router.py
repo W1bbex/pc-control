@@ -92,36 +92,43 @@ def route_message(app, message: dict) -> None:
 
     # 1. Main Menu / Dashboard
     if lower_text in {"/start", "/menu", "меню", "меню пк"}:
-        app.awaiting_shutdown_time_chat_id = None
-        app.console_active_chat_id = None
+        with get_app_state_lock(app):
+            app.awaiting_shutdown_time_chat_id = None
+            app.console_active_chat_id = None
         res = app.ui.send_message(
             chat_id,
             app.monitoring.dashboard_text(app.latest_media_state or getattr(app.mqtt, "last_media_state", {})),
             reply_markup=app._main_menu_markup(),
         )
         if res and isinstance(res, dict) and "message_id" in res:
-            app.active_main_menu_message_id = res["message_id"]
-            app.current_menu_view = "main"
+            with get_app_state_lock(app):
+                app.active_main_menu_message_id = res["message_id"]
+                app.current_menu_view = "main"
             app.save_state()
         return
 
     # 2. Console (Open/Exit)
     if lower_text in {"/console", "консоль"}:
-        app.awaiting_shutdown_time_chat_id = None
-        app.console_active_chat_id = chat_id
-        app.current_menu_view = "console"
+        with get_app_state_lock(app):
+            app.awaiting_shutdown_time_chat_id = None
+            app.console_active_chat_id = chat_id
+            app.current_menu_view = "console"
         text_card = app.ui.console_card_text(target=app.console_target, shell=app.console_shell)
         markup = app.ui.console_menu_markup(target=app.console_target, shell=app.console_shell)
         app.ui.send_message(chat_id, text_card, reply_markup=markup)
         return
 
     if lower_text in {"/exit", "выход"}:
-        if app.console_active_chat_id == chat_id:
-            app.console_active_chat_id = None
-            app.current_menu_view = "main"
+        with get_app_state_lock(app):
+            is_console_chat = app.console_active_chat_id == chat_id
+            if is_console_chat:
+                app.console_active_chat_id = None
+                app.current_menu_view = "main"
+        if is_console_chat:
             res = app.ui.send_message(chat_id, "🚪 <b>Консоль закрыта.</b>", reply_markup=app._main_menu_markup())
             if res and isinstance(res, dict) and "message_id" in res:
-                app.active_main_menu_message_id = res["message_id"]
+                with get_app_state_lock(app):
+                    app.active_main_menu_message_id = res["message_id"]
             app.save_state()
             return
 
@@ -216,7 +223,9 @@ def route_message(app, message: dict) -> None:
         target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
         if target <= now:
             target += timedelta(days=1)
-        app.awaiting_shutdown_time_chat_id = None
+        with get_app_state_lock(app):
+            app.awaiting_shutdown_time_chat_id = None
+            app.console_active_chat_id = None
         app.scheduler.show_shutdown_schedule_confirmation(chat_id, target)
         return
 

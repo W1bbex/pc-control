@@ -577,3 +577,101 @@ def test_html_escaping_in_workspace_step_line_and_stealth_exit():
     assert "<bar>" not in sent_text
     assert "foo &amp; &lt;bar&gt;" in sent_text
 
+
+def test_bot_callback_rejects_missing_from_id_and_cancels_record_on_navigation():
+    from vds_bot.bot import resolve_menu_view
+    from vds_bot.physical_button import PhysicalButtonManager
+
+    assert resolve_menu_view("menu_activity") == "activity_menu"
+
+    ui = MagicMock()
+    mqtt = MagicMock()
+    pbtn = PhysicalButtonManager(ui, mqtt)
+    pbtn.mode = "record_password"
+    pbtn.password_draft = ["C", "H"]
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        physical_btn=pbtn,
+        monitoring=MagicMock(),
+        allowed_user_id=123,
+    )
+
+    app.handle_callback({"id": "cb-nofrom", "message": {"chat": {"id": 123}, "message_id": 1}, "from": {}, "data": "menu"})
+    ui.answer_callback.assert_called_with("cb-nofrom", "Отказано", alert=True)
+    assert pbtn.mode == "record_password"
+
+    app.handle_callback({"id": "cb-nav", "message": {"chat": {"id": 123}, "message_id": 1}, "from": {"id": 123}, "data": "power_menu"})
+    assert pbtn.mode is None
+    assert pbtn.password_draft == []
+    mqtt.publish_esp_action.assert_called_with("CANCEL_PHYSICAL_RECORDING")
+
+
+def test_physical_router_record_save_and_save_validate_esp_and_symbols():
+    from vds_bot.physical_button import PhysicalButtonManager
+    from vds_bot.routers.physical_router import route_physical_callback
+
+    ui = MagicMock()
+    mqtt = MagicMock(esp_status="offline")
+    pbtn = PhysicalButtonManager(ui, mqtt)
+    pbtn.password_draft = ["C", "H", "C", "H"]
+    app = PcControlBotApp.create_for_tests(ui=ui, mqtt=mqtt, physical_btn=pbtn, allowed_user_id=123)
+
+    assert route_physical_callback(app, "physical_record_save:CHCH", 123, 10, "cb1") is True
+    assert ui.answer_callback.call_args.kwargs["alert"] is True
+    assert route_physical_callback(app, "physical_save", 123, 10, "cb2") is True
+    assert ui.answer_callback.call_args.kwargs["alert"] is True
+
+    mqtt.esp_status = "online"
+    assert route_physical_callback(app, "physical_record_save:CHX!", 123, 10, "cb3") is True
+    assert ui.answer_callback.call_args.kwargs["alert"] is True
+    mqtt.publish_esp_action.assert_not_called()
+
+
+def test_player_router_preserves_photo_flag_and_alerts_volume_failure():
+    ui = MagicMock()
+    mqtt = MagicMock()
+    mqtt.publish_desktop_action.return_value = None
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        allowed_user_id=123,
+        active_player_message_id=10,
+        active_player_is_photo=True,
+        active_player_cover_url="https://img/cover.jpg",
+    )
+    app.player = MagicMock()
+
+    assert route_player_callback(app, "player_toggle_play", 123, 10, "cb-play") is True
+    assert app.active_player_is_photo is True
+    assert app.active_player_cover_url == "https://img/cover.jpg"
+
+    assert route_player_callback(app, "volume:50", 123, 10, "cb-vol") is True
+    ui.answer_callback.assert_called_with("cb-vol", "Не удалось изменить громкость: MQTT недоступен.", alert=True)
+    ui.send_message.assert_not_called()
+
+
+def test_antigravity_router_resolves_non_dict_safely_and_sends_slash_waiting_card():
+    from vds_bot.routers.antigravity_router import (
+        _resolve_account_id,
+        route_antigravity_command,
+    )
+
+    ui = MagicMock()
+    ui.send_message.return_value = {"message_id": 88}
+    ui.back_button.return_value = [{"text": "Назад", "callback_data": "menu"}]
+    mqtt = MagicMock(desktop_status="online")
+    mqtt.publish_desktop_action.side_effect = lambda _a, _args=None, command_id=None: command_id or "desk-ag-1"
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        allowed_user_id=123,
+        latest_antigravity_data={"accounts": [None, "bad", {"id": "real-id"}]},
+    )
+
+    assert _resolve_account_id(app, "#0000000000000000") == "#0000000000000000"
+    assert route_antigravity_command(app, 123, "/ag auto") is True
+    assert ui.send_message.called
+    sent_cmd_id = mqtt.publish_desktop_action.call_args.kwargs["command_id"]
+    assert app.pending_antigravity_cmd_ids[sent_cmd_id] == (123, 88, "switch")
+

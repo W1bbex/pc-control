@@ -9,8 +9,10 @@ from typing import Any
 from .workspace_router import GAME_INFO
 
 try:
+    from vds_bot.power_scheduler import get_app_state_lock
     from vds_bot.tz import MOSCOW
 except ImportError:
+    from power_scheduler import get_app_state_lock
     from tz import MOSCOW
 
 LOG = logging.getLogger("pc-control-bot.routers.power")
@@ -59,8 +61,17 @@ def route_power_callback(app, data: str, chat_id: int, message_id: int, callback
     """Handle power-related callback queries. Returns True if handled, False otherwise."""
     # 1. Power Menu Navigation
     if data == "power_menu":
-        app.current_menu_view = "power_menu"
-        app.awaiting_shutdown_time_chat_id = None
+        with get_app_state_lock(app):
+            app.current_menu_view = "power_menu"
+            app.awaiting_shutdown_time_chat_id = None
+        pf = getattr(app, "power_flow", None)
+        if pf is not None:
+            pf_lock = getattr(pf, "_lock", None)
+            if pf_lock is not None:
+                with pf_lock:
+                    pf.selecting_mode = False
+            else:
+                pf.selecting_mode = False
         app.ui.answer_callback(callback_id)
         pc_state = app.mqtt.health.evaluate_pc_state(app.monitoring.telemetry_age())
         text = (
@@ -92,7 +103,7 @@ def route_power_callback(app, data: str, chat_id: int, message_id: int, callback
             if vpn not in {"incy", "happ", "plain"}:
                 return False
         stage = getattr(getattr(app, "power_flow", None), "stage", None)
-        if stage in ("POWERING_ON", "REBOOTING", "UNLOCKING"):
+        if stage in ("POWERING_ON", "REBOOTING", "UNLOCKING", "WORKSPACE_RUNNING", "WAITING_WORKSPACE_DECISION"):
             app.ui.answer_callback(callback_id, "Компьютер уже запускается...", alert=True)
             return True
 
@@ -341,7 +352,9 @@ def route_power_callback(app, data: str, chat_id: int, message_id: int, callback
 
     if data == "shutdown_at_time":
         app.ui.answer_callback(callback_id)
-        app.awaiting_shutdown_time_chat_id = chat_id
+        with get_app_state_lock(app):
+            app.awaiting_shutdown_time_chat_id = chat_id
+            app.console_active_chat_id = None
         app.ui.send_message(
             chat_id,
             "<b>Выключение по времени</b>\n\nОтправь время в формате <code>HH:MM</code>. Часовой пояс — Москва.\nНапример: <code>23:45</code>",
@@ -382,10 +395,6 @@ def route_power_callback(app, data: str, chat_id: int, message_id: int, callback
         return True
 
     if data == "shutdown_schedule_cancel":
-        try:
-            from vds_bot.power_scheduler import get_app_state_lock
-        except ImportError:
-            from power_scheduler import get_app_state_lock
         with get_app_state_lock(app):
             app.scheduled_shutdown_ts = None
             app.shutdown_candidate_ts = None
@@ -416,6 +425,14 @@ def route_power_callback(app, data: str, chat_id: int, message_id: int, callback
             app.ui.answer_callback(callback_id, "❌ Модуль питания (ESP8266) не в сети!", alert=True)
             return True
 
+        pf = getattr(app, "power_flow", None)
+        if pf is not None and message_id and getattr(pf, "message_id", None) == message_id:
+            pf_lock = getattr(pf, "_lock", None)
+            if pf_lock is not None:
+                with pf_lock:
+                    pf.selecting_mode = True
+            else:
+                pf.selecting_mode = True
         app.ui.answer_callback(callback_id)
         text = (
             app.ui.emergency_power_off_confirm_text()

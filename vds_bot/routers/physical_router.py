@@ -14,14 +14,21 @@ def route_physical_callback(app, data: str, chat_id: int, message_id: int, callb
     if data == "physical_button":
         app.ui.answer_callback(callback_id)
         with pbtn._lock:
-            was_test = getattr(pbtn, "mode", None) == "test"
+            cur_mode = getattr(pbtn, "mode", None)
+            was_test = cur_mode == "test"
+            was_record = cur_mode == "record_password"
             pbtn.mode = None
             pbtn.active_message_id = None
             pbtn.input_message_id = None
+            if was_record:
+                pbtn.password_draft = []
+                pbtn.last_press_info = None
             text = pbtn.physical_control_text()
             markup = pbtn.physical_control_markup()
         if was_test:
             app.mqtt.publish_esp_action("STOP_PHYSICAL_TEST")
+        elif was_record:
+            app.mqtt.publish_esp_action("CANCEL_PHYSICAL_RECORDING")
         app.ui.send_message(chat_id, text, reply_markup=markup, message_id=message_id)
         return True
 
@@ -79,6 +86,12 @@ def route_physical_callback(app, data: str, chat_id: int, message_id: int, callb
     # 4. Save Hardware Recording
     if data.startswith("physical_record_save:"):
         seq = data.split(":", 1)[1]
+        if getattr(app.mqtt, "esp_status", None) != "online":
+            app.ui.answer_callback(callback_id, "❌ Контроллер ESP8266 не в сети!", alert=True)
+            return True
+        if not (4 <= len(seq) <= 12 and all(ch in {"C", "H"} for ch in seq)):
+            app.ui.answer_callback(callback_id, "⚠️ Некорректная комбинация пароля.", alert=True)
+            return True
         app.ui.answer_callback(callback_id, "Сохраняю...")
         with pbtn._lock:
             pbtn.mode = None
@@ -132,6 +145,9 @@ def route_physical_callback(app, data: str, chat_id: int, message_id: int, callb
 
     # 8. Save Password Draft
     if data == "physical_save":
+        if getattr(app.mqtt, "esp_status", None) != "online":
+            app.ui.answer_callback(callback_id, "❌ Контроллер ESP8266 не в сети!", alert=True)
+            return True
         with pbtn._lock:
             seq = "".join(pbtn.password_draft)
             if len(seq) < 4:

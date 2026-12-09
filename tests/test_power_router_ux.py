@@ -289,3 +289,33 @@ def test_shutdown_schedule_rejects_non_finite_and_out_of_range_minutes():
         ui.reset_mock()
         assert route_power_callback(app, f"shutdown_after:{bad_min}", 123, 10, "cb-min") is True
         assert ui.answer_callback.call_args[1]["alert"] is True
+
+
+def test_power_router_emergency_sets_selecting_mode_and_schedule_error_edits_message_id():
+    import time
+
+    from vds_bot.bot import PcControlBotApp
+    from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
+    from vds_bot.routers.power_router import route_power_callback
+
+    ui = MagicMock()
+    mqtt = MagicMock(esp_status="online", system_status="offline", desktop_status="offline")
+    flow = PowerFlowManager(ui, mqtt)
+    flow.stage = PowerFlowStage.POWERING_ON
+    flow.message_id = 777
+    app = PcControlBotApp.create_for_tests(ui=ui, mqtt=mqtt, power_flow=flow, allowed_user_id=123, console_active_chat_id=123)
+
+    assert route_power_callback(app, "emergency_power_off", 123, 777, "cb-em") is True
+    assert flow.selecting_mode is True
+
+    assert route_power_callback(app, "power_on", 123, 777, "cb-pon") is True
+    flow.stage = PowerFlowStage.WORKSPACE_RUNNING
+    assert route_power_callback(app, "power_on", 123, 777, "cb-ws") is True
+    assert ui.answer_callback.call_args.kwargs["alert"] is True
+
+    assert route_power_callback(app, "shutdown_at_time", 123, 777, "cb-sat") is True
+    assert app.console_active_chat_id is None
+
+    ui.send_message.reset_mock()
+    assert app.scheduler.set_shutdown_schedule(123, time.time() - 60, message_id=777) is False
+    assert ui.send_message.call_args.kwargs.get("message_id") == 777

@@ -55,9 +55,9 @@ def route_monitoring_callback(app, data: str, chat_id: int, message_id: int, cal
     """Handle monitoring, dashboard, telemetry, screenshot, sound, and LED callbacks. Returns True if handled, False otherwise."""
     # 1. Main Dashboard Menu Navigation
     if data == "menu":
-        app.awaiting_shutdown_time_chat_id = None
-        app.console_active_chat_id = None
         with get_app_state_lock(app):
+            app.awaiting_shutdown_time_chat_id = None
+            app.console_active_chat_id = None
             app.pending_activity_chat_id = None
             app.pending_activity_msg_id = None
             app.pending_activity_requested_at = None
@@ -68,8 +68,9 @@ def route_monitoring_callback(app, data: str, chat_id: int, message_id: int, cal
             PowerFlowStage.UNLOCK_FAILED,
         ):
             app.power_flow.reset_flow()
-        app.current_menu_view = "main"
-        app.active_main_menu_message_id = message_id
+        with get_app_state_lock(app):
+            app.current_menu_view = "main"
+            app.active_main_menu_message_id = message_id
         app.save_state()
         app.ui.send_message(
             chat_id,

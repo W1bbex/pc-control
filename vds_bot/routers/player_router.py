@@ -149,10 +149,11 @@ def route_player_callback(app, data: str, chat_id: int, message_id: int, callbac
         else:
             app.ui.answer_callback(callback_id, "Неизвестный уровень громкости", alert=True)
             return True
-        app.ui.answer_callback(callback_id, "Меняю громкость...")
         cmd_id = app.mqtt.publish_desktop_action("volume", args)
-        if not cmd_id:
-            app.ui.send_message(chat_id, "❌ Не удалось изменить громкость: MQTT недоступен.")
+        if cmd_id:
+            app.ui.answer_callback(callback_id, "Меняю громкость...")
+        else:
+            app.ui.answer_callback(callback_id, "Не удалось изменить громкость: MQTT недоступен.", alert=True)
         return True
 
     return False
