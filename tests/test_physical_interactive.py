@@ -155,7 +155,7 @@ def test_physical_control_markup_dynamic_buttons():
 
 def test_bot_callback_workflow():
     """Verify bot callback handling for new unified recording actions."""
-    import bot
+    import vds_bot.bot as bot
     user_id = bot.ALLOWED_USER_ID
     ui = MagicMock()
     mqtt = MagicMock()

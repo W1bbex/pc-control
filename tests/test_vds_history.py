@@ -1,6 +1,5 @@
 """Tests for VDS telemetry history persistence, chart rendering, and numeric/alert guards."""
 
-import math
 import sqlite3
 import time
 from types import SimpleNamespace
@@ -214,7 +213,7 @@ def test_formatters_and_alerts_guard_against_non_finite_booleans_and_bad_timesta
     text = manager.dashboard_text()
     assert "Недоступен" in text
     assert "Последняя телеметрия получена" not in text
-    assert math.isfinite(0.0)
+    assert "inf" not in text.lower()
 
 
 def test_history_insert_same_second_merges_fields_without_overwriting_existing_values(tmp_path):

@@ -117,20 +117,26 @@ def test_telemetry_active_app_drift_prevention():
     assert dummy.current_session_emoji_id != "emoji-notepad"
 
 
-def test_media_manager_loop_closed_in_target():
-    mgr = MediaManager()
+def test_media_manager_loop_closed_in_target(tmp_path, monkeypatch):
+    monkeypatch.setattr("core.media_manager.CONFIG_PATH", tmp_path / "missing_config.json")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "")
+    monkeypatch.setenv("TELEGRAM_USER_ID", "0")
+    mgr = MediaManager(token="", user_id=0)
     mgr._stop_event.set()
 
     mock_loop = MagicMock()
     mock_loop.run_until_complete.side_effect = lambda coro: coro.close()
 
-    with patch("core.media_manager.asyncio.new_event_loop", return_value=mock_loop):
-        with patch("core.media_manager.asyncio.set_event_loop"):
-            mgr.start()
-            if mgr._thread:
-                mgr._thread.join(timeout=2.0)
+    try:
+        with patch("core.media_manager.asyncio.new_event_loop", return_value=mock_loop):
+            with patch("core.media_manager.asyncio.set_event_loop"):
+                mgr.start()
+                if mgr._thread:
+                    mgr._thread.join(timeout=2.0)
 
-            mock_loop.close.assert_called_once()
+                mock_loop.close.assert_called_once()
+    finally:
+        mgr.stop()
 
 
 def test_agent_config_safe_mqtt_get():
@@ -281,6 +287,7 @@ def test_launcher_has_visible_window_closes_desktop_handle():
         with patch("psutil.process_iter", side_effect=RuntimeError("Process scan failed")):
             res = LauncherMixin._has_visible_window(["notepad.exe"])
             assert res is False
+            mock_user32.OpenDesktopW.assert_called_once_with("Default", 0, False, 0x0141)
             mock_user32.CloseDesktop.assert_called_once_with(999)
 
 

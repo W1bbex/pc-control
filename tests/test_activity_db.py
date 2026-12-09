@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from activity_db import ActivityDB
+from core.activity_db import ActivityDB
 
 
 class TestActivityDB(unittest.TestCase):

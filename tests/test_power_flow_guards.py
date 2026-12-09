@@ -1,0 +1,326 @@
+"""Domain tests for PowerFlowManager state persistence, save_lock, and transition guards."""
+
+"""Domain tests for PowerFlowManager state machine, persistence, and unlock/reboot orchestration."""
+
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
+
+
+def test_extracted_power_state_atomic_persistence(tmp_path):
+    from vds_bot.power_state import (
+        clear_persisted_flow_state,
+        load_persisted_flow_state,
+        save_persisted_flow_state,
+    )
+    state_file = tmp_path / "flow.json"
+    data = {"stage": "POWERING_ON", "created_at": 100.0, "expires_at": 400.0}
+
+    assert save_persisted_flow_state(data, path=state_file) is True
+    loaded = load_persisted_flow_state(path=state_file)
+    assert loaded == data
+
+    clear_persisted_flow_state(path=state_file)
+    assert not state_file.exists()
+
+
+def test_power_flow_unlock_fails_immediately_when_two_attempts_exhausted():
+    """Verify on_system_session_update transitions to UNLOCK_FAILED when 2 unlock attempts are exhausted."""
+    from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
+
+    mock_ui = MagicMock()
+    mock_mqtt = MagicMock()
+    flow = PowerFlowManager(mock_ui, mock_mqtt)
+    flow.stage = PowerFlowStage.UNLOCKING
+    flow.unlock_attempts = 2
+    flow.pending_unlock_command_id = None
+    flow.chat_id = 12345
+    flow.message_id = 999
+
+    flow.on_system_session_update("login_screen", 12345)
+    assert flow.stage == PowerFlowStage.UNLOCK_FAILED
+    mock_ui.send_message.assert_called_once()
+    args, kwargs = mock_ui.send_message.call_args
+    assert "Не удалось разблокировать Windows за 2 попытки" in args[1]
+
+
+def test_power_flow_load_state_resets_workspace_running(tmp_path, monkeypatch):
+    """Verify load_state resets flow to IDLE if bot restarted while a workspace was running."""
+    import vds_bot.power_flow as pf
+    from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
+    from vds_bot.power_state import save_persisted_flow_state
+
+    state_file = tmp_path / "flow_state.json"
+    monkeypatch.setattr(pf, "FLOW_STATE_PATH", state_file)
+    monkeypatch.setattr("vds_bot.power_state.FLOW_STATE_PATH", state_file)
+
+    save_persisted_flow_state({
+        "flow_id": "test-flow",
+        "chat_id": 123,
+        "stage": PowerFlowStage.WORKSPACE_RUNNING,
+        "expires_at": time.time() + 300,
+    }, path=state_file)
+
+    flow = PowerFlowManager(MagicMock(), MagicMock())
+    assert flow.stage == PowerFlowStage.IDLE
+
+
+def test_power_flow_check_timeout_expires_workspace_running():
+    """Verify check_timeout cleans up expired WORKSPACE_RUNNING flows."""
+    from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
+
+    mock_ui = MagicMock()
+    flow = PowerFlowManager(mock_ui, MagicMock())
+    flow.stage = PowerFlowStage.WORKSPACE_RUNNING
+    flow.flow_id = "ws-expired"
+    flow.chat_id = 123
+    flow.message_id = 456
+    flow.created_at = time.time() - 400
+    flow.expires_at = time.time() - 50
+
+    expired = flow.check_timeout(now=time.time())
+    assert expired is True
+    assert flow.stage == PowerFlowStage.IDLE
+    mock_ui.send_message.assert_called_once()
+
+
+def test_save_persisted_flow_state_handles_mkdir_permission_error_safely(tmp_path):
+    """Verify save_persisted_flow_state returns False without UnboundLocalError when mkdir fails."""
+    from vds_bot.power_state import save_persisted_flow_state
+
+    failing_path = tmp_path / "sub" / "flow_state.json"
+    with patch.object(Path, "mkdir", side_effect=PermissionError("Permission denied")):
+        ok = save_persisted_flow_state({"stage": "IDLE"}, path=failing_path)
+        assert ok is False
+
+
+def test_power_flow_pre_registers_unlock_cmd_id_and_reverts_on_failure():
+    """Verify power_flow registers pending_unlock_command_id before publish and rolls back on publish failure."""
+    from vds_bot.power_state import PowerFlowStage
+
+    ui = MagicMock()
+    mqtt = MagicMock()
+    mqtt.publish_system_action.return_value = None  # simulate MQTT failure
+
+    flow = PowerFlowManager(ui, mqtt)
+    flow.stage = PowerFlowStage.UNLOCKING
+    flow.unlock_attempts = 0
+
+    flow.check_and_trigger_unlock(12345)
+
+    # Attempts should be rolled back to 0 because publish failed
+    assert flow.unlock_attempts == 0
+    assert flow.pending_unlock_command_id is None
+
+
+def test_power_flow_set_auto_launch_preserves_active_unlock_state():
+    """Verify set_auto_launch_workspace and set_auto_launch_game do not reset unlock attempts or pending unlock cmd."""
+    from vds_bot.power_state import PowerFlowStage
+
+    ui = MagicMock()
+    mqtt = MagicMock()
+    flow = PowerFlowManager(ui, mqtt)
+    flow.stage = PowerFlowStage.UNLOCKING
+    flow.pending_unlock_command_id = "cmd-unlock-existing"
+    flow.unlock_attempts = 1
+
+    flow.set_auto_launch_workspace(chat_id=12345)
+    assert flow.auto_launch_workspace is True
+    assert flow.stage == PowerFlowStage.UNLOCKING
+    assert flow.pending_unlock_command_id == "cmd-unlock-existing"
+    assert flow.unlock_attempts == 1
+    mqtt.publish_system_action.assert_not_called()
+
+    flow.set_auto_launch_game(game="gta5", vpn="incy", chat_id=12345)
+    assert flow.auto_launch_game is True
+    assert flow.target_game == "gta5"
+    assert flow.stage == PowerFlowStage.UNLOCKING
+    assert flow.pending_unlock_command_id == "cmd-unlock-existing"
+    assert flow.unlock_attempts == 1
+    mqtt.publish_system_action.assert_not_called()
+
+
+def test_power_flow_handle_unlock_decision_when_pc_is_already_running():
+    """Verify handle_unlock_decision with flow_unlock_no does not claim PC is starting when PC was already running."""
+    from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
+
+    mock_ui = MagicMock()
+    mock_ui.back_button.return_value = [{"text": "Назад", "callback_data": "menu"}]
+    mock_mqtt = MagicMock()
+    flow = PowerFlowManager(mock_ui, mock_mqtt)
+    flow.stage = PowerFlowStage.WAITING_WORKSPACE_DECISION
+    flow.message_id = 100
+
+    flow.handle_unlock_decision("flow_unlock_no", chat_id=123, message_id=100)
+
+    mock_ui.send_message.assert_called_once()
+    sent_text = mock_ui.send_message.call_args[0][1]
+    assert "ПК запускается" not in sent_text
+    assert "Разблокировка Windows пропущена" in sent_text
+    assert "Запуск сценария отменён" in sent_text
+    assert flow.stage == PowerFlowStage.IDLE
+
+
+def test_power_flow_workspace_timeout_cancels_runner_and_refreshes_ttl():
+    from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
+
+    ui = MagicMock()
+    mqtt = MagicMock()
+    mqtt.system_status = "online"
+    mqtt.system_session = "unlocked"
+    flow = PowerFlowManager(ui, mqtt)
+    cancelled_cb = MagicMock()
+    flow.on_workspace_timeout_cb = cancelled_cb
+    flow.on_workspace_start_cb = MagicMock()
+
+    flow.stage = PowerFlowStage.UNLOCKING
+    flow.chat_id = 123
+    flow.message_id = 77
+    flow.auto_launch_workspace = True
+    flow.expires_at = time.time() - 10.0
+
+    flow.on_unlock_success(123)
+    assert flow.stage == PowerFlowStage.WORKSPACE_RUNNING
+    assert flow.expires_at > time.time() + 100.0
+
+    ws_id = flow.active_workspace_id
+    assert flow.check_timeout(now=flow.expires_at + 1.0) is True
+    cancelled_cb.assert_called_once()
+    mqtt.publish_desktop_action.assert_called_with("cancel_workspace", {"workspace_id": ws_id})
+    assert flow.stage == PowerFlowStage.IDLE
+
+
+def test_power_flow_busy_ack_rolls_back_attempt_and_rejects_stale_unlock_click():
+    from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
+
+    ui = MagicMock()
+    mqtt = MagicMock()
+    flow = PowerFlowManager(ui, mqtt)
+    flow.stage = PowerFlowStage.UNLOCKING
+    flow.chat_id = 123
+    flow.pending_unlock_command_id = "cmd-busy"
+    flow.unlock_attempts = 2
+
+    flow.handle_ack({"id": "cmd-busy", "result": "busy", "data": "non-dict"})
+    assert flow.unlock_attempts == 1
+    assert flow.pending_unlock_command_id is None
+
+    flow.stage = PowerFlowStage.WORKSPACE_RUNNING
+    flow.handle_unlock_decision("flow_unlock_yes", 123)
+    assert flow.stage == PowerFlowStage.WORKSPACE_RUNNING
+
+
+def test_reset_flow_serializes_with_save_state_under_save_lock(tmp_path, monkeypatch):
+    import vds_bot.power_flow as pf_mod
+
+    flow_path = tmp_path / "flow_state.json"
+    monkeypatch.setattr(pf_mod, "FLOW_STATE_PATH", flow_path)
+
+    flow = PowerFlowManager(MagicMock(), MagicMock())
+    flow.stage = PowerFlowStage.UNLOCKING
+    flow.flow_id = "f-race"
+    flow.expires_at = time.time() + 120
+
+    write_started = threading.Event()
+    allow_write_finish = threading.Event()
+    real_save = pf_mod.save_persisted_flow_state
+
+    def slow_save(data, path):
+        write_started.set()
+        assert allow_write_finish.wait(timeout=3)
+        return real_save(data, path)
+
+    monkeypatch.setattr(pf_mod, "save_persisted_flow_state", slow_save)
+    t_save = threading.Thread(target=flow.save_state)
+    t_save.start()
+    assert write_started.wait(timeout=2)
+
+    reset_done = threading.Event()
+
+    def run_reset():
+        flow.reset_flow()
+        reset_done.set()
+
+    t_reset = threading.Thread(target=run_reset)
+    t_reset.start()
+    time.sleep(0.05)
+    assert not reset_done.is_set()
+
+    allow_write_finish.set()
+    t_save.join(timeout=3)
+    t_reset.join(timeout=3)
+    assert reset_done.is_set()
+    assert not flow_path.exists()
+    assert flow.stage == PowerFlowStage.IDLE
+
+
+def test_on_unlock_transitions_reject_idle_and_running_and_persist_headless_recovery(tmp_path, monkeypatch):
+    import vds_bot.power_flow as pf_mod
+
+    flow_path = tmp_path / "flow_state.json"
+    flow_path.write_text(
+        f'{{"stage": "UNLOCKING", "flow_id": "f1", "chat_id": null, "message_id": null, "expires_at": {time.time() + 300}}}',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(pf_mod, "FLOW_STATE_PATH", flow_path)
+
+    flow = PowerFlowManager(MagicMock(), MagicMock())
+    assert flow.stage == PowerFlowStage.UNLOCK_FAILED
+    assert '"UNLOCK_FAILED"' in flow_path.read_text(encoding="utf-8")
+
+    flow.reset_flow()
+    flow.on_unlock_success(123)
+    assert flow.stage == PowerFlowStage.IDLE
+    flow.on_unlock_failed(123, "stale")
+    assert flow.stage == PowerFlowStage.IDLE
+
+    flow.stage = PowerFlowStage.WORKSPACE_RUNNING
+    flow.on_unlock_failed(123, "late timeout")
+    assert flow.stage == PowerFlowStage.WORKSPACE_RUNNING
+
+
+def test_start_power_on_guards_message_id_stage_and_resets_stale_fields(tmp_path, monkeypatch):
+    import vds_bot.power_flow as pf_mod
+
+    flow_path = tmp_path / "flow_state.json"
+    monkeypatch.setattr(pf_mod, "FLOW_STATE_PATH", flow_path)
+
+    ui = MagicMock()
+    mqtt = MagicMock(esp_status="offline", system_status="offline", system_session="unknown")
+    mqtt.health.evaluate_pc_state.return_value = SimpleNamespace(state="OFFLINE", label="Выключен")
+    flow = PowerFlowManager(ui, mqtt)
+
+    # Rejection by _request_power_on must NOT overwrite self.message_id
+    flow.message_id = 111
+    flow.start_power_on(123, message_id=999)
+    assert flow.message_id == 111
+
+    # WORKSPACE_RUNNING / WAITING_WORKSPACE_DECISION must be rejected
+    mqtt.esp_status = "online"
+    mqtt.publish_esp_action.return_value = "esp-1"
+    for blocked in (PowerFlowStage.WORKSPACE_RUNNING, PowerFlowStage.WAITING_WORKSPACE_DECISION):
+        flow.stage = blocked
+        flow.start_power_on(123, message_id=555)
+        mqtt.publish_esp_action.assert_not_called()
+
+    # Successful start resets stale reboot/workspace fields and still saves if LED prefs fail
+    flow.stage = PowerFlowStage.IDLE
+    flow.reboot_with_unlock = True
+    flow.reboot_started_at = 1234.0
+    flow.reboot_offline_detected = True
+    flow.active_workspace_id = "ws-old"
+    flow.workspace_card_msg_id = 777
+    flow.get_user_led_prefs = MagicMock(side_effect=RuntimeError("prefs broken"))
+
+    flow.start_power_on(123, message_id=555)
+    assert flow.stage == PowerFlowStage.POWERING_ON
+    assert flow.reboot_with_unlock is False
+    assert flow.reboot_started_at == 0.0
+    assert flow.reboot_offline_detected is False
+    assert flow.active_workspace_id is None
+    assert flow.workspace_card_msg_id is None
+    assert flow_path.exists()

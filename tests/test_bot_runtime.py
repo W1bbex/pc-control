@@ -558,25 +558,25 @@ def test_duplicate_ignored_ack_preserves_pending_state(tmp_path):
 
 
 
-def test_bot_is_shutting_down_handles_malformed_timestamp_safely():
+def test_bot_is_shutting_down_handles_malformed_timestamp_safely(tmp_path):
     """Verify is_shutting_down safely returns False if pending_shutdown_started_at is malformed."""
-    import bot as bot_mod
+    from vds_bot.bot import PcControlBotApp
+    from vds_bot.monitoring import MonitoringManager
 
-    with patch.object(bot_mod, "TELEGRAM_TOKEN", "test_tok"), \
-         patch.object(bot_mod, "ALLOWED_USER_ID", 123456), \
-         patch.object(bot_mod, "TelegramBotApi"), \
-         patch.object(bot_mod, "MqttGateway"):
-        app = bot_mod.PcControlBotApp(acquire_lock=False)
-        try:
-            app.pending_shutdown_cmd_id = "cmd-123"
-            app.pending_shutdown_started_at = "corrupted_timestamp"
+    ui = MagicMock()
+    mqtt = MagicMock()
+    mon = MonitoringManager(ui, mqtt, history_db_path=tmp_path / "h.db")
+    app = PcControlBotApp.create_for_tests(ui=ui, mqtt=mqtt, monitoring=mon)
+    try:
+        app.pending_shutdown_cmd_id = "cmd-123"
+        app.pending_shutdown_started_at = "corrupted_timestamp"
 
-            assert app.monitoring.is_shutting_down() is False
+        assert app.monitoring.is_shutting_down() is False
 
-            app.pending_shutdown_started_at = time.time()
-            assert app.monitoring.is_shutting_down() is True
-        finally:
-            app.stop()
+        app.pending_shutdown_started_at = time.time()
+        assert app.monitoring.is_shutting_down() is True
+    finally:
+        app.stop()
 
 
 

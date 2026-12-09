@@ -51,11 +51,10 @@ def test_auto_backup_rejects_tar_exit_2_and_cleans_temp_zip(tmp_path):
     assert res == {}
 
     archive_path = tmp_path / "out.zip"
-    temp_path = archive_path.with_suffix(".tmp.zip")
     with patch.object(auto_backup.zipfile, "ZipFile", side_effect=OSError("disk full")):
         with pytest.raises(OSError):
             auto_backup.create_backup_archive(archive_path, [], {}, {}, tmp_path, logger)
-    assert not temp_path.exists()
+    assert not list(tmp_path.glob("*.tmp.*"))
 
 def test_auto_backup_refuses_partial_backup_on_vds_failure(tmp_path, monkeypatch):
     """Verify auto_backup refuses to overwrite full backup history when VDS files cannot be fetched."""

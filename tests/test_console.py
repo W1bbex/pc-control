@@ -5,21 +5,20 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 from vds_bot.console_service import ConsoleService
 from vds_bot.routers.command_router import route_message
 from vds_bot.routers.console_router import route_console_callback
 
-# Ensure vds_bot is on sys.path
+# Ensure repo root is on sys.path
 BASE_DIR = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(BASE_DIR))
-sys.path.insert(0, str(BASE_DIR / "vds_bot"))
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
 
 _ORIG_ALLOWED_USER_ID = os.environ.get("TELEGRAM_ALLOWED_USER_ID")
 os.environ.setdefault("TELEGRAM_ALLOWED_USER_ID", "123456789")
 try:
-    import vds_bot.bot as bot_module
     from vds_bot.bot import ALLOWED_USER_ID, PcControlBotApp
     from vds_bot.telegram_ui import TelegramBotApi
 finally:
@@ -99,16 +98,16 @@ class TestConsoleUI(unittest.TestCase):
 
 class TestConsoleApp(unittest.TestCase):
     def setUp(self):
-        with (
-            patch.object(bot_module, "TELEGRAM_TOKEN", "test_token_123"),
-            patch.object(PcControlBotApp, "load_state"),
-        ):
-            self.app = PcControlBotApp(acquire_lock=False)
+        mqtt = MagicMock()
+        mqtt.desktop_status = "online"
+        mqtt.system_status = "online"
+        self.app = PcControlBotApp.create_for_tests(
+            ui=MagicMock(),
+            mqtt=mqtt,
+            monitoring=MagicMock(),
+            allowed_user_id=ALLOWED_USER_ID,
+        )
         self.addCleanup(self.app.stop)
-        self.app.ui = MagicMock()
-        self.app.mqtt = MagicMock()
-        self.app.mqtt.desktop_status = "online"
-        self.app.mqtt.system_status = "online"
 
     def test_security_unauthorized_user_blocked(self):
         # Non-allowed user message

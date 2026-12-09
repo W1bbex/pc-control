@@ -4,7 +4,7 @@ import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from mqtt_gateway import TOPIC_ESP_STATUS, MqttGateway
+from vds_bot.mqtt_gateway import TOPIC_ESP_STATUS, MqttGateway
 
 
 def message(data, retained=False):

@@ -122,15 +122,16 @@ jobs:
             vds_bot/requirements.txt
       - name: Install VDS bot dependencies
         run: |
-          python -m pip install -r vds_bot/requirements.txt pytest pytest-cov ruff mypy
+          python -m pip install -r vds_bot/requirements.txt "pytest>=9.0,<10" "pytest-cov>=5.0,<8" "ruff>=0.15,<0.18" "mypy>=1.15,<3"
           python -m pip check
       - name: Check VDS bot code
         run: python -m ruff check agent.py boot_agent.py core system desktop vds_bot scripts tests
-      - name: Type-check VDS bot
-        run: python -m mypy vds_bot
+      - name: Type-check VDS bot and core
+        run: python -m mypy
       - name: Run VDS bot and cross-platform tests
         run: |
           python -m pytest \
+            tests/test_activity_logger.py \
             tests/test_auto_backup.py \
             tests/test_bot_instance_lock.py \
             tests/test_bot_routers.py \
@@ -144,19 +145,23 @@ jobs:
             tests/test_esp_diagnostics.py \
             tests/test_esp_timeout_linter.py \
             tests/test_monitoring_dashboard_ui.py \
+            tests/test_mqtt_gateway_and_health.py \
             tests/test_mqtt_ip_fallback.py \
             tests/test_pc_state_machine.py \
             tests/test_physical_button.py \
             tests/test_physical_interactive.py \
             tests/test_power_flow.py \
+            tests/test_power_flow_guards.py \
             tests/test_power_router_ux.py \
             tests/test_power_scheduler.py \
             tests/test_premium_checker.py \
             tests/test_request_correlation.py \
             tests/test_restore_release.py \
+            tests/test_scheduled_shutdown_and_timeouts.py \
             tests/test_shutdown_and_screenshot.py \
             tests/test_telegram_delivery.py \
             tests/test_vds_history.py \
+            tests/test_vds_ui_markups_and_routers.py \
             tests/test_workspace_minimize_ack.py -q --cov=vds_bot --cov-report=term-missing:skip-covered
 
   esp8266:
