@@ -126,7 +126,7 @@ class LauncherMixin:
                     orig_desk = user32.GetThreadDesktop(kernel32.GetCurrentThreadId())
                 except Exception:
                     orig_desk = None
-            hdesk = user32.OpenDesktopW("Default", 0, False, 0x0100)
+            hdesk = user32.OpenDesktopW("Default", 0, False, 0x0141)
             if hdesk:
                 user32.SetThreadDesktop(hdesk)
 
@@ -413,23 +413,61 @@ class LauncherMixin:
             return self._has_visible_window(target_names)
         return True
 
-    def _maybe_heal_antigravity(self, spec, launched, verified_steps, progress_callback):
+    def _maybe_heal_antigravity(self, spec, app_key, selected_vpn, launched, verified_steps, cancel_event, progress_callback):
         is_ag = (spec["step_id"] == "antigravity") or ("antigravity.exe" in str(spec["executable"]).lower())
-        if not is_ag or spec["is_happ"] or spec["is_incy"]:
-            return False
+        if not is_ag or spec["is_happ"] or spec["is_incy"] or selected_vpn != "incy":
+            return False, None
         # Pre-flight check: ensure Google HTTPS is reachable before starting Antigravity to prevent blank window.
         if self.probe_google_https(timeout=2.5):
-            return False
+            return False, None
+        if cancel_event and cancel_event.is_set():
+            return True, {
+                "app": app_key,
+                "launched": launched,
+                "verified_steps": verified_steps,
+                "cancelled": True,
+                "success": False,
+                "desktop_minimized": False,
+            }
         LOG.warning("Pre-launch check for Antigravity: Google HTTPS unreachable! Running auto-heal...")
-        heal_res = self.heal_vpn_and_antigravity(attempts=2)
+        import inspect
+        heal_kwargs = {"attempts": 2}
+        try:
+            sig = inspect.signature(self.heal_vpn_and_antigravity)
+            if "cancel_event" in sig.parameters or any(p.kind == p.VAR_KEYWORD for p in sig.parameters.values()):
+                heal_kwargs["cancel_event"] = cancel_event
+        except (TypeError, ValueError):
+            pass
+        heal_res = self.heal_vpn_and_antigravity(**heal_kwargs)
+        if heal_res.get("cancelled") or (cancel_event and cancel_event.is_set()):
+            return True, {
+                "app": app_key,
+                "launched": launched,
+                "verified_steps": verified_steps,
+                "cancelled": True,
+                "success": False,
+                "desktop_minimized": False,
+            }
         if not heal_res.get("success"):
-            return False
+            if progress_callback:
+                progress_callback({"step_id": spec["step_id"], "app": spec["label"], "state": "failed"})
+            if spec["required"]:
+                return True, {
+                    "app": app_key,
+                    "launched": launched,
+                    "verified_steps": verified_steps,
+                    "failed_step": spec["step_id"],
+                    "success": False,
+                    "reason": heal_res.get("error") or "antigravity_heal_failed",
+                    "desktop_minimized": False,
+                }
+            return True, None
         LOG.info("Auto-healed VPN before Antigravity launch (server: %s)", heal_res.get("server"))
         launched.append(spec["label"])
         verified_steps.append(spec["step_id"])
         if progress_callback:
             progress_callback({"step_id": spec["step_id"], "app": spec["label"], "state": "verified"})
-        return True
+        return True, None
 
     @staticmethod
     def _spawn_step_process(cmd, executable, is_incy):
@@ -632,21 +670,27 @@ class LauncherMixin:
                     verified_steps.append(spec["step_id"])
                     if progress_callback:
                         progress_callback({"step_id": spec["step_id"], "app": spec["label"], "state": "already_running_verified"})
-                elif not self._maybe_heal_antigravity(spec, launched, verified_steps, progress_callback):
-                    if progress_callback:
-                        progress_callback({"step_id": spec["step_id"], "app": spec["label"], "state": "starting"})
-                    process = self._spawn_step_process(spec["cmd"], spec["executable"], spec["is_incy"])
-                    launched.append(spec["label"])
-                    if spec["is_happ"] or spec["is_incy"]:
-                        early = self._verify_vpn_step(
-                            spec, app_key, launched, verified_steps, cancel_event, progress_callback
-                        )
-                    else:
-                        early = self._verify_process_step(
-                            spec, process, app_key, launched, verified_steps, cancel_event, progress_callback
-                        )
+                else:
+                    healed_or_handled, early = self._maybe_heal_antigravity(
+                        spec, app_key, selected_vpn, launched, verified_steps, cancel_event, progress_callback
+                    )
                     if early is not None:
                         return early
+                    if not healed_or_handled:
+                        if progress_callback:
+                            progress_callback({"step_id": spec["step_id"], "app": spec["label"], "state": "starting"})
+                        process = self._spawn_step_process(spec["cmd"], spec["executable"], spec["is_incy"])
+                        launched.append(spec["label"])
+                        if spec["is_happ"] or spec["is_incy"]:
+                            early = self._verify_vpn_step(
+                                spec, app_key, launched, verified_steps, cancel_event, progress_callback
+                            )
+                        else:
+                            early = self._verify_process_step(
+                                spec, process, app_key, launched, verified_steps, cancel_event, progress_callback
+                            )
+                        if early is not None:
+                            return early
 
                 if idx < len(normalized_steps) - 1:
                     time.sleep(inter_app_delay)

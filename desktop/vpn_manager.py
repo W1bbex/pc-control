@@ -291,8 +291,8 @@ class VpnManagerMixin:
             return {"verified": False, "reason": "executable_not_found"}
 
         with self._get_incy_lock():
-            connect_seq = getattr(self, "_incy_connect_seq", 0) + 1
-            self._incy_connect_seq = connect_seq
+            gen = getattr(self, "_incy_generation", 0) + 1
+            self._incy_generation = gen
 
         # If incy is running but tunnel is not active, stop it before mutating preferences
         # so clean process shutdown cannot overwrite autoConnect=True, and relaunch fresh
@@ -305,7 +305,7 @@ class VpnManagerMixin:
             self._stop_incy_processes()
 
         with self._get_incy_lock():
-            if getattr(self, "_incy_connect_seq", connect_seq) != connect_seq:
+            if getattr(self, "_incy_generation", gen) != gen:
                 return {"verified": False, "reason": "superseded"}
             try:
                 pref_path = Path(os.path.expandvars(r"%APPDATA%\incy\preferences.json"))
@@ -317,6 +317,8 @@ class VpnManagerMixin:
                         LOG.info("Enabled autoConnect in INCY preferences.json")
             except Exception as e:
                 LOG.warning("Could not update INCY preferences: %s", e)
+            if getattr(self, "_incy_generation", gen) != gen:
+                return {"verified": False, "reason": "superseded"}
 
         LOG.info("Launching INCY: %s", resolved_exe)
         try:
@@ -341,6 +343,8 @@ class VpnManagerMixin:
         while time.monotonic() < deadline:
             if cancel_event and cancel_event.is_set():
                 return {"cancelled": True}
+            if getattr(self, "_incy_generation", gen) != gen:
+                return {"verified": False, "reason": "superseded"}
             if self.check_incy_vpn_active():
                 LOG.info("INCY VPN connection successfully verified via network probe")
                 return self._finalize_incy_connection(verify_google)
@@ -449,6 +453,14 @@ class VpnManagerMixin:
                 return {"success": False, "error": f"Failed to write preferences: {e}"}
 
         # Launch incy.exe outside lock (may trigger UAC prompt)
+        with self._get_incy_lock():
+            if getattr(self, "_incy_generation", 0) != gen:
+                return {
+                    "success": False,
+                    "error": "Superseded by a newer server switch request",
+                    "server": target["name"],
+                    "server_id": target["id"],
+                }
         incy_cmd = self.config.get("apps", {}).get("INCY", r"C:\Program Files\INCY\incy.exe")
         resolved_exe = os.path.expandvars(str(incy_cmd))
         if Path(resolved_exe).exists():
@@ -514,7 +526,7 @@ class VpnManagerMixin:
             "server_id": target["id"],
         }
 
-    def heal_vpn_and_antigravity(self, attempts=3):
+    def heal_vpn_and_antigravity(self, attempts=3, cancel_event=None):
         """
         Auto-recovery routine for Antigravity blank window / bad VPN connection:
         1. Kills stuck Antigravity IDE processes.
@@ -522,6 +534,8 @@ class VpnManagerMixin:
         3. Restarts Antigravity IDE.
         """
         LOG.info("Starting Antigravity & VPN healing routine (attempts=%d)", attempts)
+        if cancel_event and cancel_event.is_set():
+            return {"success": False, "cancelled": True, "error": "Cancelled"}
 
         # 1. Kill Antigravity IDE
         try:
@@ -538,14 +552,24 @@ class VpnManagerMixin:
         # 2. Rotate servers until Google HTTPS passes
         working_server = None
         for attempt in range(1, attempts + 1):
+            if cancel_event and cancel_event.is_set():
+                return {"success": False, "cancelled": True, "error": "Cancelled"}
             LOG.info("Healing attempt %d/%d: switching INCY server", attempt, attempts)
             switch_res = self.switch_next_incy_server()
             if not switch_res.get("success"):
                 LOG.warning("Server switch attempt %d failed: %s", attempt, switch_res.get("error"))
-                time.sleep(1.0)
+                if cancel_event:
+                    if cancel_event.wait(1.0):
+                        return {"success": False, "cancelled": True, "error": "Cancelled"}
+                else:
+                    time.sleep(1.0)
                 continue
 
-            time.sleep(1.5)
+            if cancel_event:
+                if cancel_event.wait(1.5):
+                    return {"success": False, "cancelled": True, "error": "Cancelled"}
+            else:
+                time.sleep(1.5)
             if self.probe_google_https(timeout=4.0):
                 LOG.info("Google HTTPS probe succeeded on server %s", switch_res.get("server"))
                 working_server = switch_res
