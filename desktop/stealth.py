@@ -3,9 +3,11 @@
 import ctypes
 import json
 import logging
+import sys
 import threading
 import time
 from ctypes import wintypes
+from typing import TYPE_CHECKING, Any
 
 from desktop.constants import TOPIC_STATUS
 
@@ -15,6 +17,14 @@ _STEALTH_LOCK_INIT_GUARD = threading.Lock()
 
 class StealthMixin:
     """Provides blackout/stealth mode, display sleep/wake, and window minimization."""
+
+    stealth_mgr: Any
+    last_telemetry: Any
+
+    if TYPE_CHECKING:
+        def get_volume(self) -> dict[str, Any]: ...
+        def set_volume(self, *, mute: bool) -> Any: ...
+        def _get_state_lock(self) -> Any: ...
 
     def _get_stealth_lock(self):
         lock = getattr(self, "_stealth_lock", None)
@@ -60,6 +70,8 @@ class StealthMixin:
 
     @staticmethod
     def _send_monitor_command(lparam_val: int, timeout_ms: int = 2000) -> bool:
+        if sys.platform != "win32":
+            return False
         hwnd_broadcast = 0xFFFF
         wm_syscommand = 0x0112
         sc_monitorpower = 0xF170

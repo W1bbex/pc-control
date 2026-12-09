@@ -26,11 +26,10 @@ python_version = "3.13"
 explicit_package_bases = true
 ignore_missing_imports = true
 files = [
+    "agent.py",
+    "boot_agent.py",
     "core",
+    "desktop",
     "system",
     "vds_bot",
 ]
-
-[[tool.mypy.overrides]]
-module = ["vds_bot.*"]
-disable_error_code = ["no-redef"]

@@ -19,6 +19,7 @@ import threading
 import time
 from ctypes import wintypes
 from pathlib import Path
+from typing import Any
 
 import paho.mqtt.client as mqtt
 import psutil
@@ -465,6 +466,7 @@ class PCControlAgent(
 
             db = get_activity_db()
             live_session = self.snapshot_active_session() if hasattr(self, "snapshot_active_session") else None
+            res: Any
             if qtype == "summary":
                 bounds = db._resolve_day_bounds(
                     qval,

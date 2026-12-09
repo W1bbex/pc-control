@@ -6,6 +6,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 from desktop.constants import BASE_DIR
 
@@ -16,7 +17,7 @@ class SensorHelper:
     def __init__(self, executable: Path):
         self.executable = executable
         self.process = None
-        self.latest = []
+        self.latest: list[dict[str, Any]] = []
         self.latest_updated_at = None
         self._exit_logged = False
         self.lock = threading.Lock()
