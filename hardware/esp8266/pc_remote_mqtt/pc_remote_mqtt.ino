@@ -190,7 +190,7 @@ bool buttonDebouncePending = false;
 unsigned long relayOnUntilMs = 0;
 bool relayActive = false;
 
-struct PhysicalConfig {
+struct __attribute__((packed)) PhysicalConfig {
   uint32_t magic;
   uint8_t passwordLength;
   char password[PASSWORD_MAX_STEPS];
@@ -242,6 +242,7 @@ void loadPhysicalConfig() {
 
 static const uint32_t LED_CONFIG_MAGIC = 0x4C454431;
 static const int EEPROM_LED_OFFSET = 32;
+static_assert(sizeof(PhysicalConfig) <= EEPROM_LED_OFFSET, "PhysicalConfig overlaps LedConfig in EEPROM");
 
 struct __attribute__((packed)) LedConfig {
   uint32_t magic;
@@ -572,15 +573,44 @@ void processInterruptQueue() {
   }
 }
 
+void escapeJsonString(const char* src, char* dst, size_t dstSize) {
+  if (dstSize == 0) {
+    return;
+  }
+  size_t pos = 0;
+  if (src) {
+    while (*src && pos < dstSize - 1) {
+      const char c = *src++;
+      if (c == '"' || c == '\\') {
+        if (pos + 2 >= dstSize) {
+          break;
+        }
+        dst[pos++] = '\\';
+        dst[pos++] = c;
+      } else if (static_cast<unsigned char>(c) >= 0x20) {
+        dst[pos++] = c;
+      }
+    }
+  }
+  dst[pos] = '\0';
+}
+
 bool publishAck(const String& id, const char* result) {
-  char payload[220];
+  char idEsc[132];
+  char resEsc[64];
+  char devEsc[64];
+  escapeJsonString(id.c_str(), idEsc, sizeof(idEsc));
+  escapeJsonString(result ? result : "", resEsc, sizeof(resEsc));
+  escapeJsonString(mqttClientId.c_str(), devEsc, sizeof(devEsc));
+
+  char payload[300];
   snprintf(
     payload,
     sizeof(payload),
     "{\"id\":\"%s\",\"result\":\"%s\",\"device\":\"%s\"}",
-    id.c_str(),
-    result,
-    mqttClientId.c_str()
+    idEsc,
+    resEsc,
+    devEsc
   );
 
   bool ok = mqtt.publish(TOPIC_ACK, payload, false);
@@ -619,6 +649,16 @@ bool parseCommand(
   if (id.length() < 1 || id.length() > 64 || expiresAt <= 0) {
     return false;
   }
+  for (unsigned int i = 0; i < id.length(); ++i) {
+    const char c = id[i];
+    const bool allowed = (c >= 'A' && c <= 'Z') ||
+                         (c >= 'a' && c <= 'z') ||
+                         (c >= '0' && c <= '9') ||
+                         c == '-' || c == '_' || c == '.';
+    if (!allowed) {
+      return false;
+    }
+  }
 
   return true;
 }
@@ -656,7 +696,7 @@ void onMqttMessage(char* topic, byte* bytes, unsigned int length) {
     return;
   }
 
-  if (expiresAt < now || expiresAt > now + 60) {
+  if (expiresAt < now - 30 || expiresAt > now + 300) {
     publishAck(id, "expired");
     return;
   }
