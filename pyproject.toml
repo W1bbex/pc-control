@@ -26,19 +26,9 @@ python_version = "3.13"
 explicit_package_bases = true
 ignore_missing_imports = true
 files = [
+    "core",
     "system",
     "vds_bot",
-    "core/atomic_files.py",
-    "core/agent_common.py",
-    "core/activity_db.py",
-    "core/activity_logger.py",
-    "core/runtime_config.py",
-    "core/process_utils.py",
-    "core/premium_checker.py",
-    "core/antigravity_switcher.py",
-    "core/media_manager.py",
-    "core/app_emoji_manager.py",
-    "core/icon_extractor.py",
 ]
 
 [[tool.mypy.overrides]]
