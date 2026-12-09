@@ -386,7 +386,7 @@ class AntigravityAccountManager:
         # Candidates must have remaining quota to be eligible fallback
         def is_viable(acc: Dict[str, Any]) -> bool:
             if not acc.get("has_quota_data", True):
-                return bool(acc.get("has_valid_token", True)) and acc.get("min_quota", 1) > 0
+                return bool(acc.get("has_valid_token", True))
             quotas = acc.get("models_quota", {})
             if preferred_model and preferred_model in quotas:
                 return quotas[preferred_model].get("percentage", 0) > 0
@@ -397,7 +397,7 @@ class AntigravityAccountManager:
         viable = [acc for acc in candidates if is_viable(acc)]
         if not viable:
             return None
-        viable.sort(key=score_account, reverse=True)
+        viable.sort(key=lambda acc: (bool(acc.get("has_quota_data", True)), score_account(acc)), reverse=True)
         return viable[0]
 
     # --- Token Refresh ---
@@ -447,10 +447,19 @@ class AntigravityAccountManager:
                 return token_obj
             raise
 
+        if not isinstance(res_data, dict):
+            raise ValueError(f"Google OAuth refresh response is not a JSON object for {account_row.get('email')}")
         new_access_token = res_data.get("access_token")
         if not new_access_token or not isinstance(new_access_token, str):
             raise ValueError(f"Google OAuth refresh response missing access_token for {account_row.get('email')}")
-        expires_in = int(res_data.get("expires_in", 3600))
+        raw_expires = res_data.get("expires_in")
+        if raw_expires is None or isinstance(raw_expires, bool):
+            expires_in = 3600
+        else:
+            try:
+                expires_in = max(0, int(raw_expires))
+            except (TypeError, ValueError, OverflowError):
+                expires_in = 3600
         token_obj["access_token"] = new_access_token
         token_obj["expiry_timestamp"] = now + expires_in
         if "id_token" in res_data:
@@ -535,11 +544,14 @@ class AntigravityAccountManager:
             self.kill_ide()
 
         # 4. Apply device profile (fingerprint) to storage.json
-        dev_profile = {}
+        dev_profile: Dict[str, Any] = {}
         if account_row.get("device_profile_json"):
             try:
                 parsed_dev = json.loads(account_row["device_profile_json"])
-                dev_profile = parsed_dev.get("profile", {})
+                if isinstance(parsed_dev, dict):
+                    raw_profile = parsed_dev.get("profile")
+                    if isinstance(raw_profile, dict):
+                        dev_profile = raw_profile
             except Exception:
                 pass
 
@@ -576,9 +588,17 @@ class AntigravityAccountManager:
         try:
             # 5. Inject tokens and auth into state.vscdb
             if vscdb_path and vscdb_path.exists():
-                # Backup
+                # Backup (includes committed WAL frames via sqlite3.backup)
                 vscdb_backup = vscdb_path.with_suffix(".vscdb.backup")
-                shutil.copy2(vscdb_path, vscdb_backup)
+                src_bk = sqlite3.connect(str(vscdb_path), timeout=5.0)
+                try:
+                    dst_bk = sqlite3.connect(str(vscdb_backup))
+                    try:
+                        src_bk.backup(dst_bk)
+                    finally:
+                        dst_bk.close()
+                finally:
+                    src_bk.close()
                 state_conn = sqlite3.connect(str(vscdb_path), timeout=5.0)
                 try:
                     s_cur = state_conn.cursor()
@@ -679,6 +699,11 @@ class AntigravityAccountManager:
         except Exception:
             if vscdb_modified and vscdb_backup and vscdb_backup.exists() and vscdb_path:
                 try:
+                    for sidecar in (
+                        Path(f"{vscdb_path}-wal"),
+                        Path(f"{vscdb_path}-shm"),
+                    ):
+                        sidecar.unlink(missing_ok=True)
                     shutil.copy2(vscdb_backup, vscdb_path)
                 except Exception:
                     LOG.exception("Failed restoring state.vscdb backup during rollback")
@@ -887,14 +912,34 @@ class AntigravityAccountManager:
                 ))
                 imported_count += 1
 
-            conn.commit()
+            p_key = Path.home() / ".antigravity-agent" / "master_key.hex"
+            wrote_key = False
+            had_old_key = False
+            old_key_text = ""
+            if master_key_hex and sys.platform != "win32":
+                if p_key.exists():
+                    had_old_key = True
+                    old_key_text = p_key.read_text(encoding="utf-8")
+                write_text_atomic(p_key, master_key_hex, mode=0o600)
+                wrote_key = True
+
+            try:
+                conn.commit()
+            except Exception:
+                if wrote_key:
+                    try:
+                        if had_old_key:
+                            write_text_atomic(p_key, old_key_text, mode=0o600)
+                        else:
+                            p_key.unlink(missing_ok=True)
+                    except Exception:
+                        LOG.exception("Failed rolling back master_key.hex after DB commit error")
+                raise
+
+            if wrote_key:
+                self.crypto = target_crypto
         finally:
             conn.close()
-
-        if master_key_hex and sys.platform != "win32":
-            p_key = Path.home() / ".antigravity-agent" / "master_key.hex"
-            write_text_atomic(p_key, master_key_hex, mode=0o600)
-            self.crypto = target_crypto
 
         LOG.info("Imported %d accounts into %s", imported_count, db_path)
         return imported_count
