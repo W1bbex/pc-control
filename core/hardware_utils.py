@@ -3,6 +3,7 @@
 import platform
 import socket
 import subprocess
+import sys
 import time
 
 import psutil
@@ -10,16 +11,18 @@ import psutil
 
 def get_cpu_name() -> str:
     """Read human-readable CPU brand string from Windows Registry with platform fallback."""
-    try:
-        import winreg
+    if sys.platform == "win32":
+        try:
+            import winreg
 
-        with winreg.OpenKey(
-            winreg.HKEY_LOCAL_MACHINE,
-            r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
-        ) as key:
-            return winreg.QueryValueEx(key, "ProcessorNameString")[0].strip()
-    except Exception:
-        return platform.processor() or "Unknown CPU"
+            with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE,
+                r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+            ) as key:
+                return winreg.QueryValueEx(key, "ProcessorNameString")[0].strip()
+        except Exception:
+            pass
+    return platform.processor() or "Unknown CPU"
 
 
 def get_local_ip() -> str:

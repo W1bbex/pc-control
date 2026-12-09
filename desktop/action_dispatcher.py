@@ -6,9 +6,10 @@ import logging
 import os
 import subprocess
 import time
+from ctypes import wintypes
 
 from core.agent_common import (
-    execute_shell_action,
+    execute_common_agent_action,
     parse_and_validate_command,
     suspend_windows_system,
 )
@@ -55,67 +56,40 @@ class ActionDispatcherMixin:
                 return
 
             if action == "lock":
-                if not ctypes.windll.user32.LockWorkStation():
+                lock_fn = ctypes.windll.user32.LockWorkStation
+                try:
+                    lock_fn.argtypes = []
+                    lock_fn.restype = wintypes.BOOL
+                except (AttributeError, TypeError):
+                    pass
+                if not lock_fn():
                     raise RuntimeError("LockWorkStation() returned 0")
                 self.acknowledge(command_id, "executed")
                 return
 
-            if action == "sleep":
+            def _pre_suspend_led(act_name):
+                tag = {"sleep": "sleep", "hibernate": "hib", "shutdown": "shut", "restart": "rst"}.get(act_name, act_name)
                 try:
-                    self.mqtt.publish("pc/main/command", f"LED_OFF|agent-sleep-{int(time.time())}|{int(time.time())+30}", qos=1)
+                    self.mqtt.publish("pc/main/command", f"LED_OFF|agent-{tag}-{int(time.time())}|{int(time.time())+30}", qos=1)
                 except Exception:
                     pass
-                # Send ACK before SetSuspendState because sleep freezes the OS and drops TCP immediately.
-                self.acknowledge(command_id, "executed")
-                time.sleep(1)
-                suspend_windows_system()
-                return
 
-            if action == "hibernate":
-                try:
-                    self.mqtt.publish("pc/main/command", f"LED_OFF|agent-hib-{int(time.time())}|{int(time.time())+30}", qos=1)
-                except Exception:
-                    pass
-                # Send ACK before shutdown /h because hibernation tears down network interfaces immediately.
-                self.acknowledge(command_id, "executed")
-                time.sleep(1)
-                subprocess.Popen(["shutdown.exe", "/h"])
-                return
-
-            if action == "shutdown":
-                subprocess.Popen(
-                    [
-                        "shutdown.exe",
-                        "/s",
-                        "/t",
-                        "5",
-                        "/c",
-                        "PC CONTROL: удалённое выключение",
-                    ]
-                )
-                try:
-                    self.mqtt.publish("pc/main/command", f"LED_OFF|agent-shut-{int(time.time())}|{int(time.time())+30}", qos=1)
-                except Exception:
-                    pass
-                self.acknowledge(command_id, "executed")
-                return
-
-            if action == "restart":
-                subprocess.Popen(
-                    [
-                        "shutdown.exe",
-                        "/r",
-                        "/t",
-                        "5",
-                        "/c",
-                        "PC CONTROL: удалённая перезагрузка",
-                    ]
-                )
-                try:
-                    self.mqtt.publish("pc/main/command", f"LED_OFF|agent-rst-{int(time.time())}|{int(time.time())+30}", qos=1)
-                except Exception:
-                    pass
-                self.acknowledge(command_id, "executed")
+            if execute_common_agent_action(
+                command_id,
+                action,
+                args,
+                acknowledge=self.acknowledge,
+                pre_suspend_cb=_pre_suspend_led,
+                kill_process_fn=lambda name: self.kill_process(name),
+                kill_pid_fn=lambda pid: self.kill_process_by_pid(pid),
+                restart_service_fn=lambda svc: self.restart_service(svc),
+                default_cwd=os.environ.get("USERPROFILE") or "C:\\",
+                shutdown_comment="PC CONTROL: удалённое выключение",
+                restart_comment="PC CONTROL: удалённая перезагрузка",
+                popen_fn=subprocess.Popen,
+                sleep_fn=time.sleep,
+                suspend_fn=suspend_windows_system,
+            ):
                 return
 
             if action == "launch_app":
@@ -180,30 +154,6 @@ class ActionDispatcherMixin:
                 self.acknowledge(command_id, ack_status, res)
                 return
 
-            if action == "kill_process":
-                self.acknowledge(
-                    command_id,
-                    "executed",
-                    self.kill_process(args.get("name", "")),
-                )
-                return
-
-            if action == "kill_pid":
-                self.acknowledge(
-                    command_id,
-                    "executed",
-                    self.kill_process_by_pid(args.get("pid")),
-                )
-                return
-
-            if action == "restart_service":
-                self.acknowledge(
-                    command_id,
-                    "executed",
-                    self.restart_service(args.get("service")),
-                )
-                return
-
             if action == "volume":
                 data = self.set_volume(
                     percent=args.get("percent"),
@@ -226,12 +176,6 @@ class ActionDispatcherMixin:
                     self.acknowledge(command_id, "executed" if res.get("success") else "failed", res)
                 else:
                     self.acknowledge(command_id, "failed", {"error": f"unsupported key: {key}"})
-                return
-
-            if action in ("cmd", "exec", "powershell"):
-                default_cwd = os.environ.get("USERPROFILE") or "C:\\"
-                status, payload = execute_shell_action(action, args, default_cwd)
-                self.acknowledge(command_id, status, payload)
                 return
 
             if action == "antigravity_list":

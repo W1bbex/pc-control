@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Collection
@@ -159,10 +160,12 @@ def run_shell_command(
                 proc.wait(timeout=5)
             except Exception:
                 pass
-            _close_quietly(proc.stdout)
-            _close_quietly(proc.stderr)
             t_out.join(timeout=2.0)
             t_err.join(timeout=2.0)
+            if not t_out.is_alive():
+                _close_quietly(proc.stdout)
+            if not t_err.is_alive():
+                _close_quietly(proc.stderr)
             return 124, "", f"Command timed out after {timeout_s}s"
 
         t_out.join(timeout=2.0)
@@ -265,18 +268,23 @@ def restart_windows_service(service_key: str, services_config: dict | None) -> d
         raise ValueError("Service is not configured")
 
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.run(
+    stop_res = subprocess.run(
         ["sc.exe", "stop", service_name],
         capture_output=True,
+        text=True,
+        errors="replace",
         timeout=20,
         creationflags=creationflags,
     )
+    if stop_res.returncode not in (0, 1062):
+        raise RuntimeError(stop_res.stdout or stop_res.stderr or f"sc stop failed ({stop_res.returncode})")
     for _ in range(10):
         time.sleep(1)
         query = subprocess.run(
             ["sc.exe", "query", service_name],
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=10,
             creationflags=creationflags,
         )
@@ -286,6 +294,7 @@ def restart_windows_service(service_key: str, services_config: dict | None) -> d
         ["sc.exe", "start", service_name],
         capture_output=True,
         text=True,
+        errors="replace",
         timeout=20,
         creationflags=creationflags,
     )
@@ -301,6 +310,8 @@ def shell_execute_runas(
     show_cmd: int = 1,
 ) -> int:
     """Elevate an executable via ShellExecuteW 'runas' with correct 64-bit HINSTANCE handling."""
+    if sys.platform != "win32":
+        raise RuntimeError("ShellExecuteW elevation is supported on Windows only")
     import ctypes
     from ctypes import wintypes
 

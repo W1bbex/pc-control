@@ -1,5 +1,6 @@
 """Shared runtime paths, environment loading, boot time, and safety constants for Windows agents."""
 
+import logging
 import os
 import threading
 import time
@@ -7,6 +8,8 @@ from pathlib import Path
 from typing import Optional
 
 import psutil
+
+LOG = logging.getLogger("pc-control-agent.runtime_config")
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 AGENT_VERSION = "2.0"
@@ -42,8 +45,8 @@ def load_env_file(path: Path) -> None:
         return
     except ImportError:
         pass
-    except Exception:
-        pass
+    except (OSError, ValueError) as e:
+        LOG.warning("python-dotenv failed reading %s: %s", path, e)
     try:
         for line in path.read_text(encoding="utf-8").splitlines():
             line = line.strip()
@@ -58,8 +61,8 @@ def load_env_file(path: Path) -> None:
                 value = value[1:-1]
             if key and key not in os.environ:
                 os.environ[key] = value
-    except Exception:
-        pass
+    except (OSError, UnicodeDecodeError) as e:
+        LOG.warning("Failed reading .env fallback from %s: %s", path, e)
 
 
 _ENV_LOCK = threading.Lock()

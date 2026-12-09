@@ -5,7 +5,7 @@ import sys
 import time
 from pathlib import Path
 
-from core.agent_common import execute_shell_action, suspend_windows_system
+from core.agent_common import execute_common_agent_action, suspend_windows_system
 from system.constants import BASE_DIR, LOG
 from system.session_manager import (
     active_console_session,
@@ -112,68 +112,20 @@ class ActionDispatcher:
                         {"error": last_error or "Neither PsExec nor tsdiscon.exe is available in Session 0"},
                     )
                 return
-            if action == "shutdown":
-                subprocess.Popen(
-                    [
-                        "shutdown.exe",
-                        "/s",
-                        "/t",
-                        "5",
-                        "/c",
-                        "PC CONTROL: remote system shutdown",
-                    ]
-                )
-                self._turn_off_led_esp()
-                self.acknowledge(command_id, "executed")
-                return
-            if action == "restart":
-                subprocess.Popen(
-                    [
-                        "shutdown.exe",
-                        "/r",
-                        "/t",
-                        "5",
-                        "/c",
-                        "PC CONTROL: remote system restart",
-                    ]
-                )
-                self._turn_off_led_esp()
-                self.acknowledge(command_id, "executed")
-                return
-            if action == "sleep":
-                self._turn_off_led_esp()
-                # Send ACK before SetSuspendState because sleep freezes the OS immediately.
-                self.acknowledge(command_id, "executed")
-                time.sleep(1)
-                suspend_windows_system()
-                return
-            if action == "hibernate":
-                self._turn_off_led_esp()
-                # Send ACK before shutdown /h because hibernation tears down networking immediately.
-                self.acknowledge(command_id, "executed")
-                time.sleep(1)
-                subprocess.Popen(["shutdown.exe", "/h"])
-                return
-            if action == "kill_process":
-                self.acknowledge(
-                    command_id,
-                    "executed",
-                    self.kill_process(args.get("name", "")),
-                )
-                return
-            if action == "kill_pid":
-                self.acknowledge(
-                    command_id,
-                    "executed",
-                    self.kill_process_by_pid(args.get("pid")),
-                )
-                return
-            if action == "restart_service":
-                self.acknowledge(
-                    command_id,
-                    "executed",
-                    self.restart_service(args.get("service")),
-                )
+            if execute_common_agent_action(
+                command_id,
+                action,
+                args,
+                acknowledge=self.acknowledge,
+                pre_suspend_cb=lambda _act: self._turn_off_led_esp(),
+                kill_process_fn=lambda name: self.kill_process(name),
+                kill_pid_fn=lambda pid: self.kill_process_by_pid(pid),
+                restart_service_fn=lambda svc: self.restart_service(svc),
+                default_cwd=os.environ.get("USERPROFILE") or "C:\\",
+                popen_fn=subprocess.Popen,
+                sleep_fn=time.sleep,
+                suspend_fn=suspend_windows_system,
+            ):
                 return
             if action == "restart_desktop_agent":
                 self.acknowledge(
@@ -181,11 +133,6 @@ class ActionDispatcher:
                     "executed",
                     self.restart_desktop_agent(),
                 )
-                return
-            if action in ("cmd", "exec", "powershell"):
-                default_cwd = os.environ.get("USERPROFILE") or "C:\\"
-                status, payload = execute_shell_action(action, args, default_cwd)
-                self.acknowledge(command_id, status, payload)
                 return
             if action == "unlock":
                 if not self.unlock_lock.acquire(blocking=False):

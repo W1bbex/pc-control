@@ -4,6 +4,8 @@
 import ctypes
 import logging
 import ssl
+import subprocess
+import sys
 import time
 from ctypes import wintypes
 
@@ -126,8 +128,10 @@ def parse_and_validate_command(
     action = str(raw_action) if raw_action is not None else ""
     try:
         raw_exp = command.get("expires")
+        if isinstance(raw_exp, bool):
+            raise TypeError("bool expires")
         expires = int(raw_exp if raw_exp is not None else 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         log.warning("Ignoring %s with invalid expiry: %s", label, command_id)
         if command_id and len(command_id) <= max_id_len:
             acknowledge(command_id, "invalid_command")
@@ -164,7 +168,11 @@ def execute_shell_action(action: str, args: dict, default_cwd: str) -> tuple[str
     cmd_text = args.get("command") or args.get("cmd") or ""
     use_ps = action == "powershell" or args.get("shell") == "powershell"
     raw_to = args.get("timeout")
-    timeout_s = max(1, min(int(raw_to) if raw_to is not None else 60, 300))
+    try:
+        parsed_to = 60 if raw_to is None or isinstance(raw_to, bool) else int(raw_to)
+    except (TypeError, ValueError, OverflowError):
+        parsed_to = 60
+    timeout_s = max(1, min(parsed_to, 300))
     cwd = args.get("cwd") or default_cwd
 
     code, stdout, stderr = run_shell_command(
@@ -185,9 +193,78 @@ def execute_shell_action(action: str, args: dict, default_cwd: str) -> tuple[str
     )
 
 
-def suspend_windows_system() -> None:
+def suspend_windows_system() -> bool:
     """Invoke Win32 SetSuspendState(False, False, False) with exact ABI types."""
+    if sys.platform != "win32":
+        return False
     powrprof = ctypes.windll.powrprof
     powrprof.SetSuspendState.argtypes = [wintypes.BOOLEAN, wintypes.BOOLEAN, wintypes.BOOLEAN]
     powrprof.SetSuspendState.restype = wintypes.BOOLEAN
-    powrprof.SetSuspendState(False, False, False)
+    return bool(powrprof.SetSuspendState(False, False, False))
+
+
+def execute_common_agent_action(
+    command_id: str,
+    action: str,
+    args: dict,
+    *,
+    acknowledge,
+    pre_suspend_cb,
+    kill_process_fn,
+    kill_pid_fn,
+    restart_service_fn,
+    default_cwd: str,
+    shutdown_comment: str = "PC CONTROL: remote system shutdown",
+    restart_comment: str = "PC CONTROL: remote system restart",
+    popen_fn=subprocess.Popen,
+    sleep_fn=time.sleep,
+    suspend_fn=suspend_windows_system,
+) -> bool:
+    """Handle power, process, service, and shell actions shared between desktop and system agents."""
+    if action == "shutdown":
+        popen_fn(["shutdown.exe", "/s", "/t", "5", "/c", shutdown_comment])
+        pre_suspend_cb("shutdown")
+        acknowledge(command_id, "executed")
+        return True
+
+    if action == "restart":
+        popen_fn(["shutdown.exe", "/r", "/t", "5", "/c", restart_comment])
+        pre_suspend_cb("restart")
+        acknowledge(command_id, "executed")
+        return True
+
+    if action == "sleep":
+        pre_suspend_cb("sleep")
+        # Send ACK before SetSuspendState because sleep freezes the OS and drops TCP immediately.
+        acknowledge(command_id, "executed")
+        sleep_fn(1)
+        if not suspend_fn():
+            LOG.warning("SetSuspendState returned False for command %s", command_id)
+        return True
+
+    if action == "hibernate":
+        pre_suspend_cb("hibernate")
+        # Send ACK before shutdown /h because hibernation tears down networking immediately.
+        acknowledge(command_id, "executed")
+        sleep_fn(1)
+        popen_fn(["shutdown.exe", "/h"])
+        return True
+
+    if action == "kill_process":
+        acknowledge(command_id, "executed", kill_process_fn(args.get("name", "")))
+        return True
+
+    if action == "kill_pid":
+        acknowledge(command_id, "executed", kill_pid_fn(args.get("pid")))
+        return True
+
+    if action == "restart_service":
+        acknowledge(command_id, "executed", restart_service_fn(args.get("service")))
+        return True
+
+    if action in ("cmd", "exec", "powershell"):
+        status, payload = execute_shell_action(action, args, default_cwd)
+        acknowledge(command_id, status, payload)
+        return True
+
+    return False

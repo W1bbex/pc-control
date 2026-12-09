@@ -10,14 +10,15 @@ from typing import Any, Optional
 LOG = logging.getLogger(__name__)
 
 
-def write_text_atomic(path: Path, content: str, *, mode: Optional[int] = None) -> None:
+def write_text_atomic(path: Path | str, content: str, *, mode: Optional[int] = None) -> None:
     """Write and fsync text into a sibling temporary file before atomic replace."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    target_path = Path(path)
+    target_path.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
     try:
         with NamedTemporaryFile(
-            mode="w", encoding="utf-8", prefix=f".{path.name}.", suffix=".tmp",
-            dir=path.parent, delete=False,
+            mode="w", encoding="utf-8", prefix=f".{target_path.name}.", suffix=".tmp",
+            dir=target_path.parent, delete=False,
         ) as handle:
             temporary = Path(handle.name)
             handle.write(content)
@@ -28,10 +29,10 @@ def write_text_atomic(path: Path, content: str, *, mode: Optional[int] = None) -
                 os.chmod(temporary, mode)
             except OSError:
                 pass
-        os.replace(temporary, path)
+        os.replace(temporary, target_path)
         if mode is not None:
             try:
-                os.chmod(path, mode)
+                os.chmod(target_path, mode)
             except OSError:
                 pass
     except BaseException:
@@ -44,12 +45,12 @@ def write_text_atomic(path: Path, content: str, *, mode: Optional[int] = None) -
 
 
 def write_json_atomic(
-    path: Path,
+    path: Path | str,
     payload: Any,
     *,
     indent: Optional[int] = None,
     ensure_ascii: bool = True,
 ) -> None:
     """Serialize JSON and write atomically via a sibling temporary file."""
-    content = json.dumps(payload, indent=indent, ensure_ascii=ensure_ascii)
+    content = json.dumps(payload, indent=indent, ensure_ascii=ensure_ascii, allow_nan=False)
     write_text_atomic(path, content)

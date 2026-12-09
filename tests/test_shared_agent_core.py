@@ -373,3 +373,151 @@ def test_close_activity_db_resets_singleton_and_write_json_atomic_formats(tmp_pa
     target = tmp_path / "nested" / "prefs.json"
     write_json_atomic(target, {"a": 1}, indent=2)
     assert '  "a": 1' in target.read_text(encoding="utf-8")
+
+
+def test_agent_run_finally_clears_session_and_stops_mqtt_before_aux_and_db_close():
+    import agent as desktop_agent_mod
+    from core import activity_db
+
+    a = desktop_agent_mod.PCControlAgent.__new__(desktop_agent_mod.PCControlAgent)
+    a.config = {}
+    a.state_lock = threading.RLock()
+    a.stop_event = threading.Event()
+    a.stop_event.set()
+    a.current_session_app = "code.exe"
+    a.current_session_start = time.time() - 10.0
+    a.current_session_title = "Editor"
+    a.current_session_exe = r"C:\code.exe"
+    a.current_session_emoji_id = "123"
+    a.mqtt = MagicMock()
+    a.media_manager = MagicMock()
+    a.sensor_helper = MagicMock()
+    a.activity_tracker = MagicMock()
+    a.fast_watcher_thread = MagicMock()
+    a.fast_watcher_thread.is_alive.return_value = True
+    a.publish_status = MagicMock()
+    a.publish_telemetry = MagicMock()
+    a._prune_activity_db_if_due = MagicMock()
+    a.connect_with_retry = MagicMock(return_value=True)
+    a._start_shutdown_watcher = MagicMock()
+
+    order = []
+    a.mqtt.loop_stop.side_effect = lambda: order.append("loop_stop")
+    a.activity_tracker.stop.side_effect = lambda: order.append("activity_stop")
+    a.fast_watcher_thread.join.side_effect = lambda timeout=None: order.append("fast_watcher_join")
+    a._shutdown_aux_executor = lambda wait=False: order.append(("aux_shutdown", wait))
+
+    fake_db = MagicMock()
+    with patch.object(activity_db, "get_activity_db", return_value=fake_db), \
+         patch.object(activity_db, "close_activity_db", side_effect=lambda: order.append("close_activity_db")):
+        a.run()
+
+    fake_db.record_session.assert_called_once()
+    assert a.current_session_app is None
+    assert a.current_session_start is None
+    assert a.current_session_title == ""
+    assert order == [
+        "loop_stop",
+        "activity_stop",
+        "fast_watcher_join",
+        ("aux_shutdown", True),
+        "close_activity_db",
+    ]
+
+
+def test_agent_common_infinity_and_hosts_in_place_and_sensor_stop(tmp_path, monkeypatch):
+    from core.agent_common import execute_shell_action, parse_and_validate_command
+    from core.atomic_files import write_json_atomic
+    from desktop.sensors import SensorHelper
+    from system.process_manager import ProcessManagerMixin
+
+    acked = []
+    assert parse_and_validate_command(
+        {"id": "cmd-inf", "action": "ping", "expires": float("inf")},
+        acknowledge=lambda cid, res, data=None: acked.append((cid, res)),
+        remember_command=lambda _cid: True,
+    ) is None
+    assert acked == [("cmd-inf", "invalid_command")]
+
+    with patch("core.agent_common.run_shell_command", return_value=(0, "ok", "")) as mock_run:
+        status, _ = execute_shell_action("cmd", {"command": "echo 1", "timeout": float("inf")}, str(tmp_path))
+    assert status == "executed"
+    assert mock_run.call_args.kwargs["timeout_s"] == 60
+
+    with pytest.raises(ValueError, match="Out of range float"):
+        write_json_atomic(str(tmp_path / "nan.json"), {"x": float("nan")})
+
+    hosts_dir = tmp_path / "System32" / "drivers" / "etc"
+    hosts_dir.mkdir(parents=True)
+    hosts_file = hosts_dir / "hosts"
+    hosts_file.write_text("127.0.0.1 localhost\n", encoding="utf-8")
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    monkeypatch.setenv("API_HOSTS_IP", "1.2.3.4")
+    monkeypatch.setenv("API_HOSTS_DOMAIN", "mqtt.example.test")
+    pm = ProcessManagerMixin()
+    pm.config = {}
+    pm._ensure_hosts_mapping()
+    assert "1.2.3.4 mqtt.example.test" in hosts_file.read_text(encoding="utf-8")
+    assert not (hosts_dir / ".hosts.tmp").exists()
+
+    sh = SensorHelper.__new__(SensorHelper)
+    sh.lock = threading.Lock()
+    fake_proc = MagicMock()
+    fake_proc.poll.return_value = None
+    sh.process = fake_proc
+    sh.stop()
+    assert sh.process is None
+    fake_proc.terminate.assert_called_once()
+
+
+def test_agent_null_config_and_telemetry_active_app_seq(tmp_path, monkeypatch):
+    import agent as desktop_agent_mod
+    from desktop.telemetry import TelemetryMixin
+
+    cfg = tmp_path / "config.json"
+    cfg.write_text('{"mqtt": null, "unlock": null}', encoding="utf-8")
+    monkeypatch.setenv("MQTT_HOST", "broker.test")
+    monkeypatch.setenv("WINDOWS_PASSWORD", "secret")
+    loaded = desktop_agent_mod.load_agent_config(cfg)
+    assert loaded["mqtt"]["host"] == "broker.test"
+    assert loaded["unlock"]["password"] == "secret"
+
+    class DummyTelemetry(TelemetryMixin):
+        def __init__(self):
+            self._state_lock = threading.RLock()
+            self.last_telemetry = None
+            self.mqtt_online = True
+            self.mqtt = MagicMock()
+            self.sensor_helper = MagicMock(snapshot=lambda: [])
+            self.stealth_mgr = MagicMock(is_active=lambda: False)
+            self.in_pc_control_chat = False
+
+        def get_idle_seconds(self):
+            return 1
+
+        def get_active_application_info(self):
+            return "OldApp.exe", None, "Old"
+
+        def get_local_ip(self):
+            return "127.0.0.1"
+
+        def get_cpu_name(self):
+            return "CPU"
+
+        def query_gpu(self):
+            # Simulate foreground watcher updating active app during slow GPU query
+            self.publish_active_app_update("NewApp.exe", "999", "New")
+            return {}
+
+        def get_volume(self):
+            return {}
+
+        def get_session_seconds(self):
+            return 5
+
+    t = DummyTelemetry()
+    with patch("desktop.telemetry.ctypes.windll.kernel32.GetDriveTypeW", return_value=3), \
+         patch("desktop.telemetry.psutil.disk_partitions", return_value=[]):
+        res = t.collect_telemetry()
+    assert res["active_application"] == "NewApp.exe"
+    assert t.last_telemetry["active_application"] == "NewApp.exe"
