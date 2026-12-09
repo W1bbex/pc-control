@@ -116,6 +116,8 @@ def resolve_menu_view(data: str) -> Optional[str]:
         return "settings_menu"
     if data == "monitoring_menu":
         return "monitoring_menu"
+    if data == "menu_activity":
+        return "activity_menu"
     if data == "history_menu" or data.startswith(("history_period:", "history:")):
         return "history_menu"
     if data in ("led_menu", "led_palette") or data.startswith("led_"):
@@ -550,7 +552,7 @@ class PcControlBotApp:
         msg = callback.get("message") or {}
         chat_obj = msg.get("chat") if isinstance(msg, dict) else None
         chat_id = chat_obj.get("id") if isinstance(chat_obj, dict) else None
-        from_user_id = (callback.get("from") or {}).get("id") or chat_id
+        from_user_id = (callback.get("from") or {}).get("id")
         if chat_id is None:
             chat_id = from_user_id
         message_id = msg.get("message_id") if isinstance(msg, dict) else None
@@ -572,24 +574,46 @@ class PcControlBotApp:
 
         new_view = resolve_menu_view(data)
         if new_view is not None:
-            self.current_menu_view = new_view
+            with get_app_state_lock(self):
+                self.current_menu_view = new_view
+                if new_view != "stealth_menu":
+                    self.active_stealth_card = None
 
         phys = getattr(self, "physical_btn", None)
         if phys is not None:
+            is_record_action = data in {
+                "physical_record_begin",
+                "physical_back",
+                "physical_clear",
+                "physical_save",
+                "physical_cancel_record",
+            } or data.startswith(("physical_add:", "physical_record_save:"))
+
+            def _clear_active_phys_mode():
+                mode = getattr(phys, "mode", None)
+                stop_test = mode == "test" and data != "physical_test"
+                cancel_record = mode == "record_password" and not is_record_action
+                if stop_test:
+                    phys.mode = None
+                    phys.input_message_id = None
+                elif cancel_record:
+                    phys.mode = None
+                    phys.active_message_id = None
+                    phys.password_draft = []
+                    phys.last_press_info = None
+                return stop_test, cancel_record
+
             phys_lock = getattr(phys, "_lock", None)
             if phys_lock is not None:
                 with phys_lock:
-                    was_test = getattr(phys, "mode", None) == "test" and data != "physical_test"
-                    if was_test:
-                        phys.mode = None
-                        phys.input_message_id = None
+                    was_test, was_record = _clear_active_phys_mode()
             else:
-                was_test = getattr(phys, "mode", None) == "test" and data != "physical_test"
+                was_test, was_record = _clear_active_phys_mode()
+            if hasattr(self.mqtt, "publish_esp_action"):
                 if was_test:
-                    phys.mode = None
-                    phys.input_message_id = None
-            if was_test and hasattr(self.mqtt, "publish_esp_action"):
-                self.mqtt.publish_esp_action("STOP_PHYSICAL_TEST")
+                    self.mqtt.publish_esp_action("STOP_PHYSICAL_TEST")
+                elif was_record:
+                    self.mqtt.publish_esp_action("CANCEL_PHYSICAL_RECORDING")
 
         # Modular Router Delegation
         if route_power_callback(self, data, chat_id, message_id, callback_id):

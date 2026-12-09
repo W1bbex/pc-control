@@ -150,6 +150,12 @@ class MonitoringManager:
                 merged["ts"] = telemetry_data.get("ts") or int(received_at)
                 self.latest_telemetry = merged
             else:
+                if (
+                    isinstance(self.latest_telemetry, dict)
+                    and "stealth_mode" in self.latest_telemetry
+                    and "stealth_mode" not in telemetry_data
+                ):
+                    telemetry_data = {**telemetry_data, "stealth_mode": self.latest_telemetry["stealth_mode"]}
                 self.latest_telemetry = telemetry_data
         else:
             self.latest_telemetry = telemetry_data
@@ -335,13 +341,16 @@ class MonitoringManager:
                     clean = re.sub(r"^\(\d+\)\s*", "", clean)
                     clean = re.sub(r"\s+@\s+[^!]+!\s*\(\d+\)$", "", clean)
                     clean = re.sub(r"\s+@\s+[^!]+!$", "", clean)
-                    active_application = html.escape(f"Telegram — {clean}") if clean else html.escape(str(active_app_raw))
+                    raw_app_label = f"Telegram — {clean}" if clean else str(active_app_raw)
                 elif clean.lower() in ("telegram", "ayugram"):
-                    active_application = "Telegram"
+                    raw_app_label = "Telegram"
                 else:
-                    active_application = html.escape(str(active_app_raw))
+                    raw_app_label = str(active_app_raw)
             else:
-                active_application = html.escape(str(active_app_raw))
+                raw_app_label = str(active_app_raw)
+            if len(raw_app_label) > 80:
+                raw_app_label = raw_app_label[:77] + "..."
+            active_application = html.escape(raw_app_label)
 
         cpu_text = f"{format_number(cpu.get('load_percent'), '%')} · {format_number(cpu.get('temp_c'), '°C')}"
         gpu_parts = [format_number(gpu.get("load_percent"), "%"), format_number(gpu.get("temp_c"), "°C")]
@@ -353,10 +362,13 @@ class MonitoringManager:
         )
 
         disk_lines = []
-        for disk in disks:
+        for disk in disks[:12]:
             if not isinstance(disk, dict):
                 continue
-            drive = html.escape(str(disk.get("drive") or "Диск"))
+            raw_drive = str(disk.get("drive") or "Диск")
+            if len(raw_drive) > 24:
+                raw_drive = raw_drive[:21] + "..."
+            drive = html.escape(raw_drive)
             disk_lines.append(
                 f" ├ [{drive}] {format_number(disk.get('used_percent'), '%', 1)}"
                 f" · свободно {format_number(disk.get('free_gb'), ' ГБ', 1)}"
@@ -393,7 +405,8 @@ class MonitoringManager:
         active_emoji_id = telemetry.get("active_application_emoji_id")
         if not active_emoji_id and is_telegram_app:
             active_emoji_id = ICONS.get("app_telegram") or ICONS.get("telegram")
-        app_emoji = f'<tg-emoji emoji-id="{active_emoji_id or EMOJI_DEFAULT_APP}">🪟</tg-emoji>'
+        safe_app_eid = html.escape(str(active_emoji_id or EMOJI_DEFAULT_APP), quote=True)
+        app_emoji = f'<tg-emoji emoji-id="{safe_app_eid}">🪟</tg-emoji>'
 
         # Current media playback line
         if media_state is None:
@@ -422,14 +435,14 @@ class MonitoringManager:
                 unliked_eid = "5346165399304055198"
 
             if m_playing:
-                status_symbol = f'<tg-emoji emoji-id="{play_eid}">▶️</tg-emoji>'
+                status_symbol = f'<tg-emoji emoji-id="{html.escape(str(play_eid), quote=True)}">▶️</tg-emoji>'
             else:
-                status_symbol = f'<tg-emoji emoji-id="{pause_eid}">⏸️</tg-emoji>'
+                status_symbol = f'<tg-emoji emoji-id="{html.escape(str(pause_eid), quote=True)}">⏸️</tg-emoji>'
 
             if m_liked:
-                liked_icon = f' <tg-emoji emoji-id="{heart_eid}">❤️</tg-emoji>'
+                liked_icon = f' <tg-emoji emoji-id="{html.escape(str(heart_eid), quote=True)}">❤️</tg-emoji>'
             else:
-                liked_icon = f' <tg-emoji emoji-id="{unliked_eid}">💔</tg-emoji>'
+                liked_icon = f' <tg-emoji emoji-id="{html.escape(str(unliked_eid), quote=True)}">💔</tg-emoji>'
 
             media_line = f" └ Музыка: {status_symbol} {track_info}{liked_icon}\n"
 

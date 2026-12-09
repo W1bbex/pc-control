@@ -51,7 +51,8 @@ def build_setup_checklist_text(title, steps, app_statuses):
         format_workspace_step_line(step, (app_statuses or {}).get(step["id"], "⏳ В очереди"))
         for step in steps
     ]
-    return f"<b>{title}</b>\n\n" + "\n".join(lines)
+    safe_title = html.escape(str(title))
+    return f"<b>{safe_title}</b>\n\n" + "\n".join(lines)
 
 
 def build_setup_cancel_markup():

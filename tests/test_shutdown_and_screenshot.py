@@ -111,6 +111,7 @@ def make_app(monkeypatch, state_path):
 def callback(data, message_id=50):
     return {
         "id": "cb-1",
+        "from": {"id": 12345},
         "data": data,
         "message": {"chat": {"id": 12345}, "message_id": message_id},
     }

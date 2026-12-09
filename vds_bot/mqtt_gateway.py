@@ -221,10 +221,13 @@ class MqttGateway:
         if topic == TOPIC_ESP_STATUS:
             try:
                 data = json.loads(payload)
-                if isinstance(data, dict) and "event" in data and "state" not in data:
+                if not isinstance(data, dict):
+                    raise ValueError("ESP status payload must be a JSON object")
+                if "event" in data and "state" not in data:
                     LOG.info("ESP diagnostic retained=%s data=%s", message.retain, payload[:1024])
                     return
-                current = str(data.get("state", "unknown"))
+                raw_state = data.get("state")
+                current = str(raw_state) if raw_state is not None else "unknown"
                 boot_id = data.get("boot_id")
                 ts = data.get("ts")
                 LOG.info("ESP status retained=%s data=%s", message.retain, payload[:1024])
@@ -241,8 +244,12 @@ class MqttGateway:
         if topic == TOPIC_SYSTEM_STATUS:
             try:
                 data = json.loads(payload)
-                current = str(data.get("state", "unknown"))
-                session = str(data.get("session", "unknown"))
+                if not isinstance(data, dict):
+                    raise ValueError("System status payload must be a JSON object")
+                raw_state = data.get("state")
+                raw_session = data.get("session")
+                current = str(raw_state) if raw_state is not None else "unknown"
+                session = str(raw_session) if raw_session is not None else "unknown"
                 boot_id = data.get("boot_id")
                 ts = data.get("ts")
             except Exception:
@@ -267,7 +274,10 @@ class MqttGateway:
         if topic == TOPIC_DESKTOP_STATUS:
             try:
                 data = json.loads(payload)
-                current = str(data.get("state", "unknown"))
+                if not isinstance(data, dict):
+                    raise ValueError("Desktop status payload must be a JSON object")
+                raw_state = data.get("state")
+                current = str(raw_state) if raw_state is not None else "unknown"
                 boot_id = data.get("boot_id")
                 ts = data.get("ts")
             except Exception:

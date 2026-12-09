@@ -368,6 +368,7 @@ def test_menu_navigation_edits_existing_message_and_ignores_not_modified(tmp_pat
 
     callback = {
         "id": "cb1",
+        "from": {"id": 12345},
         "message": {"chat": {"id": 12345}, "message_id": 555},
         "data": "power_menu",
     }
@@ -416,6 +417,7 @@ def test_telemetry_refresh_ack_edits_original_card(tmp_path, monkeypatch):
 
     callback = {
         "id": "cb2",
+        "from": {"id": 12345},
         "message": {"chat": {"id": 12345}, "message_id": 888},
         "data": "telemetry_now",
     }
@@ -468,6 +470,7 @@ def test_manual_unlock_alerts_when_pc_offline(tmp_path, monkeypatch):
 
     callback = {
         "id": "cb3",
+        "from": {"id": 12345},
         "message": {"chat": {"id": 12345}, "message_id": 999},
         "data": "unlock_windows_manual",
     }
@@ -501,6 +504,7 @@ def test_manual_unlock_online_locked_pc_updates_card_and_dispatches_unlock(tmp_p
 
     callback = {
         "id": "cb4",
+        "from": {"id": 12345},
         "message": {"chat": {"id": 12345}, "message_id": 777},
         "data": "unlock_start:plain",
     }

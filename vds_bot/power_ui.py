@@ -119,7 +119,7 @@ def back_markup(back_button_fn, target: str = "menu") -> Dict[str, Any]:
 
 
 def get_already_on_text(label: str) -> str:
-    return f"ℹ️ <b>Компьютер уже включен!</b>\n\nТекущее состояние: {label}"
+    return f"ℹ️ <b>Компьютер уже включен!</b>\n\nТекущее состояние: {html.escape(str(label))}"
 
 
 def get_esp_offline_text(esp_status: Any) -> str:

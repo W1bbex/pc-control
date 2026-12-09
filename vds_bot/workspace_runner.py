@@ -352,7 +352,7 @@ class WorkspaceRunner:
             with getattr(app.power_flow, "_lock", threading.Lock()):
                 if not getattr(app.power_flow, "message_id", None):
                     app.power_flow.message_id = msg_id
-            app.power_flow.workspace_card_msg_id = msg_id
+                app.power_flow.workspace_card_msg_id = msg_id
 
         try:
             online_state = self._wait_desktop_online()

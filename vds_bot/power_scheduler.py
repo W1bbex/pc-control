@@ -194,14 +194,14 @@ class PowerScheduler:
     def set_shutdown_schedule(self, chat_id, target_ts, message_id=None):
         app = self.app
         if isinstance(target_ts, bool) or not isinstance(target_ts, (int, float)):
-            app.ui.send_message(chat_id, "❌ Некорректное время выключения.", reply_markup=app.ui.shutdown_menu_markup())
+            app.ui.send_message(chat_id, "❌ Некорректное время выключения.", reply_markup=app.ui.shutdown_menu_markup(), message_id=message_id)
             return False
         target_ts = float(target_ts)
         if not math.isfinite(target_ts) or target_ts > 4_102_444_800:
-            app.ui.send_message(chat_id, "❌ Некорректное время выключения.", reply_markup=app.ui.shutdown_menu_markup())
+            app.ui.send_message(chat_id, "❌ Некорректное время выключения.", reply_markup=app.ui.shutdown_menu_markup(), message_id=message_id)
             return False
         if target_ts <= time.time():
-            app.ui.send_message(chat_id, "❌ Это время уже прошло. Выбери новое.", reply_markup=app.ui.shutdown_menu_markup())
+            app.ui.send_message(chat_id, "❌ Это время уже прошло. Выбери новое.", reply_markup=app.ui.shutdown_menu_markup(), message_id=message_id)
             return False
         app_lock = get_app_state_lock(app)
         with app_lock:

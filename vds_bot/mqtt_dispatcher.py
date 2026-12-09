@@ -46,6 +46,8 @@ def unpack_screenshot_payload(payload):
         raise ValueError("Payload truncated inside screenshot JSON header")
     header_json = payload[4 : 4 + header_len].decode("utf-8", errors="replace")
     header_data = json.loads(header_json)
+    if not isinstance(header_data, dict):
+        raise ValueError("Screenshot header must be a JSON object")
     jpeg_bytes = payload[4 + header_len :]
     return header_data, jpeg_bytes
 
@@ -168,19 +170,30 @@ class MqttDispatcher:
 
     def _handle_telemetry_event(self, _event_type, data, _target_user):
         app = self.app
-        prev_stealth = bool(app.monitoring.latest_telemetry.get("stealth_mode")) if app.monitoring.latest_telemetry else False
+        prev_telemetry = getattr(app.monitoring, "latest_telemetry", None)
+        prev_stealth = bool(prev_telemetry.get("stealth_mode")) if isinstance(prev_telemetry, dict) else False
+        prev_received_at = getattr(app.monitoring, "latest_received_at", 0.0)
         has_desktop_stealth = (
             isinstance(data, dict)
             and data.get("agent_mode", "desktop") == "desktop"
             and "stealth_mode" in data
         )
-        new_stealth = bool(data.get("stealth_mode")) if has_desktop_stealth else prev_stealth
         alerts = app.monitoring.process_telemetry(data)
         for alert_text in alerts:
             app.ui.send_message(app.allowed_user_id, alert_text)
-        if has_desktop_stealth and prev_stealth and not new_stealth and getattr(app, "active_stealth_card", None):
-            if time.time() - getattr(app, "last_stealth_exit_ts", 0.0) > 5.0:
-                self.on_stealth_exit({"reason": "telemetry_diff"})
+        cur_telemetry = getattr(app.monitoring, "latest_telemetry", None)
+        cur_received_at = getattr(app.monitoring, "latest_received_at", 0.0)
+        was_retained_ignored = (
+            isinstance(data, dict)
+            and bool(data.get("_retained"))
+            and cur_telemetry is prev_telemetry
+            and cur_received_at == prev_received_at
+        )
+        if has_desktop_stealth and not was_retained_ignored:
+            new_stealth = bool(data.get("stealth_mode"))
+            if prev_stealth and not new_stealth and getattr(app, "active_stealth_card", None):
+                if time.time() - getattr(app, "last_stealth_exit_ts", 0.0) > 5.0:
+                    self.on_stealth_exit({"reason": "telemetry_diff"})
         now = time.time()
         if app.scheduler.is_user_in_telegram_on_pc() and (now - getattr(app, "last_dashboard_auto_refresh", 0.0) >= 10.0):
             app.scheduler.check_dashboard_auto_refresh(now)
@@ -503,17 +516,21 @@ class MqttDispatcher:
                 app.ui.send_message(req_chat_id, f"❌ Ошибка смены профиля Antigravity: {html.escape(str(err))}")
         elif action_kind == "restart":
             if result == "executed":
-                app.ui.send_message(req_chat_id, "🔄 <b>Antigravity IDE перезапущена</b>")
+                app.ui.send_message(req_chat_id, "🔄 <b>Antigravity IDE перезапущена</b>", message_id=req_msg_id)
             else:
-                app.ui.send_message(req_chat_id, "❌ Не удалось перезапустить IDE.")
+                app.ui.send_message(req_chat_id, "❌ Не удалось перезапустить IDE.", message_id=req_msg_id)
         elif action_kind == "export":
             if result == "executed" and isinstance(ack_data, dict):
                 cnt = ack_data.get("accounts_count", 0)
                 path = html.escape(str(ack_data.get("export_path") or ""))
-                app.ui.send_message(req_chat_id, f"<b>Экспорт сохранён локально на ПК.</b>\nАккаунтов: {cnt}\nФайл: <code>{path}</code>")
+                app.ui.send_message(
+                    req_chat_id,
+                    f"<b>Экспорт сохранён локально на ПК.</b>\nАккаунтов: {cnt}\nФайл: <code>{path}</code>",
+                    message_id=req_msg_id,
+                )
             else:
                 error = html.escape(str(_extract_error(result or "Неизвестная ошибка")))
-                app.ui.send_message(req_chat_id, f"Не удалось сохранить экспорт: <code>{error}</code>")
+                app.ui.send_message(req_chat_id, f"Не удалось сохранить экспорт: <code>{error}</code>", message_id=req_msg_id)
         elif action_kind in ("heal", "fix"):
             back_markup = None
             if req_msg_id and hasattr(app.ui, "back_button"):
