@@ -6,6 +6,7 @@ import logging
 import ssl
 import subprocess
 import sys
+import threading
 import time
 from ctypes import wintypes
 
@@ -114,10 +115,12 @@ def parse_and_validate_command(
     max_id_len: int = 80,
     log=LOG,
     label: str = "command",
+    return_expires: bool = False,
 ):
     """Validate envelope, expiry, args schema, and idempotency for incoming MQTT commands.
 
-    Returns ``(command_id, action, args)`` when ready for execution, or ``None`` if ignored/rejected.
+    Returns ``(command_id, action, args)`` (or 4-tuple with ``expires`` when
+    ``return_expires=True``) when ready for execution, or ``None`` if ignored/rejected.
     """
     if not isinstance(command, dict):
         log.warning("Ignoring non-object %s payload", label)
@@ -160,7 +163,67 @@ def parse_and_validate_command(
         acknowledge(command_id, "duplicate_ignored")
         return None
 
+    if return_expires:
+        return command_id, action, args, expires
     return command_id, action, args
+
+
+_PENDING_SEM_INIT_LOCK = threading.Lock()
+
+
+def get_bounded_pending_semaphore(
+    owner,
+    capacity: int,
+    attr_name: str = "_action_pending_sem",
+) -> threading.BoundedSemaphore:
+    """Return per-instance BoundedSemaphore, lazily initialized for __new__ mocks."""
+    sem = getattr(owner, attr_name, None)
+    if sem is None:
+        with _PENDING_SEM_INIT_LOCK:
+            sem = getattr(owner, attr_name, None)
+            if sem is None:
+                sem = threading.BoundedSemaphore(capacity)
+                setattr(owner, attr_name, sem)
+    return sem
+
+
+def submit_command_with_deadline(
+    executor,
+    execute_fn,
+    command_id: str,
+    action: str,
+    args: dict,
+    expires: int | float,
+    *,
+    acknowledge,
+    pending_sem: threading.BoundedSemaphore | None = None,
+    log=LOG,
+    label: str = "action",
+) -> bool:
+    """Enqueue an action only when capacity permits and drop it if TTL expires while queued."""
+    if pending_sem is not None and not pending_sem.acquire(blocking=False):
+        log.warning("Rejecting %s id=%s: pending queue is full", label, command_id)
+        acknowledge(command_id, "busy", {"error": "action_queue_full"})
+        return False
+
+    def _run():
+        try:
+            if time.time() > expires:
+                log.warning("Dropping queued %s id=%s: expired while waiting in executor", label, command_id)
+                acknowledge(command_id, "expired")
+                return
+            execute_fn(command_id, action, args)
+        finally:
+            if pending_sem is not None:
+                pending_sem.release()
+
+    try:
+        executor.submit(_run)
+        return True
+    except Exception:
+        if pending_sem is not None:
+            pending_sem.release()
+        raise
 
 
 def execute_shell_action(action: str, args: dict, default_cwd: str) -> tuple[str, dict]:

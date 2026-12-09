@@ -10,7 +10,9 @@ from ctypes import wintypes
 
 from core.agent_common import (
     execute_common_agent_action,
+    get_bounded_pending_semaphore,
     parse_and_validate_command,
+    submit_command_with_deadline,
     suspend_windows_system,
 )
 from desktop.codex_launch import diagnose_codex_launch
@@ -274,6 +276,7 @@ class ActionDispatcherMixin:
 
     def _shutdown_action_executor(self):
         executor = getattr(self, "_action_executor", None)
+        self._action_pending_sem = None
         if executor is not None:
             self._action_executor = None
             executor.shutdown(wait=False, cancel_futures=True)
@@ -286,9 +289,22 @@ class ActionDispatcherMixin:
             max_id_len=80,
             log=LOG,
             label="command",
+            return_expires=True,
         )
         if parsed is None:
             return
-        command_id, action, args = parsed
+        command_id, action, args, expires = parsed
         LOG.info("Executing action=%s id=%s", action, command_id)
-        self._get_action_executor().submit(self.execute_action, command_id, action, args)
+        pending_sem = get_bounded_pending_semaphore(self, 48)
+        submit_command_with_deadline(
+            self._get_action_executor(),
+            self.execute_action,
+            command_id,
+            action,
+            args,
+            expires,
+            acknowledge=self.acknowledge,
+            pending_sem=pending_sem,
+            log=LOG,
+            label=f"desktop action={action}",
+        )

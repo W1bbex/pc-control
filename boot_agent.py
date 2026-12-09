@@ -16,7 +16,9 @@ import psutil
 from core.agent_common import (
     build_paho_mqtt_client,
     ensure_mqtt_thread,
+    get_bounded_pending_semaphore,
     parse_and_validate_command,
+    submit_command_with_deadline,
 )
 from core.mqtt_fallback import MqttClientWithIpFallback, patch_paho_sockpair
 from system.action_dispatcher import ActionDispatcher
@@ -316,6 +318,7 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
 
     def _shutdown_action_executor(self):
         executor = getattr(self, "_action_executor", None)
+        self._action_pending_sem = None
         if executor is not None:
             self._action_executor = None
             executor.shutdown(wait=False, cancel_futures=True)
@@ -328,12 +331,25 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
             max_id_len=MAX_COMMAND_ID_LENGTH,
             log=LOG,
             label="system command",
+            return_expires=True,
         )
         if parsed is None:
             return
-        command_id, action, args = parsed
+        command_id, action, args, expires = parsed
         LOG.info("Executing system action=%s id=%s", action, command_id)
-        self._get_action_executor().submit(self.execute_action, command_id, action, args)
+        pending_sem = get_bounded_pending_semaphore(self, 32)
+        submit_command_with_deadline(
+            self._get_action_executor(),
+            self.execute_action,
+            command_id,
+            action,
+            args,
+            expires,
+            acknowledge=self.acknowledge,
+            pending_sem=pending_sem,
+            log=LOG,
+            label=f"system action={action}",
+        )
 
     def connect_with_retry(self, max_attempts=None, timeout_per_attempt=20):
         retry_delay = 1

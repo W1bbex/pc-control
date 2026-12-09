@@ -389,6 +389,79 @@ def test_agent_command_dispatch_uses_bounded_executors_and_queues():
     assert sa.command_queue.qsize() == 1
 
 
+def test_agent_command_drops_expired_while_queued_and_rejects_full_pending_queue():
+    """Verify queued commands recheck expiry before execute_action and reject when pending queue is full."""
+    import concurrent.futures
+    import threading as py_threading
+
+    import agent as desktop_agent_mod
+    import boot_agent
+
+    # 1. Command expires while waiting in bounded SystemAgent pool
+    sa = boot_agent.SystemAgent.__new__(boot_agent.SystemAgent)
+    sa.remember_command = MagicMock(return_value=True)
+    sa.acknowledge = MagicMock()
+    sa._action_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    sa._action_pending_sem = py_threading.BoundedSemaphore(2)
+
+    blocker_started = py_threading.Event()
+    release_blocker = py_threading.Event()
+    executed_ids = []
+
+    def fake_sys_exec(cmd_id, action, args):
+        executed_ids.append(cmd_id)
+        if cmd_id == "s-block":
+            blocker_started.set()
+            assert release_blocker.wait(timeout=3.0)
+
+    sa.execute_action = fake_sys_exec
+
+    now = int(time.time())
+    sa.process_command({"id": "s-block", "action": "telemetry", "expires": now + 60, "args": {}})
+    assert blocker_started.wait(timeout=2.0)
+
+    sa.process_command({"id": "s-queued-expired", "action": "unlock", "expires": now + 1, "args": {}})
+    # Hold both permits (s-block + s-queued-expired); a third command must immediately receive busy
+    sa.process_command({"id": "s-busy", "action": "lock", "expires": now + 60, "args": {}})
+    sa.acknowledge.assert_any_call("s-busy", "busy", {"error": "action_queue_full"})
+
+    # Advance past s-queued-expired deadline while pool is blocked, then release blocker
+    with patch("core.agent_common.time.time", return_value=float(now + 10)):
+        release_blocker.set()
+        sa._action_executor.shutdown(wait=True)
+
+    assert executed_ids == ["s-block"]
+    sa.acknowledge.assert_any_call("s-queued-expired", "expired")
+
+    # 2. Desktop agent also checks deadline before execute_action and handles busy limit
+    d = desktop_agent_mod.PCControlAgent.__new__(desktop_agent_mod.PCControlAgent)
+    d.remember_command = MagicMock(return_value=True)
+    d.acknowledge = MagicMock()
+    d._action_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    d._action_pending_sem = py_threading.BoundedSemaphore(1)
+
+    d_blocker_started = py_threading.Event()
+    d_release = py_threading.Event()
+    d_executed = []
+
+    def fake_desk_exec(cmd_id, action, args):
+        d_executed.append(cmd_id)
+        if cmd_id == "d-block":
+            d_blocker_started.set()
+            assert d_release.wait(timeout=3.0)
+
+    d.execute_action = fake_desk_exec
+    d.process_command({"id": "d-block", "action": "telemetry", "expires": now + 60, "args": {}})
+    assert d_blocker_started.wait(timeout=2.0)
+
+    d.process_command({"id": "d-busy", "action": "telemetry", "expires": now + 60, "args": {}})
+    d.acknowledge.assert_called_with("d-busy", "busy", {"error": "action_queue_full"})
+
+    d_release.set()
+    d._action_executor.shutdown(wait=True)
+    assert d_executed == ["d-block"]
+
+
 def test_desktop_agent_media_command_dedup_and_ttl():
     """Verify TOPIC_MEDIA_COMMAND skips duplicate command IDs and expired commands while forwarding args cleanly."""
     import json
