@@ -8,6 +8,7 @@ import hashlib
 import html
 import json
 import logging
+import math
 import os
 import threading
 import time
@@ -153,10 +154,41 @@ class MqttDispatcher:
 
     def _handle_graceful_shutdown(self, _event_type, data, _target_user):
         app = self.app
+        is_retained = isinstance(data, dict) and bool(data.get("_retained"))
+        if is_retained:
+            LOG.debug("Ignoring retained graceful_shutdown event: %s", data)
+            return
+
+        event_ts = data.get("ts") if isinstance(data, dict) else None
         LOG.info("Graceful shutdown event received from Windows: %s", data)
-        app.scheduler.clear_pending_shutdown()
-        if hasattr(app.power_flow, "reset_flow"):
-            app.power_flow.reset_flow()
+        pf = getattr(app, "power_flow", None)
+        if pf is not None and hasattr(pf, "on_graceful_shutdown"):
+            if not pf.on_graceful_shutdown(event_ts=event_ts, is_retained=False):
+                return
+        elif pf is not None and hasattr(pf, "reset_flow"):
+            pf.reset_flow()
+
+        clear_pending = True
+        parsed_ts = None
+        if event_ts is not None and not isinstance(event_ts, bool):
+            try:
+                val = float(event_ts)
+                if math.isfinite(val):
+                    parsed_ts = val
+            except (ValueError, TypeError):
+                parsed_ts = None
+        pending_started_at = getattr(app, "pending_shutdown_started_at", None)
+        if (
+            parsed_ts is not None
+            and parsed_ts > 0.0
+            and isinstance(pending_started_at, (int, float))
+            and not isinstance(pending_started_at, bool)
+            and (parsed_ts + 5.0) < float(pending_started_at)
+        ):
+            clear_pending = False
+        if clear_pending:
+            app.scheduler.clear_pending_shutdown()
+
         sync_auto_led(
             app,
             False,

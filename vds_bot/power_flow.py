@@ -1,74 +1,44 @@
 #!/usr/bin/env python3
 
 import logging
+import math
 import threading
 import time
 import uuid
 
 LOG = logging.getLogger("pc-control-bot.power_flow")
 
-try:
-    from .power_state import (
-        FLOW_STATE_PATH,
-        FLOW_TTL_SECONDS,
-        PowerFlowStage,
-        clear_persisted_flow_state,
-        load_persisted_flow_state,
-        save_persisted_flow_state,
-    )
-    from .power_transitions import (
-        can_confirm_reboot,
-        has_reboot_offline_signal,
-        unlock_ack_expired,
-    )
-    from .power_ui import (
-        get_already_on_text,
-        get_esp_offline_text,
-        get_esp_send_failed_text,
-        get_flow_timeout_card,
-        get_reboot_done_card,
-        get_rebooting_card,
-        get_setup_cancelled_card,
-        get_unlock_cancelled_card,
-        get_unlock_failed_markup,
-        get_unlock_skipped_card,
-        get_unlock_success_markup,
-        get_unlocking_markup,
-        get_workspace_skipped_card,
-        resolve_target_mode_info,
-    )
-    from .telegram_delivery import get_delivery, send_message_with_callback
-except ImportError:
-    from power_state import (
-        FLOW_STATE_PATH,
-        FLOW_TTL_SECONDS,
-        PowerFlowStage,
-        clear_persisted_flow_state,
-        load_persisted_flow_state,
-        save_persisted_flow_state,
-    )
-    from power_transitions import (
-        can_confirm_reboot,
-        has_reboot_offline_signal,
-        unlock_ack_expired,
-    )
-    from power_ui import (
-        get_already_on_text,
-        get_esp_offline_text,
-        get_esp_send_failed_text,
-        get_flow_timeout_card,
-        get_reboot_done_card,
-        get_rebooting_card,
-        get_setup_cancelled_card,
-        get_unlock_cancelled_card,
-        get_unlock_failed_markup,
-        get_unlock_skipped_card,
-        get_unlock_success_markup,
-        get_unlocking_markup,
-        get_workspace_skipped_card,
-        resolve_target_mode_info,
-    )
-    from telegram_delivery import get_delivery, send_message_with_callback
+from .power_state import (
+    FLOW_STATE_PATH,
+    FLOW_TTL_SECONDS,
+    PowerFlowStage,
+    clear_persisted_flow_state,
+    load_persisted_flow_state,
+    save_persisted_flow_state,
+)
+from .power_transitions import (
+    can_confirm_reboot,
+    has_reboot_offline_signal,
+    unlock_ack_expired,
+)
+from .power_ui import (
+    get_already_on_text,
+    get_esp_offline_text,
+    get_esp_send_failed_text,
+    get_flow_timeout_card,
+    get_reboot_done_card,
+    get_reboot_failed_card,
+    get_rebooting_card,
+    get_setup_cancelled_card,
+    get_unlock_cancelled_card,
+    get_unlock_failed_markup,
+    get_unlock_skipped_card,
+    get_unlock_success_markup,
+    get_unlocking_markup,
+    get_workspace_skipped_card,
+    resolve_target_mode_info,
+)
+from .telegram_delivery import get_delivery, send_message_with_callback
 
 
 class PowerFlowManager:
@@ -199,6 +169,7 @@ class PowerFlowManager:
                     "reboot_with_unlock": bool(self.reboot_with_unlock),
                     "reboot_started_at": float(self.reboot_started_at) if isinstance(self.reboot_started_at, (int, float)) else 0.0,
                     "reboot_offline_detected": bool(self.reboot_offline_detected),
+                    "reboot_cmd_id": str(self.reboot_cmd_id) if getattr(self, "reboot_cmd_id", None) else None,
                 }
             return save_persisted_flow_state(data, FLOW_STATE_PATH)
 
@@ -225,6 +196,7 @@ class PowerFlowManager:
                 self.reboot_with_unlock = False
                 self.reboot_started_at = 0.0
                 self.reboot_offline_detected = False
+                self.reboot_cmd_id = None
                 self.last_card_update_at = 0.0
                 self.win_online_at = None
                 self.logon_ready_at = None
@@ -275,6 +247,7 @@ class PowerFlowManager:
                 self.reboot_with_unlock = False
                 self.reboot_started_at = 0.0
                 self.reboot_offline_detected = False
+                self.reboot_cmd_id = None
                 self.last_card_update_at = self.created_at
                 self.win_online_at = None
                 self.logon_ready_at = None
@@ -605,7 +578,7 @@ class PowerFlowManager:
         self.save_state()
         return ws_id
 
-    def start_reboot_flow(self, chat_id, message_id=None, unlock=True, *, workspace_vpn=None):
+    def start_reboot_flow(self, chat_id, message_id=None, unlock=True, *, workspace_vpn=None, reboot_cmd_id=None):
         with self._lock:
             self.flow_id = str(uuid.uuid4())
             self.chat_id = chat_id
@@ -614,6 +587,7 @@ class PowerFlowManager:
             self.reboot_with_unlock = bool(unlock)
             self.reboot_started_at = time.time()
             self.reboot_offline_detected = False
+            self.reboot_cmd_id = reboot_cmd_id
             self.created_at = time.time()
             self.expires_at = self.created_at + FLOW_TTL_SECONDS
             self.unlock_attempts = 0
@@ -803,11 +777,20 @@ class PowerFlowManager:
             return
 
         matched = False
+        reboot_failed_reason = None
         attempts = 0
         cid = 0
         mid = None
         with self._lock:
-            if self.stage == PowerFlowStage.UNLOCKING:
+            if self.stage == PowerFlowStage.REBOOTING and cmd_id and cmd_id == getattr(self, "reboot_cmd_id", None):
+                if result == "executed":
+                    self.reboot_cmd_id = None
+                elif result not in ("progress", "duplicate_ignored"):
+                    cid = self.chat_id or 0
+                    mid = self.message_id
+                    err = data.get("error")
+                    reboot_failed_reason = str(err) if err else f"Ответ агента: {result}"
+            elif self.stage == PowerFlowStage.UNLOCKING:
                 if cmd_id and cmd_id == self.pending_unlock_command_id:
                     self.pending_unlock_command_id = None
                     matched = True
@@ -816,6 +799,14 @@ class PowerFlowManager:
                     attempts = self.unlock_attempts
                     cid = self.chat_id or 0
                     mid = self.message_id
+
+        if reboot_failed_reason is not None:
+            LOG.warning("Reboot command %s rejected: %s", cmd_id, reboot_failed_reason)
+            self.reset_flow()
+            if cid:
+                text, markup = get_reboot_failed_card(reboot_failed_reason, self.ui.back_button)
+                self.ui.send_message(cid, text, reply_markup=markup, message_id=mid)
+            return
 
         if matched:
             sess = data.get("session") or self.mqtt.system_session
@@ -840,6 +831,53 @@ class PowerFlowManager:
                     self.ui.send_message(cid, text, reply_markup=None, message_id=mid)
                 else:
                     self.on_unlock_failed(cid, f"Разблокировка не подтверждена ({result}).")
+
+    def on_graceful_shutdown(self, event_ts=None, is_retained=False):
+        """Handle Windows graceful_shutdown without discarding active reboot or newer flows."""
+        if is_retained:
+            LOG.debug("Ignoring retained graceful_shutdown event in PowerFlowManager")
+            return False
+
+        parsed_ts = None
+        if event_ts is not None and not isinstance(event_ts, bool):
+            try:
+                val = float(event_ts)
+                if math.isfinite(val):
+                    parsed_ts = val
+            except (ValueError, TypeError):
+                parsed_ts = None
+
+        save_needed = False
+        should_reset = False
+        with self._lock:
+            if self.stage == PowerFlowStage.IDLE:
+                return True
+            flow_started_at = max(float(self.created_at or 0.0), float(self.reboot_started_at or 0.0))
+            if (
+                parsed_ts is not None
+                and parsed_ts > 0.0
+                and flow_started_at > 0.0
+                and (parsed_ts + 5.0) < flow_started_at
+            ):
+                LOG.info(
+                    "Ignoring stale graceful_shutdown event (event_ts=%.2f < flow_started_at=%.2f)",
+                    parsed_ts,
+                    flow_started_at,
+                )
+                return False
+            if self.stage == PowerFlowStage.REBOOTING:
+                if not getattr(self, "reboot_offline_detected", False):
+                    self.reboot_offline_detected = True
+                    save_needed = True
+                LOG.info("Graceful shutdown received during REBOOTING; preserving reboot flow and awaiting new boot.")
+            else:
+                should_reset = True
+
+        if save_needed:
+            self.save_state()
+        elif should_reset:
+            self.reset_flow()
+        return True
 
     def on_system_session_update(self, session, chat_id):
         """

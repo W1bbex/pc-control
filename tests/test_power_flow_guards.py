@@ -324,3 +324,159 @@ def test_start_power_on_guards_message_id_stage_and_resets_stale_fields(tmp_path
     assert flow.active_workspace_id is None
     assert flow.workspace_card_msg_id is None
     assert flow_path.exists()
+
+
+def test_reboot_flow_survives_graceful_shutdown_and_completes_on_new_boot(tmp_path, monkeypatch):
+    """Verify reboot -> live graceful_shutdown -> new boot heartbeat completes unlock + workspace chain."""
+    import json
+
+    import vds_bot.power_flow as pf_mod
+    from vds_bot.bot import PcControlBotApp
+    from vds_bot.health_engine import HealthEngine
+    from vds_bot.mqtt_dispatcher import MqttDispatcher
+    from vds_bot.mqtt_gateway import TOPIC_SYSTEM_STATUS, MqttGateway
+    from vds_bot.routers.power_router import route_power_callback
+
+    flow_path = tmp_path / "flow_state.json"
+    monkeypatch.setattr(pf_mod, "FLOW_STATE_PATH", flow_path)
+    monkeypatch.setattr("vds_bot.power_state.FLOW_STATE_PATH", flow_path)
+
+    ui = MagicMock()
+    ui.back_button.return_value = [{"text": "Назад", "callback_data": "menu"}]
+    ui.send_message.return_value = {"message_id": 888}
+
+    gateway = MqttGateway.__new__(MqttGateway)
+    gateway.health = HealthEngine()
+    gateway.health.update("mqtt_broker", "online")
+    gateway.health.update("windows_system", "online", boot_id="boot-1", ts=time.time())
+    gateway.health.update("windows_session", "unlocked", boot_id="boot-1", ts=time.time())
+    gateway.publish_system_action = MagicMock(side_effect=["cmd-restart-1", "cmd-unlock-1"])
+    gateway.publish_esp_action = MagicMock(return_value="esp-1")
+
+    emitted_events = []
+    gateway._emit = lambda ev, data: emitted_events.append((ev, data))
+    gateway._emit_health_state = lambda: None
+
+    flow = PowerFlowManager(ui, gateway)
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=gateway,
+        power_flow=flow,
+        allowed_user_id=12345,
+    )
+    ws_started = MagicMock()
+    flow.on_workspace_start_cb = ws_started
+    app.scheduler = MagicMock()
+    dispatcher = MqttDispatcher(app)
+
+    assert route_power_callback(app, "reboot_unlock:incy", chat_id=12345, message_id=888, callback_id="cb-r")
+    assert flow.stage == PowerFlowStage.REBOOTING
+    assert flow.target_workspace_vpn == "incy"
+
+    now = time.time()
+    shutdown_msg = SimpleNamespace(
+        topic=TOPIC_SYSTEM_STATUS,
+        payload=json.dumps({
+            "state": "offline",
+            "session": "unknown",
+            "event": "graceful_shutdown",
+            "reason": "windows_shutdown",
+            "boot_id": "boot-1",
+            "ts": now + 1.0,
+        }).encode("utf-8"),
+        retain=False,
+    )
+    gateway._on_message(None, None, shutdown_msg)
+    assert emitted_events[-1][0] == "graceful_shutdown"
+    dispatcher.on_mqtt_event(*emitted_events[-1])
+
+    assert flow.stage == PowerFlowStage.REBOOTING
+    assert flow.reboot_offline_detected is True
+    assert flow.target_workspace_vpn == "incy"
+
+    # Simulate new Windows boot reporting login_screen on new boot_id
+    gateway.health.update("windows_system", "online", boot_id="boot-2", ts=now + 10.0)
+    gateway.health.update("windows_session", "login_screen", boot_id="boot-2", ts=now + 10.0)
+    dispatcher.on_mqtt_event("system_status", {"system_status": "online", "session": "login_screen"})
+
+    assert flow.stage == PowerFlowStage.UNLOCKING
+    unlock_cmd = flow.pending_unlock_command_id
+    assert unlock_cmd
+    gateway.publish_system_action.assert_called_with("unlock", command_id=unlock_cmd)
+
+    # Unlock finishes and launches pre-selected workspace VPN
+    gateway.health.update("windows_session", "unlocked", boot_id="boot-2", ts=now + 14.0)
+    dispatcher.on_mqtt_event("system_status", {"system_status": "online", "session": "unlocked"})
+    assert flow.stage == PowerFlowStage.WORKSPACE_RUNNING
+    ws_started.assert_called_once()
+    assert ws_started.call_args.kwargs.get("vpn") == "incy"
+
+
+def test_retained_and_stale_graceful_shutdown_do_not_reset_newer_flows(tmp_path, monkeypatch):
+    """Verify retained replays and older timestamps do not clobber newer flows or pending shutdowns."""
+    import json
+
+    import vds_bot.power_flow as pf_mod
+    from vds_bot.bot import PcControlBotApp
+    from vds_bot.health_engine import HealthEngine
+    from vds_bot.mqtt_dispatcher import MqttDispatcher
+    from vds_bot.mqtt_gateway import TOPIC_DESKTOP_STATUS, MqttGateway
+
+    flow_path = tmp_path / "flow_state.json"
+    monkeypatch.setattr(pf_mod, "FLOW_STATE_PATH", flow_path)
+    monkeypatch.setattr("vds_bot.power_state.FLOW_STATE_PATH", flow_path)
+
+    ui = MagicMock()
+    ui.back_button.return_value = [{"text": "Назад", "callback_data": "menu"}]
+    gateway = MqttGateway.__new__(MqttGateway)
+    gateway.health = HealthEngine()
+    gateway.health.update("mqtt_broker", "online")
+    events = []
+    gateway._emit = lambda ev, data: events.append((ev, data))
+    gateway._emit_health_state = lambda: None
+
+    flow = PowerFlowManager(ui, gateway)
+    now = time.time()
+    flow.stage = PowerFlowStage.UNLOCKING
+    flow.flow_id = "new-flow"
+    flow.created_at = now
+    flow.expires_at = now + 300.0
+    flow.chat_id = 12345
+
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=gateway,
+        power_flow=flow,
+        allowed_user_id=12345,
+        pending_shutdown_cmd_id="shut-new",
+        pending_shutdown_started_at=now,
+    )
+    app.scheduler = MagicMock()
+    dispatcher = MqttDispatcher(app)
+
+    # 1. Retained graceful_shutdown replay from desktop status must be ignored by dispatcher
+    retained_msg = SimpleNamespace(
+        topic=TOPIC_DESKTOP_STATUS,
+        payload=json.dumps({
+            "state": "offline",
+            "event": "graceful_shutdown",
+            "ts": now + 1.0,
+        }).encode("utf-8"),
+        retain=True,
+    )
+    gateway._on_message(None, None, retained_msg)
+    assert events[-1][1]["_retained"] is True
+    dispatcher.on_mqtt_event(*events[-1])
+    assert flow.stage == PowerFlowStage.UNLOCKING
+    app.scheduler.clear_pending_shutdown.assert_not_called()
+
+    # 2. Live non-retained replay carrying a timestamp older than the current flow must not reset it
+    dispatcher.on_mqtt_event("graceful_shutdown", {"event": "graceful_shutdown", "ts": now - 60.0, "_retained": False})
+    assert flow.stage == PowerFlowStage.UNLOCKING
+    app.scheduler.clear_pending_shutdown.assert_not_called()
+
+    # 3. Failed restart ACK cleanly cancels REBOOTING flow instead of hanging until timeout
+    flow.start_reboot_flow(12345, message_id=99, unlock=True, reboot_cmd_id="cmd-rst-fail")
+    flow.handle_ack({"id": "cmd-rst-fail", "result": "failed", "data": {"exit_code": 5, "error": "Access denied"}})
+    assert flow.stage == PowerFlowStage.IDLE
+    assert "Перезагрузка отклонена" in ui.send_message.call_args[0][1]

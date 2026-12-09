@@ -147,6 +147,15 @@ def get_reboot_done_card(session: Any, back_button_fn) -> Tuple[str, Dict[str, A
     return text, markup
 
 
+def get_reboot_failed_card(reason: str, back_button_fn) -> Tuple[str, Dict[str, Any]]:
+    safe_reason = html.escape(str(reason)[:300])
+    text = (
+        "<b>❌ Перезагрузка отклонена.</b>\n\n"
+        f"{safe_reason}"
+    )
+    return text, back_markup(back_button_fn, "power_menu")
+
+
 def get_unlock_skipped_card(powering_on: bool, back_button_fn) -> Tuple[str, Dict[str, Any]]:
     if powering_on:
         text = "<b>ПК запускается</b>\n\nРазблокировка Windows пропущена."

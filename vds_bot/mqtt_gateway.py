@@ -188,6 +188,11 @@ class MqttGateway:
         if self.health.update("windows_session", session, boot_id=boot_id, ts=ts, is_retained=retained):
             self._unlock_candidate = candidate
 
+    def _emit_lifecycle_event(self, event, data, retain):
+        emit_data = dict(data) if isinstance(data, dict) else {}
+        emit_data["_retained"] = bool(retain)
+        self._emit(event, emit_data)
+
     def _on_message(self, client, userdata, message):
         topic = message.topic
         if topic == TOPIC_SCREENSHOT:
@@ -265,7 +270,7 @@ class MqttGateway:
                     self.health.update("windows_system", current, boot_id=boot_id, ts=ts, is_retained=message.retain)
                     self._record_windows_session(session, current, boot_id, ts, message.retain, data.get("session_source"))
                 if event in ("graceful_shutdown", "stealth_exit"):
-                    self._emit(event, data)
+                    self._emit_lifecycle_event(event, data, message.retain)
                 self._emit_health_state()
             except Exception as e:
                 LOG.warning("Failed to update windows_system/session health: %s", e)
@@ -292,7 +297,7 @@ class MqttGateway:
                         event = "graceful_shutdown"
                     self.health.update("windows_desktop", current, boot_id=boot_id, ts=ts, is_retained=message.retain)
                 if event in ("graceful_shutdown", "stealth_exit"):
-                    self._emit(event, data)
+                    self._emit_lifecycle_event(event, data, message.retain)
                 self._emit_health_state()
             except Exception as e:
                 LOG.warning("Failed to update windows_desktop health: %s", e)

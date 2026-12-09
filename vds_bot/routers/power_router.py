@@ -54,7 +54,13 @@ def _trigger_reboot(app, chat_id: int, message_id: int, callback_id: str, *, unl
     app.ui.answer_callback(callback_id, toast)
     if hasattr(app.mqtt, "publish_esp_action"):
         app.mqtt.publish_esp_action("LED_OFF")
-    app.power_flow.start_reboot_flow(chat_id, message_id=message_id, unlock=unlock, workspace_vpn=workspace_vpn)
+    app.power_flow.start_reboot_flow(
+        chat_id,
+        message_id=message_id,
+        unlock=unlock,
+        workspace_vpn=workspace_vpn,
+        reboot_cmd_id=cmd_id,
+    )
 
 
 def route_power_callback(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
