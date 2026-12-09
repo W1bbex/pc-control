@@ -11,7 +11,6 @@ import argparse
 import ctypes
 import json
 import logging
-import os
 import signal
 import socket
 import subprocess
@@ -21,19 +20,15 @@ import time
 from ctypes import wintypes
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Optional, Set, Tuple
+from typing import Any, Optional, Set, Tuple
 
 from core.atomic_files import write_json_atomic
 
 LOG = logging.getLogger("stealth_guard")
 
-user32 = ctypes.windll.user32 if (os.name == "nt" and hasattr(ctypes, "windll")) else None
-
-try:
-    user32.ClipCursor.argtypes = [ctypes.POINTER(wintypes.RECT)]
-    user32.ClipCursor.restype = wintypes.BOOL
-except Exception:
-    pass
+user32: Any = None
+if sys.platform == "win32" and hasattr(ctypes, "windll"):
+    user32 = ctypes.windll.user32
 
 WH_KEYBOARD_LL = 13
 WH_MOUSE_LL = 14
@@ -50,47 +45,57 @@ WM_SYSKEYUP = 0x0105
 
 MODIFIER_VKS = {0x10, 0x11, 0x12, 0x5B, 0x5C, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5}
 
-HOOKPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+if sys.platform == "win32":
+    HOOKPROC: Any = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+else:
+    HOOKPROC = None
 
-try:
-    user32.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, wintypes.HINSTANCE, wintypes.DWORD]
-    user32.SetWindowsHookExW.restype = wintypes.HHOOK
-    user32.UnhookWindowsHookEx.argtypes = [wintypes.HHOOK]
-    user32.UnhookWindowsHookEx.restype = wintypes.BOOL
-    user32.CallNextHookEx.argtypes = [wintypes.HHOOK, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
-    user32.CallNextHookEx.restype = ctypes.c_ssize_t
-    user32.GetForegroundWindow.argtypes = []
-    user32.GetForegroundWindow.restype = wintypes.HWND
-    user32.IsWindow.argtypes = [wintypes.HWND]
-    user32.IsWindow.restype = wintypes.BOOL
-    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
-    user32.SetForegroundWindow.restype = wintypes.BOOL
-    user32.GetShellWindow.argtypes = []
-    user32.GetShellWindow.restype = wintypes.HWND
-    user32.LoadCursorW.argtypes = [wintypes.HINSTANCE, ctypes.c_void_p]
-    user32.LoadCursorW.restype = wintypes.HANDLE
-    user32.SetCursor.argtypes = [wintypes.HANDLE]
-    user32.SetCursor.restype = wintypes.HANDLE
-    user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
-    user32.SetCursorPos.restype = wintypes.BOOL
-    user32.ShowCursor.argtypes = [wintypes.BOOL]
-    user32.ShowCursor.restype = ctypes.c_int
-    user32.ClipCursor.argtypes = [ctypes.POINTER(wintypes.RECT)]
-    user32.ClipCursor.restype = wintypes.BOOL
-    user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
-    user32.SetWindowPos.restype = wintypes.BOOL
-    user32.SendMessageTimeoutW.argtypes = [
-        wintypes.HWND,
-        wintypes.UINT,
-        wintypes.WPARAM,
-        wintypes.LPARAM,
-        wintypes.UINT,
-        wintypes.UINT,
-        ctypes.c_void_p,
-    ]
-    user32.SendMessageTimeoutW.restype = wintypes.LPARAM
-except Exception:
-    pass
+if sys.platform == "win32" and user32 is not None:
+    try:
+        user32.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, wintypes.HINSTANCE, wintypes.DWORD]
+        user32.SetWindowsHookExW.restype = wintypes.HHOOK
+        user32.UnhookWindowsHookEx.argtypes = [wintypes.HHOOK]
+        user32.UnhookWindowsHookEx.restype = wintypes.BOOL
+        user32.CallNextHookEx.argtypes = [wintypes.HHOOK, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
+        user32.CallNextHookEx.restype = ctypes.c_ssize_t
+        user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+        user32.GetAsyncKeyState.restype = ctypes.c_short
+        user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+        user32.GetSystemMetrics.restype = ctypes.c_int
+        user32.mouse_event.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.c_size_t]
+        user32.mouse_event.restype = None
+        user32.GetForegroundWindow.argtypes = []
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        user32.IsWindow.argtypes = [wintypes.HWND]
+        user32.IsWindow.restype = wintypes.BOOL
+        user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+        user32.SetForegroundWindow.restype = wintypes.BOOL
+        user32.GetShellWindow.argtypes = []
+        user32.GetShellWindow.restype = wintypes.HWND
+        user32.LoadCursorW.argtypes = [wintypes.HINSTANCE, ctypes.c_void_p]
+        user32.LoadCursorW.restype = wintypes.HANDLE
+        user32.SetCursor.argtypes = [wintypes.HANDLE]
+        user32.SetCursor.restype = wintypes.HANDLE
+        user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+        user32.SetCursorPos.restype = wintypes.BOOL
+        user32.ShowCursor.argtypes = [wintypes.BOOL]
+        user32.ShowCursor.restype = ctypes.c_int
+        user32.ClipCursor.argtypes = [ctypes.POINTER(wintypes.RECT)]
+        user32.ClipCursor.restype = wintypes.BOOL
+        user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
+        user32.SetWindowPos.restype = wintypes.BOOL
+        user32.SendMessageTimeoutW.argtypes = [
+            wintypes.HWND,
+            wintypes.UINT,
+            wintypes.WPARAM,
+            wintypes.LPARAM,
+            wintypes.UINT,
+            wintypes.UINT,
+            ctypes.c_void_p,
+        ]
+        user32.SendMessageTimeoutW.restype = wintypes.LPARAM
+    except Exception:
+        pass
 
 
 class KBDLLHOOKSTRUCT(ctypes.Structure):
@@ -281,6 +286,8 @@ class StealthOverlay:
         self._offline_start_time: Optional[float] = None
         self._network_thread: Optional[threading.Thread] = None
         self._prev_foreground_hwnd = None
+        self._in_keyboard_hook = False
+        self._exit_reason_thread: Optional[threading.Thread] = None
 
     def _mouse_callback(self, nCode: int, wParam: int, lParam: int) -> int:
         if nCode >= 0:
@@ -335,7 +342,11 @@ class StealthOverlay:
                 self._recent_escapes = [t for t in self._recent_escapes if now - t <= 2.0]
                 if len(self._recent_escapes) >= 5:
                     LOG.info("Emergency unlock triggered (5x Escape pressed). Exiting stealth mode...")
-                    self.stop(reason="emergency_escape")
+                    self._in_keyboard_hook = True
+                    try:
+                        self.stop(reason="emergency_escape")
+                    finally:
+                        self._in_keyboard_hook = False
                     return 1
 
             # 2. Check modifiers (Win MUST be physically down)
@@ -358,7 +369,11 @@ class StealthOverlay:
 
             if chord_matched:
                 LOG.info("Secret unlock hotkey chord pressed (%s). Exiting stealth mode...", self.hotkey_str)
-                self.stop(reason="local_hotkey")
+                self._in_keyboard_hook = True
+                try:
+                    self.stop(reason="local_hotkey")
+                finally:
+                    self._in_keyboard_hook = False
                 return 1
 
             # 4. Check strict sequential match (e.g. Win held down, then W, then 1, within 1.5s per tap)
@@ -382,7 +397,11 @@ class StealthOverlay:
 
                         if self._seq_idx >= len(self.required_seq):
                             LOG.info("Secret unlock hotkey sequence completed (%s). Exiting stealth mode...", self.hotkey_str)
-                            self.stop(reason="local_hotkey")
+                            self._in_keyboard_hook = True
+                            try:
+                                self.stop(reason="local_hotkey")
+                            finally:
+                                self._in_keyboard_hook = False
                             return 1
                     else:
                         # Extraneous non-modifier key breaks sequential matching!
@@ -555,6 +574,17 @@ class StealthOverlay:
         LOG.warning("Watchdog timer expired (%ds). Auto-deactivating stealth mode.", int(self.timeout_seconds))
         self.stop(reason="watchdog_timeout")
 
+    def _persist_exit_reason(self, reason: str, target_path: Optional[Path] = None) -> None:
+        path = EXIT_REASON_FILE if target_path is None else target_path
+        try:
+            write_json_atomic(path, {
+                "reason": reason,
+                "timestamp": time.time(),
+                "hotkey": self.hotkey_str,
+            })
+        except OSError:
+            LOG.warning("Failed saving stealth exit reason", exc_info=True)
+
     def stop(self, reason: str = "remote_command"):
         """Signal overlay to close cleanly and persist exit reason."""
         if self._stopped.is_set():
@@ -562,14 +592,18 @@ class StealthOverlay:
         self.exit_reason = reason
         self._stopped.set()
 
-        try:
-            write_json_atomic(EXIT_REASON_FILE, {
-                "reason": reason,
-                "timestamp": time.time(),
-                "hotkey": self.hotkey_str,
-            })
-        except OSError:
-            LOG.warning("Failed saving stealth exit reason", exc_info=True)
+        if getattr(self, "_in_keyboard_hook", False):
+            target_path = EXIT_REASON_FILE
+            t = threading.Thread(
+                target=self._persist_exit_reason,
+                args=(reason, target_path),
+                name="stealth-exit-persist",
+                daemon=True,
+            )
+            self._exit_reason_thread = t
+            t.start()
+        else:
+            self._persist_exit_reason(reason)
 
         if self._root and threading.current_thread() is threading.main_thread():
             try:
@@ -579,6 +613,9 @@ class StealthOverlay:
 
     def _cleanup(self):
         """Unhook low-level hooks, destroy window, restore foreground window and unfreeze cursor."""
+        persist_thread = getattr(self, "_exit_reason_thread", None)
+        if persist_thread is not None and persist_thread.is_alive():
+            persist_thread.join(timeout=2.0)
         for device, hook in (("mouse", self._mouse_hook), ("keyboard", self._keyboard_hook)):
             if not hook:
                 continue
@@ -677,7 +714,7 @@ class StealthManager:
     ) -> bool:
         """Spawn the background stealth overlay process."""
         with self._lock:
-            if self.is_active():
+            if self.is_active() and self._process is not None:
                 LOG.info("Stealth mode already active (PID %s)", self._process.pid)
                 return True
 
