@@ -98,6 +98,13 @@ def run_smoke():
 
     LOG.info("=== 1. Starting Gateway while broker is DOWN ===")
     gw.start()
+    try:
+        _run_smoke_checks(gw, events)
+    finally:
+        gw.stop()
+
+
+def _run_smoke_checks(gw, events):
 
     time.sleep(0.5)
     assert gw.health.get_status("esp") == "unknown", "Initial ESP status must be unknown"
@@ -124,10 +131,13 @@ def run_smoke():
                 time.sleep(0.2)
             if not has_amqtt:
                 broker.kill()
+                broker.wait()
         except Exception:
             has_amqtt = False
 
     if has_amqtt:
+        sys_emu = None
+        esp_emu = None
         try:
             LOG.info("=== 2. Testing Old/Future TS Rejection ===")
             old_ts = time.time() - 1000
@@ -193,6 +203,10 @@ def run_smoke():
             assert not gw.mqtt_online, "Gateway should be offline"
             assert gw.system_status == "unknown", "Previous offline status did not become unknown"
         finally:
+            if esp_emu is not None:
+                esp_emu.stop()
+            if sys_emu is not None:
+                sys_emu.stop()
             if broker is not None and broker.poll() is None:
                 broker.kill()
                 broker.wait()

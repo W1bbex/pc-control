@@ -37,6 +37,10 @@ def test_restore_valid_release(tmp_path):
     assert (tmp_path / "bot.py").read_bytes() == b"old bot"
     assert (tmp_path / "routers/menu.py").read_bytes() == b"old menu"
     assert (tmp_path / "current_release").read_text() == "old\n"
+    assert (tmp_path / "previous_release").read_text() == "current\n"
+
+    restore_release(tmp_path, "old")
+    assert not (tmp_path / "previous_release").exists()
 
 
 @pytest.mark.parametrize("problem", ["missing", "corrupt"])

@@ -49,6 +49,12 @@ def restore_release(base, release):
                 saved.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(target, saved)
 
+        current_file = base / "current_release"
+        prior_current = (
+            current_file.read_text(encoding="utf-8").strip()
+            if current_file.is_file()
+            else ""
+        )
         replaced = []
         try:
             for path in paths:
@@ -58,7 +64,14 @@ def restore_release(base, release):
                 replaced.append(path)
             marker = Path(temporary) / "current_release"
             marker.write_text(release + "\n", encoding="utf-8")
-            os.replace(marker, base / "current_release")
+            os.replace(marker, current_file)
+            prev_file = base / "previous_release"
+            if prior_current and prior_current != release:
+                prev_marker = Path(temporary) / "previous_release"
+                prev_marker.write_text(prior_current + "\n", encoding="utf-8")
+                os.replace(prev_marker, prev_file)
+            elif prev_file.exists():
+                prev_file.unlink()
         except Exception:
             for path in reversed(replaced):
                 target = base.joinpath(*path.parts)

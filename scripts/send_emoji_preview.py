@@ -2,6 +2,7 @@
 Script to send the adaptive custom emoji preview test bench to the user's Telegram PM.
 """
 
+import html
 import json
 import os
 import sys
@@ -74,10 +75,11 @@ def send_preview():
     FALLBACK_CHARS["folder"] = "📁"
     FALLBACK_CHARS["sound_mute"] = "🔇"
 
-    pack_name = os.getenv("TELEGRAM_ICONS_EMOJI_PACK", "pc_icons_pack")
+    pack_name = env.get("TELEGRAM_ICONS_EMOJI_PACK", "pc_icons_pack")
+    safe_pack_name = html.escape(pack_name)
     lines = [
         f'<tg-emoji emoji-id="{icons.get("pc")}">💻</tg-emoji> <b>UI Icons — Обновленные векторные иконки</b>',
-        f'<i>Стикерпак: {pack_name} (needs_repainting: True)</i>\n',
+        f'<i>Стикерпак: {safe_pack_name} (needs_repainting: True)</i>\n',
         f'<b><tg-emoji emoji-id="{icons.get("user")}">👤</tg-emoji> Секция: Сессия</b>',
         f'<b><tg-emoji emoji-id="{icons.get("power")}">⚡</tg-emoji> Секция: Железо</b>',
         f'<b><tg-emoji emoji-id="{icons.get("folder")}">📁</tg-emoji> Секция: Накопители</b>\n',
@@ -153,7 +155,9 @@ def send_preview():
         "reply_markup": reply_markup
     }
 
-    res = requests.post(url, json=payload, timeout=20).json()
+    resp = requests.post(url, json=payload, timeout=20)
+    resp.raise_for_status()
+    res = resp.json()
     if res.get("ok"):
         print(f"SUCCESS: Preview message sent to user {user_id}! (Message ID: {res['result']['message_id']})")
     else:

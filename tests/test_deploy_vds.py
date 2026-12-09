@@ -68,6 +68,11 @@ def test_rollback_to_previous_uses_explicit_target_release():
 
     assert not any("previous_release" in c for c in commands)
     assert any("20261206-050000" in c for c in commands)
+    assert any("chown" in c and "/core" in c for c in commands)
+    cmd_str = deploy_vds.build_deploy_command("r2", "/opt/pc-control-bot/releases/r2", prev_tag="r1")
+    assert "mktemp" in cmd_str
+    assert '.previous_release.tmp"' not in cmd_str
+    assert '.current_release.tmp"' not in cmd_str
 
 
 def test_deploy_and_verify_rolls_back_and_cleans_stage_on_mid_deploy_error():

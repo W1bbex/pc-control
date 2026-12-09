@@ -76,6 +76,9 @@ user32.MapVirtualKeyW.restype = wintypes.UINT
 user32.keybd_event.argtypes = [ctypes.c_ubyte, ctypes.c_ubyte, wintypes.DWORD, ctypes.c_void_p]
 user32.keybd_event.restype = None
 
+user32.mouse_event.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.c_size_t]
+user32.mouse_event.restype = None
+
 kernel32.GetLastError.argtypes = []
 kernel32.GetLastError.restype = wintypes.DWORD
 
@@ -170,7 +173,7 @@ def _load_env_file(path: Path):
         return
     try:
         from dotenv import load_dotenv
-        load_dotenv(path)
+        load_dotenv(path, interpolate=False)
     except Exception:
         pass
     try:
@@ -180,7 +183,9 @@ def _load_env_file(path: Path):
                 continue
             k, v = line.split("=", 1)
             k = k.strip()
-            v = v.strip().strip("'\"")
+            v = v.strip()
+            if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+                v = v[1:-1]
             if k and k not in os.environ:
                 os.environ[k] = v
     except Exception:
@@ -212,8 +217,9 @@ def run_unlock():
 
         # OS-level global mutex to prevent concurrent type_password execution
         mutex = kernel32.CreateMutexW(None, True, "Global\\W1bbexPCControlTypePasswordMutex")
-        if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
-            log(f"Another type_password process is already active. PID {pid} exiting immediately.")
+        mutex_err = ctypes.get_last_error()
+        if not mutex or mutex_err == 183:  # NULL handle (e.g. ERROR_ACCESS_DENIED) or ERROR_ALREADY_EXISTS
+            log(f"Mutex unavailable or another type_password process is active (handle={bool(mutex)}, err={mutex_err}). PID {pid} exiting.")
             if mutex:
                 kernel32.CloseHandle(mutex)
                 mutex = None

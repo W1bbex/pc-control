@@ -18,6 +18,8 @@ from dotenv import load_dotenv
 from PIL import Image
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
 
 
 def _resolve_telegram_config():
@@ -203,6 +205,9 @@ def main():
 
     stickers = res["result"]["stickers"]
     print(f"Total current stickers in pack: {len(stickers)}")
+    if len(stickers) < len(ORDER_INDEX):
+        print(f"[!] Expected at least {len(ORDER_INDEX)} stickers in pack '{pack_name}', found {len(stickers)}.")
+        sys.exit(1)
 
     # 1. Replace first 17 stickers with our thin-line icons
     failed_icons = []
@@ -283,6 +288,9 @@ def main():
 
     final_stickers = final_res["result"]["stickers"]
     print(f"\nFinal stickers count in pack: {len(final_stickers)}")
+    if len(final_stickers) < len(ORDER_INDEX):
+        print(f"[!] Expected at least {len(ORDER_INDEX)} stickers in final pack '{pack_name}', found {len(final_stickers)}.")
+        sys.exit(1)
 
     # Load existing icons.json
     icons_path = BASE_DIR / "resources" / "icons.json"

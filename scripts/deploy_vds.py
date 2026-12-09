@@ -288,7 +288,7 @@ def rollback_to_previous(target_release=None):
     restore_script = (Path(__file__).resolve().parent / "restore_release.py").read_bytes()
     restore_cmd = (
         f"{REMOTE_BASE}/venv/bin/python - {shlex.quote(REMOTE_BASE)} {quoted_prev} && "
-        f"(chown -R root:pccontrol {REMOTE_BASE}/*.py {REMOTE_BASE}/requirements.txt {REMOTE_BASE}/resources {REMOTE_BASE}/routers 2>/dev/null || true) && "
+        f"(chown -R root:pccontrol {REMOTE_BASE}/*.py {REMOTE_BASE}/requirements.txt {REMOTE_BASE}/resources {REMOTE_BASE}/routers {REMOTE_BASE}/core 2>/dev/null || true) && "
         f"(chmod 0644 {REMOTE_BASE}/*.py {REMOTE_BASE}/requirements.txt 2>/dev/null || true) && "
         f"if [ -d {REMOTE_BASE}/resources ]; then find {REMOTE_BASE}/resources -type d -exec chmod 0755 {{}} + && find {REMOTE_BASE}/resources -type f -exec chmod 0644 {{}} +; fi && "
         f"if [ -d {REMOTE_BASE}/routers ]; then chmod 0755 {REMOTE_BASE}/routers && find {REMOTE_BASE}/routers -maxdepth 1 -name '*.py' -exec chmod 0644 {{}} +; fi && "
@@ -338,12 +338,16 @@ def build_deploy_command(
     ]
     if prev_tag:
         lines.extend([
-            f'printf \'%s\\n\' {shlex.quote(prev_tag)} > "$REMOTE_DIR/.previous_release.tmp"',
-            'mv -f "$REMOTE_DIR/.previous_release.tmp" "$REMOTE_DIR/previous_release"',
+            'PREV_TMP=$(mktemp "$REMOTE_DIR/.previous_release.tmp.XXXXXX")',
+            f'printf \'%s\\n\' {shlex.quote(prev_tag)} > "$PREV_TMP"',
+            'chmod 0644 "$PREV_TMP"',
+            'mv -f "$PREV_TMP" "$REMOTE_DIR/previous_release"',
         ])
     lines.extend([
-        f'printf \'%s\\n\' {shlex.quote(release_tag)} > "$REMOTE_DIR/.current_release.tmp"',
-        'mv -f "$REMOTE_DIR/.current_release.tmp" "$REMOTE_DIR/current_release"',
+        'CURR_TMP=$(mktemp "$REMOTE_DIR/.current_release.tmp.XXXXXX")',
+        f'printf \'%s\\n\' {shlex.quote(release_tag)} > "$CURR_TMP"',
+        'chmod 0644 "$CURR_TMP"',
+        'mv -f "$CURR_TMP" "$REMOTE_DIR/current_release"',
         '(chown -R root:pccontrol "$REMOTE_DIR"/*.py "$REMOTE_DIR"/requirements.txt "$REMOTE_DIR"/resources "$REMOTE_DIR"/routers "$REMOTE_DIR"/core 2>/dev/null || true)',
         '(chmod 0644 "$REMOTE_DIR"/*.py "$REMOTE_DIR"/requirements.txt 2>/dev/null || true)',
         'if [ -d "$REMOTE_DIR/resources" ]; then',
