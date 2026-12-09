@@ -42,10 +42,11 @@ async def execute_session_command(action: str, session, **kwargs) -> bool:
     elif action == "prev":
         return await session.try_skip_previous_async()
     elif action == "seek":
-        delta = float(kwargs.get("delta", 10.0))
+        raw_delta = kwargs.get("delta", 10.0)
+        delta = 10.0 if raw_delta is None else float(raw_delta)
         timeline = session.get_timeline_properties()
-        current_pos = timeline.position.total_seconds() if timeline and timeline.position else 0.0
-        end_pos = timeline.end_time.total_seconds() if timeline and timeline.end_time else 300.0
+        current_pos = timeline.position.total_seconds() if timeline and timeline.position is not None else 0.0
+        end_pos = timeline.end_time.total_seconds() if timeline and timeline.end_time is not None else 300.0
         target_pos = max(0.0, min(end_pos, current_pos + delta))
         try:
             return await session.try_change_playback_position_async(timedelta(seconds=target_pos))

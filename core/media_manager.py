@@ -274,11 +274,33 @@ class MediaManager:
         except Exception as e:
             LOG.debug("Could not mount physical source address adapter: %s", e)
 
+    def _get_loop_lock(self) -> threading.Lock:
+        lock = getattr(self, "_loop_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._loop_lock = lock
+        return lock
+
+    def _schedule_coro(self, coro) -> bool:
+        with self._get_loop_lock():
+            loop = self._loop
+            if not loop or not loop.is_running():
+                coro.close()
+                return False
+            try:
+                asyncio.run_coroutine_threadsafe(coro, loop)
+                return True
+            except RuntimeError:
+                coro.close()
+                return False
+
     def _request_with_retry(self, method: str, url: str, **kwargs) -> requests.Response:
         session_lock = self._get_session_lock()
         with session_lock:
+            if getattr(self, "_stopped", False):
+                raise RuntimeError("MediaManager is stopped")
             session = self._http_session
-        func = getattr(session, method.lower(), session.request)
+            func = getattr(session, method.lower(), session.request)
         try:
             return func(url, **kwargs)
         except OSError as e:
@@ -288,6 +310,8 @@ class MediaManager:
                 e,
             )
             with session_lock:
+                if getattr(self, "_stopped", False):
+                    raise
                 if self._http_session is session:
                     try:
                         session.close()
@@ -297,7 +321,7 @@ class MediaManager:
                     self._mount_phys_adapter(recreated)
                     self._http_session = recreated
                 new_session = self._http_session
-            func = getattr(new_session, method.lower(), new_session.request)
+                func = getattr(new_session, method.lower(), new_session.request)
             return func(url, **kwargs)
 
     async def _get_manager(self):
@@ -637,35 +661,36 @@ class MediaManager:
 
     def execute_command(self, action: str, **kwargs) -> bool:
         if action == "toggle_like":
-            if self._loop and self._loop.is_running():
-                async def _run_like():
-                    try:
-                        await asyncio.to_thread(self._toggle_like)
-                    except Exception as e:
-                        LOG.error("Toggle like failed: %s", e)
-                    finally:
-                        self.trigger_poll()
-
-                asyncio.run_coroutine_threadsafe(_run_like(), self._loop)
-                return True
-            else:
-                threading.Thread(target=self._toggle_like, daemon=True).start()
-                return True
-        if self._loop and self._loop.is_running():
-            async def _run_command():
+            async def _run_like():
                 try:
-                    await self._execute_control_async(action, **kwargs)
+                    await asyncio.to_thread(self._toggle_like)
                 except Exception as e:
-                    LOG.error("Control execution failed: %s", e)
+                    LOG.error("Toggle like failed: %s", e)
                 finally:
                     self.trigger_poll()
-                    if action in ("next", "prev", "wave"):
-                        self._loop.call_later(0.35, self.trigger_poll)
-                        self._loop.call_later(0.8, self.trigger_poll)
 
-            asyncio.run_coroutine_threadsafe(_run_command(), self._loop)
+            if self._schedule_coro(_run_like()):
+                return True
+            t = threading.Thread(target=self._toggle_like, daemon=True)
+            self._toggle_like_thread = t
+            t.start()
             return True
-        return False
+
+        async def _run_command():
+            try:
+                await self._execute_control_async(action, **kwargs)
+            except Exception as e:
+                LOG.error("Control execution failed: %s", e)
+            finally:
+                self.trigger_poll()
+                if action in ("next", "prev", "wave"):
+                    with self._get_loop_lock():
+                        loop = self._loop
+                        if loop and loop.is_running():
+                            loop.call_later(0.35, self.trigger_poll)
+                            loop.call_later(0.8, self.trigger_poll)
+
+        return self._schedule_coro(_run_command())
 
     def _get_async_poll_lock(self) -> asyncio.Lock:
         lock = getattr(self, "_async_poll_lock", None)
@@ -675,8 +700,7 @@ class MediaManager:
         return lock
 
     def trigger_poll(self) -> None:
-        if self._loop and self._loop.is_running():
-            asyncio.run_coroutine_threadsafe(self._poll_step(force=True), self._loop)
+        self._schedule_coro(self._poll_step(force=True))
 
     async def _poll_step(self, force: bool = False) -> None:
         poll_lock = self._get_async_poll_lock()
@@ -735,18 +759,22 @@ class MediaManager:
         if self._thread and self._thread.is_alive():
             return
         self._stop_event.clear()
+        self._stopped = False
 
         def _target():
-            self._loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(self._loop)
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            with self._get_loop_lock():
+                self._loop = loop
             try:
-                self._loop.run_until_complete(self._run_loop())
+                loop.run_until_complete(self._run_loop())
             finally:
-                try:
-                    self._loop.close()
-                except Exception:
-                    pass
-                self._loop = None
+                with self._get_loop_lock():
+                    self._loop = None
+                    try:
+                        loop.close()
+                    except Exception:
+                        pass
                 self._async_poll_lock = None
                 self._session_manager = None
 
@@ -763,7 +791,11 @@ class MediaManager:
         self._stop_event.set()
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=2.0)
+        like_thread = getattr(self, "_toggle_like_thread", None)
+        if like_thread is not None and like_thread.is_alive():
+            like_thread.join(timeout=2.0)
         with self._get_session_lock():
+            self._stopped = True
             if hasattr(self, "_http_session") and self._http_session:
                 try:
                     self._http_session.close()

@@ -50,6 +50,8 @@ def resolve_catalog_track(title, artist, duration, *, request, get_headers, snap
     best_score = 9999.0
     best_diff = 9999.0
     for t in tracks:
+        if not isinstance(t, dict):
+            continue
         t_dur = (t.get("durationMs") or 0) / 1000.0
         diff = abs(t_dur - duration) if duration > 0 else 0.0
         t_title = (t.get("title") or "").lower()
@@ -119,6 +121,8 @@ def resolve_catalog_track(title, artist, duration, *, request, get_headers, snap
         is_liked = bool((tid and tid in liked_ids) or (real_id and real_id in liked_ids))
         if not is_liked:
             for cand in tracks:
+                if not isinstance(cand, dict):
+                    continue
                 c_title = (cand.get("title") or "").lower()
                 c_artists = [
                     (a.get("name") or "").lower()
