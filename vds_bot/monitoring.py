@@ -101,6 +101,10 @@ def _format_memory_gib(memory, field):
         return "н/д"
 
 
+_HISTORY_STOP = object()
+_HISTORY_FLUSH = "__flush__"
+
+
 class MonitoringManager:
     def __init__(self, telegram_ui, mqtt_gateway, history_db_path=None):
         del telegram_ui
@@ -111,6 +115,109 @@ class MonitoringManager:
         self.latest_received_at = 0.0
         self.latest_desktop_at = 0.0
         self.alerts = {}
+        self._history_queue = queue.Queue(maxsize=256)
+        self._history_stop_event = threading.Event()
+        self._history_thread_lock = threading.Lock()
+        self._history_thread = None
+
+    def _ensure_history_worker(self):
+        with self._history_thread_lock:
+            if self._history_stop_event.is_set():
+                return False
+            if self._history_thread is None or not self._history_thread.is_alive():
+                self._history_thread = threading.Thread(
+                    target=self._history_worker_loop,
+                    name="monitoring-history-writer",
+                    daemon=True,
+                )
+                self._history_thread.start()
+            return True
+
+    def _history_worker_loop(self):
+        q = self._history_queue
+        while True:
+            item = q.get()
+            try:
+                if item is _HISTORY_STOP:
+                    return
+                if isinstance(item, tuple) and len(item) == 2 and item[0] == _HISTORY_FLUSH:
+                    item[1].set()
+                    continue
+                try:
+                    self.history.insert(item)
+                except Exception:
+                    LOG.exception("Failed writing telemetry sample to history SQLite")
+            finally:
+                q.task_done()
+
+    def _enqueue_history_insert(self, telemetry_snapshot):
+        q = getattr(self, "_history_queue", None)
+        if q is None:
+            # Compatibility path for tests instantiating MonitoringManager via __new__ with FakeHistory.
+            self.history.insert(telemetry_snapshot)
+            return
+        if not self._ensure_history_worker():
+            return
+        while True:
+            try:
+                q.put_nowait(telemetry_snapshot)
+                return
+            except queue.Full:
+                try:
+                    dropped = q.get_nowait()
+                except queue.Empty:
+                    continue
+                try:
+                    if dropped is _HISTORY_STOP:
+                        return
+                    if isinstance(dropped, tuple) and len(dropped) == 2 and dropped[0] == _HISTORY_FLUSH:
+                        dropped[1].set()
+                    else:
+                        LOG.warning("Telemetry history writer queue full; dropping oldest sample")
+                finally:
+                    q.task_done()
+
+    def flush_history(self, timeout=2.0):
+        """Wait up to ``timeout`` seconds for queued telemetry history writes to complete."""
+        q = getattr(self, "_history_queue", None)
+        thread = getattr(self, "_history_thread", None)
+        if q is None or thread is None or not thread.is_alive():
+            return True
+        done = threading.Event()
+        try:
+            q.put((_HISTORY_FLUSH, done), timeout=timeout)
+        except queue.Full:
+            return False
+        return done.wait(timeout=timeout)
+
+    def stop(self, timeout=2.0):
+        """Stop the background telemetry history writer cleanly without blocking indefinitely."""
+        stop_event = getattr(self, "_history_stop_event", None)
+        if stop_event is not None:
+            stop_event.set()
+        q = getattr(self, "_history_queue", None)
+        thread_lock = getattr(self, "_history_thread_lock", None)
+        thread = None
+        if thread_lock is not None:
+            with thread_lock:
+                thread = getattr(self, "_history_thread", None)
+        else:
+            thread = getattr(self, "_history_thread", None)
+        if q is not None and thread is not None and thread.is_alive():
+            while True:
+                try:
+                    q.put_nowait(_HISTORY_STOP)
+                    break
+                except queue.Full:
+                    try:
+                        dropped = q.get_nowait()
+                        if isinstance(dropped, tuple) and len(dropped) == 2 and dropped[0] == _HISTORY_FLUSH:
+                            dropped[1].set()
+                        q.task_done()
+                    except queue.Empty:
+                        break
+            if thread is not threading.current_thread():
+                thread.join(timeout=timeout)
 
     def process_telemetry(self, telemetry_data):
         if not isinstance(telemetry_data, dict):
@@ -160,7 +267,7 @@ class MonitoringManager:
         else:
             self.latest_telemetry = telemetry_data
 
-        self.history.insert(self.latest_telemetry)
+        self._enqueue_history_insert(dict(self.latest_telemetry) if isinstance(self.latest_telemetry, dict) else self.latest_telemetry)
         return self.check_alerts(self.latest_telemetry)
 
     def check_alerts(self, telemetry):

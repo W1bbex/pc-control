@@ -631,3 +631,63 @@ def test_mqtt_gateway_and_dispatcher_reject_non_dict_and_stale_retained_stealth(
 
     app.handle_callback({"id": "cb-nav", "message": {"chat": {"id": 123}, "message_id": 55}, "from": {"id": 123}, "data": "power_menu"})
     assert app.active_stealth_card is None
+
+
+def test_monitoring_async_history_does_not_block_acks_on_sqlite_stall_or_error(tmp_path):
+    from vds_bot.monitoring import MonitoringManager
+    from vds_bot.mqtt_gateway import MqttGateway
+
+    mgr = MonitoringManager(None, FakeMqtt(), history_db_path=tmp_path / "async_hist.db")
+    insert_started = threading.Event()
+    release_insert = threading.Event()
+    recorded = []
+
+    def stalled_insert(payload):
+        if payload.get("stall"):
+            insert_started.set()
+            assert release_insert.wait(timeout=3.0)
+            raise RuntimeError("simulated sqlite lock failure")
+        recorded.append(payload.get("cpu", {}).get("load_percent"))
+
+    mgr.history.insert = stalled_insert
+
+    gw = MqttGateway("u", "p")
+    gw.pending_commands["cmd-fast"] = {"action": "telemetry", "expires": int(time.time()) + 30}
+    dispatched = []
+    ack_seen = threading.Event()
+    second_telem_seen = threading.Event()
+
+    def on_event(ev, data):
+        dispatched.append(ev)
+        if ev == "telemetry":
+            mgr.process_telemetry(data)
+            if isinstance(data, dict) and data.get("stall") is False:
+                second_telem_seen.set()
+        elif ev == "ack":
+            ack_seen.set()
+
+    gw.on_event_callback = on_event
+    gw._dispatch_thread = threading.Thread(target=gw._dispatch_loop, daemon=True)
+    gw._dispatch_thread.start()
+    try:
+        t0 = time.monotonic()
+        gw._emit("telemetry", {"stall": True, "cpu": {"temp_c": 92}})
+        assert insert_started.wait(timeout=2.0)
+
+        # Even while history.insert is blocked inside SQLite, subsequent telemetry + ACK dispatch immediately
+        gw._emit("telemetry", {"stall": False, "cpu": {"load_percent": 44}})
+        gw._handle_ack({"id": "cmd-fast", "result": "executed"})
+        assert ack_seen.wait(timeout=1.0)
+        assert second_telem_seen.wait(timeout=1.0)
+        elapsed = time.monotonic() - t0
+        assert elapsed < 1.0
+        assert mgr.latest_telemetry == {"stall": False, "cpu": {"load_percent": 44}}
+        assert "ack" in dispatched
+
+        release_insert.set()
+        assert mgr.flush_history(timeout=2.0) is True
+        assert recorded == [44]
+    finally:
+        release_insert.set()
+        mgr.stop(timeout=2.0)
+        gw.stop()

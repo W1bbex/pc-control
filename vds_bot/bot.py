@@ -816,6 +816,12 @@ class PcControlBotApp:
         sched_thread = getattr(self, "_scheduler_thread", None)
         if sched_thread is not None and sched_thread.is_alive():
             sched_thread.join(timeout=2.5)
+        try:
+            monitoring = getattr(self, "monitoring", None)
+            if monitoring is not None and hasattr(monitoring, "stop"):
+                monitoring.stop()
+        except Exception as e:
+            LOG.warning("Error stopping monitoring history writer: %s", e)
         polling_session = getattr(self, "polling_session", None)
         if polling_session is not None and hasattr(polling_session, "close"):
             try:
