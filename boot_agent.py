@@ -67,22 +67,31 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
         if not CONFIG_PATH.exists():
             LOG.error("Required configuration file not found: %s", CONFIG_PATH)
             sys.exit(1)
-        self.config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        raw_cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        self.config = raw_cfg if isinstance(raw_cfg, dict) else {}
+
+        def _ensure_section(key: str) -> dict:
+            sec = self.config.get(key)
+            if not isinstance(sec, dict):
+                sec = {}
+                self.config[key] = sec
+            return sec
+
         mqtt_host = os.getenv("MQTT_HOST")
         if mqtt_host:
-            self.config.setdefault("mqtt", {})["host"] = mqtt_host
+            _ensure_section("mqtt")["host"] = mqtt_host
         mqtt_fallback_ip = os.getenv("MQTT_FALLBACK_IP")
         if mqtt_fallback_ip:
-            self.config.setdefault("mqtt", {})["fallback_ip"] = mqtt_fallback_ip
+            _ensure_section("mqtt")["fallback_ip"] = mqtt_fallback_ip
         mqtt_user = os.getenv("MQTT_USERNAME")
         if mqtt_user:
-            self.config.setdefault("mqtt", {})["username"] = mqtt_user
+            _ensure_section("mqtt")["username"] = mqtt_user
         mqtt_pw = os.getenv("MQTT_PASSWORD")
         if mqtt_pw:
-            self.config.setdefault("mqtt", {})["password"] = mqtt_pw
+            _ensure_section("mqtt")["password"] = mqtt_pw
         win_pw = os.getenv("WINDOWS_PASSWORD")
         if win_pw:
-            self.config.setdefault("unlock", {})["password"] = win_pw
+            _ensure_section("unlock")["password"] = win_pw
 
         mqtt_cfg = self.config.get("mqtt")
         if not isinstance(mqtt_cfg, dict) or not str(mqtt_cfg.get("host") or "").strip():
@@ -186,7 +195,7 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
     def _get_status_lock(self):
         lock = getattr(self, "_status_lock", None)
         if lock is None:
-            lock = threading.Lock()
+            lock = threading.RLock()
             self._status_lock = lock
         return lock
 
@@ -236,13 +245,12 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
                 if should_publish:
                     self.last_session = session_key
                     self.last_status_publish = now
-            if should_publish:
-                self.mqtt.publish(
-                    TOPIC_STATUS,
-                    json.dumps(status, ensure_ascii=False),
-                    qos=1,
-                    retain=True,
-                )
+                    self.mqtt.publish(
+                        TOPIC_STATUS,
+                        json.dumps(status, ensure_ascii=False),
+                        qos=1,
+                        retain=True,
+                    )
         except Exception:
             LOG.exception("System status publication failed")
 

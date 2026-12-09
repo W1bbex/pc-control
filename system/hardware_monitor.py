@@ -3,8 +3,10 @@ import json
 import math
 import platform
 import socket
+import sys
 import threading
 import time
+from ctypes import wintypes
 from pathlib import Path
 
 import psutil
@@ -107,11 +109,17 @@ class HardwareMonitorMixin:
         session = active_console_session()
         disks = []
         seen_devices = set()
-        get_drive_type = ctypes.windll.kernel32.GetDriveTypeW
+        get_drive_type = ctypes.windll.kernel32.GetDriveTypeW if sys.platform == "win32" else None
+        if get_drive_type is not None:
+            try:
+                get_drive_type.argtypes = [wintypes.LPCWSTR]
+                get_drive_type.restype = wintypes.UINT
+            except (AttributeError, TypeError):
+                pass
         for partition in psutil.disk_partitions(all=False):
             if partition.device in seen_devices:
                 continue
-            if get_drive_type(partition.mountpoint) != 3:
+            if get_drive_type is not None and get_drive_type(partition.mountpoint) != 3:
                 continue
             seen_devices.add(partition.device)
             try:

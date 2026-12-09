@@ -65,26 +65,35 @@ from desktop.telemetry import TelemetryMixin
 from desktop.vpn_manager import VpnManagerMixin
 
 
+def _ensure_dict_section(cfg: dict, key: str) -> dict:
+    section = cfg.get(key)
+    if not isinstance(section, dict):
+        section = {}
+        cfg[key] = section
+    return section
+
+
 def load_agent_config(path: Path = CONFIG_PATH) -> dict:
     ensure_env_loaded()
     if not path.exists():
         return {}
-    config = json.loads(path.read_text(encoding="utf-8"))
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    config = raw if isinstance(raw, dict) else {}
     mqtt_host = os.getenv("MQTT_HOST")
     if mqtt_host:
-        config.setdefault("mqtt", {})["host"] = mqtt_host
+        _ensure_dict_section(config, "mqtt")["host"] = mqtt_host
     mqtt_fallback_ip = os.getenv("MQTT_FALLBACK_IP")
     if mqtt_fallback_ip:
-        config.setdefault("mqtt", {})["fallback_ip"] = mqtt_fallback_ip
+        _ensure_dict_section(config, "mqtt")["fallback_ip"] = mqtt_fallback_ip
     mqtt_username = os.getenv("MQTT_USERNAME")
     if mqtt_username:
-        config.setdefault("mqtt", {})["username"] = mqtt_username
+        _ensure_dict_section(config, "mqtt")["username"] = mqtt_username
     mqtt_password = os.getenv("MQTT_PASSWORD")
     if mqtt_password:
-        config.setdefault("mqtt", {})["password"] = mqtt_password
+        _ensure_dict_section(config, "mqtt")["password"] = mqtt_password
     windows_password = os.getenv("WINDOWS_PASSWORD")
     if windows_password:
-        config.setdefault("unlock", {})["password"] = windows_password
+        _ensure_dict_section(config, "unlock")["password"] = windows_password
     return config
 
 
@@ -291,12 +300,18 @@ class PCControlAgent(
     def load_state(self):
         try:
             data = json.loads(STATE_PATH.read_text(encoding="utf-8"))
-            self.processed_ids = list(data.get("processed_ids", []))[-50:]
+            if isinstance(data, dict) and isinstance(data.get("processed_ids"), list):
+                self.processed_ids = list(data["processed_ids"])[-50:]
+            else:
+                self.processed_ids = getattr(self, "processed_ids", [])
         except FileNotFoundError:
             self.processed_ids = []
-        except Exception:
-            LOG.exception("Could not load state")
-            self.processed_ids = []
+        except json.JSONDecodeError:
+            LOG.exception("Corrupt state.json; keeping existing processed_ids")
+            self.processed_ids = getattr(self, "processed_ids", [])
+        except OSError:
+            LOG.exception("Could not read state.json; keeping existing processed_ids")
+            self.processed_ids = getattr(self, "processed_ids", [])
 
     def save_state(self):
         try:
@@ -354,11 +369,11 @@ class PCControlAgent(
             self._aux_executor = executor
         return executor
 
-    def _shutdown_aux_executor(self):
+    def _shutdown_aux_executor(self, wait: bool = False):
         executor = getattr(self, "_aux_executor", None)
         if executor is not None:
             self._aux_executor = None
-            executor.shutdown(wait=False, cancel_futures=True)
+            executor.shutdown(wait=wait, cancel_futures=not wait)
 
     def on_message(self, client, userdata, message):
         topic = message.topic
@@ -534,9 +549,15 @@ class PCControlAgent(
     def publish_status(self, force=False):
         if not getattr(self, "mqtt_online", False):
             return
-        now = time.time()
-        if not force and now - getattr(self, "last_status_publish", 0) < 5:
-            return
+        lock = getattr(self, "state_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self.state_lock = lock
+        with lock:
+            now = time.time()
+            if not force and now - getattr(self, "last_status_publish", 0) < 5:
+                return
+            self.last_status_publish = now
         payload = {
             "state": "online",
             "host": socket.gethostname(),
@@ -554,7 +575,6 @@ class PCControlAgent(
             qos=1,
             retain=True,
         )
-        self.last_status_publish = now
 
     def make_screenshot(self, command_id):
         payload, meta = capture_desktop_screenshot(command_id)
@@ -622,7 +642,8 @@ class PCControlAgent(
                         last_title = title
                         in_chat = is_telegram_control_chat(last_exe_key, title)
                         with self.state_lock:
-                            self.current_session_title = title
+                            if last_exe_key is not None:
+                                self.current_session_title = title
                             self.in_pc_control_chat = in_chat
                             target_app = self.current_session_app or last_exe_key
                         if getattr(self, "mqtt_online", False) and last_exe_key and last_exe_key not in IGNORED_PROCESSES:
@@ -773,6 +794,11 @@ class PCControlAgent(
                 win_title = self.current_session_title
                 exe_p = self.current_session_exe
                 emoji_id = self.current_session_emoji_id
+                self.current_session_app = None
+                self.current_session_start = None
+                self.current_session_title = ""
+                self.current_session_exe = None
+                self.current_session_emoji_id = None
 
             if app_name and start_time:
                 try:
@@ -824,8 +850,6 @@ class PCControlAgent(
             except Exception:
                 pass
             self.media_manager.stop()
-            self._shutdown_action_executor()
-            self._shutdown_aux_executor()
             try:
                 self.mqtt.loop_stop()
             except Exception:
@@ -843,6 +867,8 @@ class PCControlAgent(
                     fast_watcher.join(timeout=1.0)
                 except Exception:
                     pass
+            self._shutdown_action_executor()
+            self._shutdown_aux_executor(wait=True)
             try:
                 from core.activity_db import close_activity_db
                 close_activity_db()

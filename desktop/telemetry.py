@@ -82,7 +82,13 @@ class TelemetryMixin:
 
         info = LastInputInfo()
         info.cbSize = ctypes.sizeof(info)
-        if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info)):
+        get_last_input = ctypes.windll.user32.GetLastInputInfo
+        try:
+            get_last_input.argtypes = [ctypes.POINTER(LastInputInfo)]
+            get_last_input.restype = wintypes.BOOL
+        except (AttributeError, TypeError):
+            pass
+        if not get_last_input(ctypes.byref(info)):
             return None
         kernel32 = ctypes.windll.kernel32
         if hasattr(kernel32, "GetTickCount64"):
@@ -250,12 +256,19 @@ class TelemetryMixin:
 
     def collect_telemetry(self):
         now = time.time()
+        with self._get_state_lock():
+            app_seq_before = getattr(self, "_active_app_seq", 0)
         memory = psutil.virtual_memory()
         frequency = psutil.cpu_freq()
 
         disks = []
         seen_devices = set()
         get_drive_type = ctypes.windll.kernel32.GetDriveTypeW
+        try:
+            get_drive_type.argtypes = [wintypes.LPCWSTR]
+            get_drive_type.restype = wintypes.UINT
+        except (AttributeError, TypeError):
+            pass
         drive_fixed = 3
         for partition in psutil.disk_partitions(all=False):
             if partition.device in seen_devices:
@@ -355,6 +368,12 @@ class TelemetryMixin:
             "stealth_mode": self.stealth_mgr.is_active(),
         }
         with self._get_state_lock():
+            if getattr(self, "_active_app_seq", 0) != app_seq_before and isinstance(getattr(self, "last_telemetry", None), dict):
+                prev_tel = self.last_telemetry
+                for key in ("active_application", "active_application_emoji_id", "active_window_title", "in_pc_control_chat"):
+                    if key in prev_tel:
+                        telemetry[key] = prev_tel[key]
+                is_pc_control = bool(telemetry.get("in_pc_control_chat"))
             self.in_pc_control_chat = is_pc_control
             self.last_telemetry = telemetry
             return dict(telemetry)
@@ -387,6 +406,7 @@ class TelemetryMixin:
             with lock:
                 if not getattr(self, "last_telemetry", None):
                     self.last_telemetry = collected if collected is not None else {}
+                self._active_app_seq = getattr(self, "_active_app_seq", 0) + 1
                 self.last_telemetry["active_application"] = proc_name
                 self.last_telemetry["active_application_emoji_id"] = emoji_id
                 self.last_telemetry["active_window_title"] = title

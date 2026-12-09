@@ -132,7 +132,7 @@ def get_boot_info(allow_subprocess: bool = True):
             encoding="utf-8",
             errors="replace",
             timeout=3,
-            creationflags=subprocess.CREATE_NO_WINDOW,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         if out.returncode == 0 and out.stdout.strip():
             import xml.etree.ElementTree as ET

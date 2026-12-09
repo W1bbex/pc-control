@@ -3,6 +3,7 @@ import os
 import subprocess
 from pathlib import Path
 
+from core.atomic_files import write_text_atomic
 from core.process_utils import (
     get_top_processes,
     kill_process_by_name,
@@ -108,9 +109,15 @@ class ProcessManagerMixin:
                 updated = True
 
             if updated:
-                tmp_hosts = hosts_path.with_name(f".{hosts_path.name}.tmp")
-                tmp_hosts.write_text("\n".join(lines) + "\n", encoding="utf-8")
-                tmp_hosts.replace(hosts_path)
+                content = "\n".join(lines) + "\n"
+                if hosts_path.exists():
+                    # Update existing hosts file in place to preserve Windows system DACLs/ACLs.
+                    with open(hosts_path, "w", encoding="utf-8") as f:
+                        f.write(content)
+                        f.flush()
+                        os.fsync(f.fileno())
+                else:
+                    write_text_atomic(hosts_path, content)
                 LOG.info("Updated hosts file: %s -> %s", target_domain, target_ip)
         except Exception as e:
             LOG.warning("Could not verify/update hosts file: %s", e)

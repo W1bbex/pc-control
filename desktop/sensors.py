@@ -123,20 +123,23 @@ class SensorHelper:
             return list(self.latest)
 
     def stop(self):
-        if self.process is None:
+        with self.lock:
+            proc = self.process
+            self.process = None
+        if proc is None:
             return
         try:
-            if self.process.poll() is None:
-                self.process.terminate()
+            if proc.poll() is None:
+                proc.terminate()
                 try:
-                    self.process.wait(timeout=2)
+                    proc.wait(timeout=2)
                 except subprocess.TimeoutExpired:
-                    self.process.kill()
-                    self.process.wait(timeout=2)
+                    proc.kill()
+                    proc.wait(timeout=2)
         except Exception:
             pass
         finally:
-            for stream in (getattr(self.process, "stdout", None), getattr(self.process, "stderr", None)):
+            for stream in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
                 if stream is not None:
                     try:
                         stream.close()
