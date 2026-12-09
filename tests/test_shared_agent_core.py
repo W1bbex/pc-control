@@ -259,7 +259,10 @@ def test_desktop_and_system_power_ack_only_after_launch_succeeds(make_system_dis
 
     def fake_popen(*args, **kwargs):
         call_order.append("popen")
-        return MagicMock()
+        proc = MagicMock()
+        proc.wait.return_value = 0
+        proc.returncode = 0
+        return proc
 
     def fake_ack(*args, **kwargs):
         call_order.append(("ack", args[1]))
@@ -277,6 +280,65 @@ def test_desktop_and_system_power_ack_only_after_launch_succeeds(make_system_dis
         s.execute_action("sys-shut", "shutdown", {})
     assert s.acknowledge.call_args[0][1] == "failed"
     s._turn_off_led_esp.assert_not_called()
+
+
+def test_shutdown_and_restart_acknowledge_failed_on_nonzero_exit_or_timeout(make_system_dispatcher):
+    """Verify spawned shutdown.exe with non-zero exit code or timeout acknowledges failed without side effects."""
+    from desktop.action_dispatcher import ActionDispatcherMixin as DesktopDispatcher
+    from vds_bot.bot import PcControlBotApp
+    from vds_bot.mqtt_dispatcher import MqttDispatcher
+
+    d = DesktopDispatcher()
+    d.mqtt = MagicMock()
+    d.acknowledge = MagicMock()
+    denied_proc = MagicMock(returncode=5)
+    denied_proc.wait.return_value = 5
+
+    with patch("desktop.action_dispatcher.subprocess.Popen", return_value=denied_proc):
+        d.execute_action("cmd-shut-denied", "shutdown", {})
+
+    d.acknowledge.assert_called_once()
+    assert d.acknowledge.call_args[0][:2] == ("cmd-shut-denied", "failed")
+    assert d.acknowledge.call_args[0][2]["exit_code"] == 5
+    d.mqtt.publish.assert_not_called()
+
+    # Bot side must keep pending offline tracking clear when shutdown fails
+    app = PcControlBotApp.create_for_tests(
+        ui=MagicMock(),
+        mqtt=MagicMock(),
+        power_flow=MagicMock(),
+        physical_btn=MagicMock(),
+        monitoring=MagicMock(),
+        pending_shutdown_cmd_id="cmd-shut-denied",
+        pending_shutdown_started_at=time.time(),
+        shutdown_acknowledged=False,
+    )
+    app.scheduler.clear_pending_shutdown = MagicMock()
+    dispatcher = MqttDispatcher(app)
+    dispatcher.on_mqtt_event(
+        "ack",
+        {"id": "cmd-shut-denied", "result": "failed", "data": {"exit_code": 5, "error": "Access is denied"}},
+    )
+    assert app.shutdown_acknowledged is False
+    app.scheduler.clear_pending_shutdown.assert_called_once()
+    sent_text = app.ui.send_message.call_args[0][1]
+    assert "Выключение отклонено" in sent_text
+    assert "Access is denied" in sent_text
+
+    # System dispatcher timeout on restart kills/reaps process and reports failed
+    s = make_system_dispatcher()
+    s.config = {}
+    s.acknowledge = MagicMock()
+    s._turn_off_led_esp = MagicMock()
+    hung_proc = MagicMock()
+    hung_proc.wait.side_effect = [subprocess.TimeoutExpired(cmd="shutdown.exe", timeout=5), None]
+
+    with patch("system.action_dispatcher.subprocess.Popen", return_value=hung_proc):
+        s.execute_action("sys-rst-timeout", "restart", {})
+
+    hung_proc.kill.assert_called_once()
+    s._turn_off_led_esp.assert_not_called()
+    assert s.acknowledge.call_args[0][:2] == ("sys-rst-timeout", "failed")
 
 def test_agent_command_dispatch_uses_bounded_executors_and_queues():
     """Verify desktop and system agents use bounded ThreadPoolExecutors and handle full queues."""

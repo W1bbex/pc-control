@@ -203,6 +203,101 @@ def suspend_windows_system() -> bool:
     return bool(powrprof.SetSuspendState(False, False, False))
 
 
+def _decode_process_output(raw) -> str:
+    """Decode subprocess stdout/stderr across UTF-8 and Windows OEM codepages."""
+    if raw is None:
+        return ""
+    if isinstance(raw, str):
+        return raw.strip()
+    if not isinstance(raw, (bytes, bytearray)):
+        return ""
+    data = bytes(raw)
+    for enc in ("utf-8", "cp866"):
+        try:
+            return data.decode(enc).strip()
+        except UnicodeDecodeError:
+            continue
+    return data.decode("utf-8", errors="replace").strip()
+
+
+def _execute_windows_shutdown_command(
+    command_id: str,
+    action: str,
+    flag: str,
+    comment: str,
+    *,
+    popen_fn,
+    pre_suspend_cb,
+    acknowledge,
+    timeout: float = 5.0,
+) -> bool:
+    """Run shutdown.exe /s or /r, verify exit code within timeout, then ACK."""
+    cmd = ["shutdown.exe", flag, "/t", "5", "/c", comment]
+    use_pipes = isinstance(popen_fn, type) and issubclass(popen_fn, subprocess.Popen)
+    if use_pipes:
+        kwargs = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
+        no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if no_window:
+            kwargs["creationflags"] = no_window
+        proc = popen_fn(cmd, **kwargs)
+    else:
+        proc = popen_fn(cmd)
+
+    stderr_text = ""
+    stdout_text = ""
+    rc = None
+    try:
+        if use_pipes:
+            out, err = proc.communicate(timeout=timeout)
+            stdout_text = _decode_process_output(out)
+            stderr_text = _decode_process_output(err)
+            rc = getattr(proc, "returncode", None)
+        else:
+            wait_fn = getattr(proc, "wait", None)
+            if callable(wait_fn):
+                wait_res = wait_fn(timeout=timeout)
+                if type(wait_res) is int:
+                    rc = wait_res
+            if rc is None:
+                raw_rc = getattr(proc, "returncode", None)
+                if type(raw_rc) is int:
+                    rc = raw_rc
+    except subprocess.TimeoutExpired:
+        kill_fn = getattr(proc, "kill", None)
+        if callable(kill_fn):
+            try:
+                kill_fn()
+            except OSError:
+                pass
+        reap_fn = getattr(proc, "communicate", None) if use_pipes else getattr(proc, "wait", None)
+        if callable(reap_fn):
+            try:
+                reap_fn(timeout=1.0)
+            except Exception:
+                pass
+        LOG.warning("shutdown.exe %s timed out after %.1fs for command %s", flag, timeout, command_id)
+        acknowledge(
+            command_id,
+            "failed",
+            {"exit_code": None, "error": f"shutdown.exe timed out after {timeout:.0f}s"},
+        )
+        return True
+
+    if rc == 0:
+        pre_suspend_cb(action)
+        acknowledge(command_id, "executed")
+        return True
+
+    detail = stderr_text or stdout_text or f"shutdown.exe exited with code {rc}"
+    LOG.warning("shutdown.exe %s failed (rc=%r) for command %s: %s", flag, rc, command_id, detail)
+    acknowledge(
+        command_id,
+        "failed",
+        {"exit_code": rc, "error": detail},
+    )
+    return True
+
+
 def execute_common_agent_action(
     command_id: str,
     action: str,
@@ -222,16 +317,26 @@ def execute_common_agent_action(
 ) -> bool:
     """Handle power, process, service, and shell actions shared between desktop and system agents."""
     if action == "shutdown":
-        popen_fn(["shutdown.exe", "/s", "/t", "5", "/c", shutdown_comment])
-        pre_suspend_cb("shutdown")
-        acknowledge(command_id, "executed")
-        return True
+        return _execute_windows_shutdown_command(
+            command_id,
+            "shutdown",
+            "/s",
+            shutdown_comment,
+            popen_fn=popen_fn,
+            pre_suspend_cb=pre_suspend_cb,
+            acknowledge=acknowledge,
+        )
 
     if action == "restart":
-        popen_fn(["shutdown.exe", "/r", "/t", "5", "/c", restart_comment])
-        pre_suspend_cb("restart")
-        acknowledge(command_id, "executed")
-        return True
+        return _execute_windows_shutdown_command(
+            command_id,
+            "restart",
+            "/r",
+            restart_comment,
+            popen_fn=popen_fn,
+            pre_suspend_cb=pre_suspend_cb,
+            acknowledge=acknowledge,
+        )
 
     if action == "sleep":
         pre_suspend_cb("sleep")

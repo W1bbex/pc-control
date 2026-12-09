@@ -346,7 +346,7 @@ class MqttDispatcher:
             self._handle_codex_diagnostic_ack(ack_data, target_user)
 
         self._handle_console_ack(cmd_id, data)
-        self._handle_shutdown_ack(cmd_id, result, target_user)
+        self._handle_shutdown_ack(cmd_id, result, target_user, ack_data=ack_data)
         self._handle_workspace_ack(cmd_id, result, ack_data)
 
         pending_min = getattr(app, "pending_minimize_cmd_id", None)
@@ -395,7 +395,7 @@ class MqttDispatcher:
         else:
             app.console.handle_console_ack(pending_cmd, data)
 
-    def _handle_shutdown_ack(self, cmd_id, result, target_user):
+    def _handle_shutdown_ack(self, cmd_id, result, target_user, ack_data=None):
         app = self.app
         pending_shutdown = getattr(app, "pending_shutdown_cmd_id", None)
         if not (cmd_id and pending_shutdown and cmd_id == pending_shutdown):
