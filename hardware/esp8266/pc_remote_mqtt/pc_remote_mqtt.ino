@@ -159,9 +159,16 @@ volatile uint8_t isrQueueHead = 0;
 volatile uint8_t isrQueueTail = 0;
 volatile bool isrQueueOverflow = false;
 
+static inline int IRAM_ATTR fastReadButtonPin() {
+  if (PHYSICAL_BUTTON_PIN == 16) {
+    return (GP16I & 0x01) ? HIGH : LOW;
+  }
+  return (GPI & (1UL << PHYSICAL_BUTTON_PIN)) ? HIGH : LOW;
+}
+
 void IRAM_ATTR physicalButtonISR() {
   const unsigned long nowMs = millis();
-  const int rawState = digitalRead(PHYSICAL_BUTTON_PIN);
+  const int rawState = fastReadButtonPin();
   
   uint8_t nextHead = (isrQueueHead + 1) % ISR_QUEUE_SIZE;
   if (nextHead != isrQueueTail) {
@@ -565,7 +572,7 @@ void processInterruptQueue() {
   }
 }
 
-void publishAck(const String& id, const char* result) {
+bool publishAck(const String& id, const char* result) {
   char payload[220];
   snprintf(
     payload,
@@ -576,9 +583,10 @@ void publishAck(const String& id, const char* result) {
     mqttClientId.c_str()
   );
 
-  mqtt.publish(TOPIC_ACK, payload, false);
-  Serial.print("ACK: ");
+  bool ok = mqtt.publish(TOPIC_ACK, payload, false);
+  Serial.print(ok ? "ACK: " : "ACK FAILED: ");
   Serial.println(payload);
+  return ok;
 }
 
 bool parseCommand(
@@ -684,6 +692,10 @@ void onMqttMessage(char* topic, byte* bytes, unsigned int length) {
     physicalRecording = true; physicalTestMode = false; recordedPasswordLength = 0; recordingLastEventMs = 0; recordingStartedMs = millis(); resetPhysicalAttempt();
     rememberCommandId(id); publishAck(id, "executed"); return;
   }
+  if (action == "CANCEL_PHYSICAL_RECORDING") {
+    physicalRecording = false; recordedPasswordLength = 0; recordingLastEventMs = 0; recordingStartedMs = 0; resetPhysicalAttempt();
+    rememberCommandId(id); publishAck(id, "executed"); return;
+  }
   if (action == "START_PHYSICAL_TEST") {
     physicalTestMode = true; physicalTestStartedMs = millis(); resetPhysicalAttempt();
     rememberCommandId(id); publishAck(id, "executed"); return;
@@ -728,17 +740,21 @@ void onMqttMessage(char* topic, byte* bytes, unsigned int length) {
   }
 
   if (action == "LED_BRIGHTNESS") {
-    int b = value.toInt();
-    if (b > 0 && b <= 255) {
+    uint8_t b = 0;
+    if (parseRgbComponent(value, b)) {
       LedConfig prevLed = ledConfig;
-      ledConfig.brightness = (uint8_t)b;
+      ledConfig.brightness = b;
       if (!saveLedConfig()) {
         ledConfig = prevLed;
         publishAck(id, "eeprom_commit_failed");
         return;
       }
-      argbBrightness = (uint8_t)b;
-      if (argbEnabled) setArgbWhite();
+      argbBrightness = b;
+      if (b == 0) {
+        setArgbOff();
+      } else if (argbEnabled) {
+        setArgbWhite();
+      }
       rememberCommandId(id);
       publishAck(id, "executed");
       return;
@@ -958,8 +974,8 @@ void setup() {
   mqtt.setBufferSize(512);
   mqtt.setKeepAlive(30);
   
-  // Set short timeout to prevent blocking during reconnects
-  mqtt.setSocketTimeout(1);
+  // Match TLS client timeout for CONNACK and packet reads
+  mqtt.setSocketTimeout(3);
 
   lastMqttAttemptMs = millis() - 5000;
   lastNetworkOkMs = millis();
