@@ -30,6 +30,8 @@ if hasattr(sys.stderr, "reconfigure"):
 VDS_HOST = os.getenv("VDS_HOST", "vds")
 LOCAL_DIR = Path(__file__).resolve().parent.parent / "vds_bot"
 REMOTE_BASE = "/opt/pc-control-bot"
+SYSTEMD_UNIT_DIR = "/etc/systemd/system"
+SERVICE_NAME = "pc-control-bot.service"
 
 MANIFEST_FILES = [
     "vds_bot/__init__.py",
@@ -275,6 +277,39 @@ def run_preflight(remote_release_dir):
     print("  -> Isolated import check: OK")
 
 
+def build_service_restart_command():
+    manifest_reader = (
+        "import json, sys; from pathlib import Path; "
+        "files = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))['files']; "
+        "print('package' if 'vds_bot/bot.py' in files else 'flat' if 'bot.py' in files else '')"
+    )
+    drop_in = shlex.quote(f"{SYSTEMD_UNIT_DIR}/{SERVICE_NAME}.d")
+    return "\n".join([
+        f'RELEASE_LAYOUT=$("$REMOTE_DIR/venv/bin/python" -c {shlex.quote(manifest_reader)} "$RELEASE_DIR/release_manifest.json")',
+        'case "$RELEASE_LAYOUT" in',
+        '  package) ENTRYPOINT="-m vds_bot.bot" ;;',
+        '  flat) ENTRYPOINT="$REMOTE_DIR/bot.py" ;;',
+        '  *) echo "Release manifest has no bot entry point" >&2; exit 1 ;;',
+        'esac',
+        f'DROP_IN_DIR={drop_in}',
+        'EXEC_START="$REMOTE_DIR/venv/bin/python $ENTRYPOINT"',
+        'mkdir -p "$DROP_IN_DIR"',
+        'UNIT_TMP=$(mktemp "$DROP_IN_DIR/.release.conf.XXXXXX")',
+        'trap \'rm -f -- "$UNIT_TMP"\' EXIT',
+        'printf \'%s\\n\' "[Service]" "ExecStart=" "ExecStart=$EXEC_START" > "$UNIT_TMP"',
+        'chmod 0644 "$UNIT_TMP"',
+        'mv -fT "$UNIT_TMP" "$DROP_IN_DIR/90-release.conf"',
+        'trap - EXIT',
+        'systemctl daemon-reload',
+        f'LOADED_EXEC_START=$(systemctl show --property=ExecStart --value {SERVICE_NAME})',
+        'case "$LOADED_EXEC_START" in',
+        '  *"argv[]=$EXEC_START ;"*) ;;',
+        '  *) echo "Unexpected systemd ExecStart: $LOADED_EXEC_START" >&2; exit 1 ;;',
+        'esac',
+        f'systemctl restart {SERVICE_NAME}',
+    ])
+
+
 def rollback_to_previous(target_release=None):
     print("[!] INITIATING AUTOMATIC ROLLBACK...")
     if target_release:
@@ -286,20 +321,23 @@ def rollback_to_previous(target_release=None):
         print("[!] No previous_release tag found. Cannot rollback automatically.")
         return False
 
-    prev_dir = f"{REMOTE_BASE}/releases/{shlex.quote(prev_release)}"
+    prev_dir = f"{REMOTE_BASE}/releases/{prev_release}"
     print(f"[*] Rolling back to previous release: {prev_release} ({prev_dir})")
 
     quoted_prev = shlex.quote(prev_release)
     restore_script = (Path(__file__).resolve().parent / "restore_release.py").read_bytes()
     restore_cmd = (
-        f"{REMOTE_BASE}/venv/bin/python - {shlex.quote(REMOTE_BASE)} {quoted_prev} && "
+        "set -e\n"
+        f"REMOTE_DIR={shlex.quote(REMOTE_BASE)}\n"
+        f"RELEASE_DIR={shlex.quote(prev_dir)}\n"
+        f'"$REMOTE_DIR/venv/bin/python" - "$REMOTE_DIR" {quoted_prev} && '
         f"(chown -R root:pccontrol {REMOTE_BASE}/*.py {REMOTE_BASE}/requirements.txt {REMOTE_BASE}/vds_bot {REMOTE_BASE}/resources {REMOTE_BASE}/routers {REMOTE_BASE}/core 2>/dev/null || true) && "
         f"(chmod 0644 {REMOTE_BASE}/*.py {REMOTE_BASE}/requirements.txt 2>/dev/null || true) && "
         f"if [ -d {REMOTE_BASE}/vds_bot ]; then find {REMOTE_BASE}/vds_bot -type d -exec chmod 0755 {{}} + && find {REMOTE_BASE}/vds_bot -type f -name '*.py' -exec chmod 0644 {{}} +; fi && "
         f"if [ -d {REMOTE_BASE}/resources ]; then find {REMOTE_BASE}/resources -type d -exec chmod 0755 {{}} + && find {REMOTE_BASE}/resources -type f -exec chmod 0644 {{}} +; fi && "
         f"if [ -d {REMOTE_BASE}/routers ]; then chmod 0755 {REMOTE_BASE}/routers && find {REMOTE_BASE}/routers -maxdepth 1 -name '*.py' -exec chmod 0644 {{}} +; fi && "
         f"if [ -d {REMOTE_BASE}/core ]; then chmod 0755 {REMOTE_BASE}/core && chmod 0644 {REMOTE_BASE}/core/*.py; fi && "
-        f"systemctl restart pc-control-bot.service"
+        "{\n" + build_service_restart_command() + "\n}"
     )
     run_ssh(restore_cmd, input_bytes=restore_script)
     time.sleep(3)
@@ -320,7 +358,7 @@ def build_deploy_command(
     prev_tag="",
     remote_base=REMOTE_BASE,
     manifest_files=None,
-    restart_cmd="systemctl restart pc-control-bot.service",
+    restart_cmd=None,
 ):
     files_list = list(MANIFEST_FILES if manifest_files is None else manifest_files)
     files_str = " ".join(shlex.quote(f) for f in files_list)
@@ -373,7 +411,7 @@ def build_deploy_command(
         '  find "$REMOTE_DIR/core" -maxdepth 1 -name \'*.py\' -exec chmod 0644 {} +',
         "fi",
         'echo "DEPLOY_START_TS=$(date +%s)"',
-        restart_cmd,
+        build_service_restart_command() if restart_cmd is None else restart_cmd,
     ])
     return "\n".join(lines)
 

@@ -1,8 +1,11 @@
 """Domain tests for test_deploy_vds."""
 import hashlib
+import json
 import shlex
 import shutil
 import subprocess
+import sys
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -96,8 +99,6 @@ def test_deploy_and_verify_rolls_back_and_cleans_stage_on_mid_deploy_error():
 
 
 def _find_working_posix_shell():
-    from pathlib import Path
-
     candidates = [shutil.which(name) for name in ("sh", "bash")]
     git_bin = shutil.which("git")
     if git_bin:
@@ -118,6 +119,108 @@ def _find_working_posix_shell():
         if probe.returncode == 0:
             return sh_bin
     return None
+
+
+@pytest.fixture
+def release_service(tmp_path, monkeypatch):
+    sh_bin = _find_working_posix_shell()
+    if sh_bin is None:
+        pytest.skip("Working POSIX shell unavailable")
+
+    base = tmp_path / "prod"
+    unit_dir = tmp_path / "systemd"
+    loaded = tmp_path / "loaded"
+    started = tmp_path / "started"
+    python_wrapper = base / "venv" / "bin" / "python"
+    python_wrapper.parent.mkdir(parents=True)
+    python_wrapper.write_text(
+        f'#!/bin/sh\nexec {shlex.quote(Path(sys.executable).as_posix())} "$@"\n', encoding="utf-8",
+    )
+    python_wrapper.chmod(0o755)
+    drop_in = unit_dir / "pc-control-bot.service.d" / "90-release.conf"
+    fake_systemctl = f"""
+LOADED={shlex.quote(loaded.as_posix())}
+STARTED={shlex.quote(started.as_posix())}
+DROP_IN={shlex.quote(drop_in.as_posix())}
+systemctl() {{
+    case "$1" in
+        daemon-reload) if [ -z "$KEEP_OLD_UNIT" ]; then sed -n 's/^ExecStart=\\(..*\\)$/\\1/p' "$DROP_IN" > "$LOADED"; fi ;;
+        show) printf '{{ path={python_wrapper.as_posix()} ; argv[]=%s ; ignore_errors=no }}\\n' "$(cat "$LOADED")" ;;
+        restart) cp "$LOADED" "$STARTED" ;;
+        is-active) if [ -f "$STARTED" ]; then printf 'active\\n'; else printf 'inactive\\n'; return 3; fi ;;
+        *) return 2 ;;
+    esac
+}}
+"""
+    monkeypatch.setattr(deploy_vds, "REMOTE_BASE", base.as_posix())
+    monkeypatch.setattr(deploy_vds, "SYSTEMD_UNIT_DIR", unit_dir.as_posix())
+    monkeypatch.setattr(deploy_vds.time, "sleep", lambda _seconds: None)
+
+    def fake_ssh(command, check=True, input_bytes=None):
+        started_command = subprocess.run(
+            [sh_bin, "-c", fake_systemctl + command],
+            input=input_bytes, capture_output=True, timeout=20,
+        )
+        stdout = started_command.stdout.decode("utf-8")
+        stderr = started_command.stderr.decode("utf-8")
+        if check and started_command.returncode:
+            raise RuntimeError(stderr)
+        return subprocess.CompletedProcess(command, started_command.returncode, stdout, stderr)
+
+    monkeypatch.setattr(deploy_vds, "run_ssh", fake_ssh)
+    return base, python_wrapper, loaded, started
+
+
+def _write_bot_release(base, name, entry_point):
+    release = base / "releases" / name
+    entry = release / entry_point
+    entry.parent.mkdir(parents=True)
+    contents = b"print('bot')\n"
+    entry.write_bytes(contents)
+    manifest = {"files": {entry_point: {"sha256": hashlib.sha256(contents).hexdigest()}}}
+    (release / "release_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return release
+
+
+def test_deploy_reloads_systemd_with_package_entry_point(release_service):
+    base, python_wrapper, loaded, started = release_service
+    old = f"{python_wrapper.as_posix()} {base.as_posix()}/bot.py"
+    new = f"{python_wrapper.as_posix()} -m vds_bot.bot"
+    loaded.write_text(old + "\n", encoding="utf-8")
+    entry = "vds_bot/bot.py"
+    release = _write_bot_release(base, "package", entry)
+
+    command = deploy_vds.build_deploy_command(
+        "package", release.as_posix(), remote_base=base.as_posix(), manifest_files=[entry],
+    )
+    deploy_vds.run_ssh(command)
+
+    assert started.read_text(encoding="utf-8").strip() == new
+
+
+def test_rollback_reloads_systemd_with_flat_entry_point(release_service):
+    base, python_wrapper, loaded, started = release_service
+    loaded.write_text(f"{python_wrapper.as_posix()} -m vds_bot.bot\n", encoding="utf-8")
+    _write_bot_release(base, "flat", "bot.py")
+    (base / "vds_bot").mkdir()
+    (base / "vds_bot" / "bot.py").write_text("print('package')\n", encoding="utf-8")
+
+    assert deploy_vds.rollback_to_previous(target_release="flat") is True
+    assert started.read_text(encoding="utf-8").strip() == f"{python_wrapper.as_posix()} {base.as_posix()}/bot.py"
+
+
+def test_deploy_rejects_an_overridden_systemd_entry_point(release_service):
+    base, python_wrapper, loaded, started = release_service
+    loaded.write_text(f"{python_wrapper.as_posix()} {base.as_posix()}/bot.py\n", encoding="utf-8")
+    entry = "vds_bot/bot.py"
+    release = _write_bot_release(base, "package", entry)
+
+    command = deploy_vds.build_deploy_command(
+        "package", release.as_posix(), remote_base=base.as_posix(), manifest_files=[entry],
+    )
+    with pytest.raises(RuntimeError, match="Unexpected systemd ExecStart"):
+        deploy_vds.run_ssh("KEEP_OLD_UNIT=1\n" + command)
+    assert not started.exists()
 
 
 def test_build_deploy_command_aborts_on_mid_swap_failure_in_real_shell(tmp_path):
