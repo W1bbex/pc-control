@@ -332,6 +332,7 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
     def process_command(self, command):
         parsed = parse_and_validate_command(
             command,
+            topic=TOPIC_COMMAND,
             acknowledge=self.acknowledge,
             remember_command=lambda cid: self.remember_command(cid),
             max_id_len=MAX_COMMAND_ID_LENGTH,

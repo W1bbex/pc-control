@@ -393,7 +393,7 @@ class PCControlAgent(
                     if not isinstance(cmd, dict):
                         LOG.warning("Invalid media command payload type: %s", type(cmd).__name__)
                         return
-                    sig_ok, sig_reason = verify_command_signature(cmd)
+                    sig_ok, sig_reason = verify_command_signature(cmd, topic=TOPIC_MEDIA_COMMAND)
                     if not sig_ok:
                         LOG.warning("Rejecting media command %r: HMAC verification failed (%s)", cmd.get("id"), sig_reason)
                         return
@@ -464,7 +464,7 @@ class PCControlAgent(
             if not isinstance(parsed, dict):
                 raise ValueError(f"Expected JSON object for activity query, got {type(parsed).__name__}")
             req = parsed
-            sig_ok, sig_reason = verify_command_signature(parsed)
+            sig_ok, sig_reason = verify_command_signature(parsed, topic=TOPIC_ACTIVITY_QUERY)
             if not sig_ok:
                 LOG.warning("Rejecting activity query %r: HMAC verification failed (%s)", parsed.get("id"), sig_reason)
                 err_payload = json.dumps({"req": req, "result": [], "error": sig_reason}, ensure_ascii=False)

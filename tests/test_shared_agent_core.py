@@ -569,6 +569,7 @@ def test_agent_common_infinity_and_hosts_in_place_and_sensor_stop(tmp_path, monk
     acked = []
     assert parse_and_validate_command(
         {"id": "cmd-inf", "action": "ping", "expires": float("inf")},
+        topic="test/commands",
         acknowledge=lambda cid, res, data=None: acked.append((cid, res)),
         remember_command=lambda _cid: True,
     ) is None
@@ -683,7 +684,7 @@ def test_system_and_desktop_agents_enforce_hmac_when_configured(monkeypatch):
     sa._action_executor.submit.assert_not_called()
 
     # Validly signed command with same id is accepted (replay cache wasn't poisoned!)
-    signed = sign_command_payload(forged)
+    signed = sign_command_payload(forged, topic=boot_agent.TOPIC_COMMAND)
     sa.acknowledge.reset_mock()
     sa.process_command(signed)
     sa.remember_command.assert_called_once_with("sys-forged-1")
@@ -700,7 +701,10 @@ def test_system_and_desktop_agents_enforce_hmac_when_configured(monkeypatch):
     d._aux_executor = None
     d.media_manager.execute_command.assert_not_called()
 
-    signed_media = sign_command_payload({"id": "m2", "action": "seek", "position": 12, "expires": now + 30})
+    signed_media = sign_command_payload(
+        {"id": "m2", "action": "seek", "position": 12, "expires": now + 30},
+        topic=desktop_agent_mod.TOPIC_MEDIA_COMMAND,
+    )
     d.on_message(
         None,
         None,

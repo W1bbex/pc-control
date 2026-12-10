@@ -111,6 +111,7 @@ def ensure_mqtt_thread(
 def parse_and_validate_command(
     command,
     *,
+    topic: str,
     acknowledge,
     remember_command,
     max_id_len: int = 80,
@@ -151,7 +152,7 @@ def parse_and_validate_command(
         log.warning("Ignoring %s with invalid or missing id: %r", label, command_id)
         return None
 
-    sig_ok, sig_reason = verify_command_signature(command)
+    sig_ok, sig_reason = verify_command_signature(command, topic=topic)
     if not sig_ok:
         log.warning("Rejecting %s id=%s: HMAC verification failed (%s)", label, command_id, sig_reason)
         acknowledge(command_id, "invalid_signature", {"error": sig_reason})

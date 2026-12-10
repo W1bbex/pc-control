@@ -16,7 +16,7 @@ from core.agent_common import (
     suspend_windows_system,
 )
 from desktop.codex_launch import diagnose_codex_launch
-from desktop.constants import BASE_DIR
+from desktop.constants import BASE_DIR, TOPIC_COMMAND
 
 LOG = logging.getLogger("pc-control-agent")
 EXPORT_PATH = BASE_DIR / "data" / "exports" / "antigravity-accounts.json"
@@ -284,6 +284,7 @@ class ActionDispatcherMixin:
     def process_command(self, command):
         parsed = parse_and_validate_command(
             command,
+            topic=TOPIC_COMMAND,
             acknowledge=self.acknowledge,
             remember_command=lambda cid: self.remember_command(cid),
             max_id_len=80,

@@ -35,11 +35,11 @@ def validate_hmac_configuration(
     return effective_secret
 
 
-def canonical_command_bytes(payload: dict[str, Any]) -> bytes:
-    """Serialize MQTT command dictionary deterministically excluding any 'sig' field."""
+def canonical_command_bytes(payload: dict[str, Any], *, topic: str) -> bytes:
+    """Serialize the destination and unsigned command in a single unambiguous envelope."""
     unsigned = {k: v for k, v in payload.items() if k != "sig"}
     return json.dumps(
-        unsigned,
+        [topic, unsigned],
         ensure_ascii=False,
         separators=(",", ":"),
         sort_keys=True,
@@ -47,11 +47,11 @@ def canonical_command_bytes(payload: dict[str, Any]) -> bytes:
     ).encode("utf-8")
 
 
-def compute_command_signature(payload: dict[str, Any], secret: str) -> str:
+def compute_command_signature(payload: dict[str, Any], secret: str, *, topic: str) -> str:
     """Compute lowercase hex HMAC-SHA256 signature for an unsigned command dict."""
     return hmac.new(
         secret.encode("utf-8"),
-        canonical_command_bytes(payload),
+        canonical_command_bytes(payload, topic=topic),
         hashlib.sha256,
     ).hexdigest()
 
@@ -59,6 +59,7 @@ def compute_command_signature(payload: dict[str, Any], secret: str) -> str:
 def sign_command_payload(
     payload: dict[str, Any],
     *,
+    topic: str,
     secret: str | None = None,
     require_hmac: bool | None = None,
 ) -> dict[str, Any]:
@@ -67,13 +68,14 @@ def sign_command_payload(
     if not effective_secret:
         return dict(payload)
     signed = dict(payload)
-    signed["sig"] = compute_command_signature(signed, effective_secret)
+    signed["sig"] = compute_command_signature(signed, effective_secret, topic=topic)
     return signed
 
 
 def verify_command_signature(
     payload: dict[str, Any],
     *,
+    topic: str,
     secret: str | None = None,
     require_hmac: bool | None = None,
 ) -> tuple[bool, str]:
@@ -87,10 +89,13 @@ def verify_command_signature(
     sig = payload.get("sig")
     if not isinstance(sig, str) or not sig.strip():
         return False, "missing_signature"
+    signature = sig.strip().lower()
+    if not signature.isascii():
+        return False, "signature_mismatch"
     try:
-        expected = compute_command_signature(payload, effective_secret)
+        expected = compute_command_signature(payload, effective_secret, topic=topic)
     except (TypeError, ValueError):
         return False, "unserializable_payload"
-    if not hmac.compare_digest(sig.strip().lower(), expected.lower()):
+    if not hmac.compare_digest(signature, expected):
         return False, "signature_mismatch"
     return True, "ok"
