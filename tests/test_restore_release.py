@@ -77,6 +77,48 @@ def test_restore_recovers_from_partial_activation(tmp_path, monkeypatch):
     assert (tmp_path / "current_release").read_text() == "current\n"
 
 
+@pytest.mark.parametrize("had_current", [True, False])
+def test_restore_rolls_back_files_and_current_marker_when_previous_marker_update_fails(
+    tmp_path, monkeypatch, had_current,
+):
+    make_release(tmp_path)
+    current = tmp_path / "current_release"
+    previous = tmp_path / "previous_release"
+    previous.write_text("older\n", encoding="utf-8")
+    if not had_current:
+        current.unlink()
+    replace = os.replace
+
+    def replace_with_failure(source, target):
+        if target == previous:
+            raise PermissionError("previous marker update failed")
+        return replace(source, target)
+
+    if had_current:
+        monkeypatch.setattr(os, "replace", replace_with_failure)
+    else:
+        from pathlib import Path
+
+        unlink = Path.unlink
+
+        def unlink_with_failure(path, *, missing_ok=False):
+            if path == previous:
+                raise PermissionError("previous marker update failed")
+            return unlink(path, missing_ok=missing_ok)
+
+        monkeypatch.setattr(Path, "unlink", unlink_with_failure)
+
+    with pytest.raises(PermissionError, match="previous marker update failed"):
+        restore_release(tmp_path, "old")
+
+    assert (tmp_path / "bot.py").read_bytes() == b"current"
+    assert (tmp_path / "routers/menu.py").read_bytes() == b"current"
+    assert previous.read_text(encoding="utf-8") == "older\n"
+    assert current.exists() == had_current
+    if had_current:
+        assert current.read_text(encoding="utf-8") == "current\n"
+
+
 def test_manifest_includes_extracted_runtime_dependencies():
     manifest = deploy_vds.compute_manifest()
     assert "core/__init__.py" in manifest["files"]
