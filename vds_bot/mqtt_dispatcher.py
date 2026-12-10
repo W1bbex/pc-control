@@ -14,22 +14,13 @@ import threading
 import time
 from datetime import datetime
 
-try:
-    from .power_scheduler import (
-        get_app_state_lock,
-        is_pc_online_for_auto_led,
-        sync_auto_led,
-    )
-    from .telegram_delivery import get_delivery
-    from .tz import MOSCOW
-except ImportError:
-    from power_scheduler import (
-        get_app_state_lock,
-        is_pc_online_for_auto_led,
-        sync_auto_led,
-    )
-    from telegram_delivery import get_delivery
-    from tz import MOSCOW
+from .power_scheduler import (
+    get_app_state_lock,
+    is_pc_online_for_auto_led,
+    sync_auto_led,
+)
+from .telegram_delivery import get_delivery
+from .tz import MOSCOW
 
 LOG = logging.getLogger("pc-control-bot.mqtt_dispatcher")
 ALLOWED_USER_ID = int(os.environ.get("TELEGRAM_ALLOWED_USER_ID") or 0)
@@ -408,9 +399,17 @@ class MqttDispatcher:
                 "<b>✅ Windows приняла команду выключения.</b>\n\nОжидаю подтверждение, что ПК действительно перешёл в offline…",
             )
         elif result not in {"progress", "duplicate_ignored"}:
+            detail = ""
+            if isinstance(ack_data, dict):
+                err = ack_data.get("error")
+                code = ack_data.get("exit_code")
+                if err:
+                    detail = f"\nПричина: <code>{html.escape(str(err)[:300])}</code>"
+                elif code is not None:
+                    detail = f"\nКод завершения: <code>{html.escape(str(code))}</code>"
             app.ui.send_message(
                 target_user,
-                f"<b>❌ Выключение отклонено.</b>\n\nОтвет системного агента: <code>{html.escape(str(result))}</code>",
+                f"<b>❌ Выключение отклонено.</b>\n\nОтвет агента: <code>{html.escape(str(result))}</code>{detail}",
                 reply_markup=app._power_menu_markup(),
             )
             app.scheduler.clear_pending_shutdown()

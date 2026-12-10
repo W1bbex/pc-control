@@ -12,22 +12,13 @@ import threading
 import time
 from datetime import datetime
 
-try:
-    from .power_ui import (
-        get_activity_timeout_card,
-        get_ag_timeout_card,
-        get_shutdown_schedule_confirm_card,
-        get_shutdown_timeout_card,
-    )
-    from .tz import MOSCOW
-except ImportError:
-    from power_ui import (
-        get_activity_timeout_card,
-        get_ag_timeout_card,
-        get_shutdown_schedule_confirm_card,
-        get_shutdown_timeout_card,
-    )
-    from tz import MOSCOW
+from .power_ui import (
+    get_activity_timeout_card,
+    get_ag_timeout_card,
+    get_shutdown_schedule_confirm_card,
+    get_shutdown_timeout_card,
+)
+from .tz import MOSCOW
 
 LOG = logging.getLogger("pc-control-bot.scheduler")
 ALLOWED_USER_ID = int(os.environ.get("TELEGRAM_ALLOWED_USER_ID") or 0)

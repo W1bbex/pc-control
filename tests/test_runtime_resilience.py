@@ -174,7 +174,7 @@ def test_bot_env_empty_string_conversion_safety():
         [
             sys.executable,
             "-c",
-            "import sys; sys.path.insert(0, 'vds_bot'); import bot; assert bot.ALLOWED_USER_ID == 0; assert bot.MQTT_PORT == 1883",
+            "import vds_bot.bot as bot; assert bot.ALLOWED_USER_ID == 0; assert bot.MQTT_PORT == 1883",
         ],
         cwd=Path(__file__).resolve().parent.parent,
         env=env,

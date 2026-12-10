@@ -32,41 +32,42 @@ LOCAL_DIR = Path(__file__).resolve().parent.parent / "vds_bot"
 REMOTE_BASE = "/opt/pc-control-bot"
 
 MANIFEST_FILES = [
-    "action_helpers.py",
-    "bot.py",
-    "console_service.py",
-    "health_engine.py",
-    "history.py",
-    "instance_lock.py",
-    "monitoring.py",
-    "mqtt_dispatcher.py",
-    "mqtt_gateway.py",
-    "physical_button.py",
-    "player_manager.py",
-    "power_flow.py",
-    "power_scheduler.py",
-    "power_state.py",
-    "power_transitions.py",
-    "power_ui.py",
-    "telegram_ui.py",
-    "telegram_delivery.py",
-    "tz.py",
-    "ui_icons.py",
-    "ui_markups.py",
-    "ui_templates.py",
-    "workspace_runner.py",
-    "workspace_ui.py",
+    "vds_bot/__init__.py",
+    "vds_bot/action_helpers.py",
+    "vds_bot/bot.py",
+    "vds_bot/console_service.py",
+    "vds_bot/health_engine.py",
+    "vds_bot/history.py",
+    "vds_bot/instance_lock.py",
+    "vds_bot/monitoring.py",
+    "vds_bot/mqtt_dispatcher.py",
+    "vds_bot/mqtt_gateway.py",
+    "vds_bot/physical_button.py",
+    "vds_bot/player_manager.py",
+    "vds_bot/power_flow.py",
+    "vds_bot/power_scheduler.py",
+    "vds_bot/power_state.py",
+    "vds_bot/power_transitions.py",
+    "vds_bot/power_ui.py",
+    "vds_bot/telegram_ui.py",
+    "vds_bot/telegram_delivery.py",
+    "vds_bot/tz.py",
+    "vds_bot/ui_icons.py",
+    "vds_bot/ui_markups.py",
+    "vds_bot/ui_templates.py",
+    "vds_bot/workspace_runner.py",
+    "vds_bot/workspace_ui.py",
     "requirements.txt",
     "resources/icons.json",
-    "routers/__init__.py",
-    "routers/command_router.py",
-    "routers/console_router.py",
-    "routers/monitoring_router.py",
-    "routers/physical_router.py",
-    "routers/player_router.py",
-    "routers/power_router.py",
-    "routers/workspace_router.py",
-    "routers/antigravity_router.py",
+    "vds_bot/routers/__init__.py",
+    "vds_bot/routers/command_router.py",
+    "vds_bot/routers/console_router.py",
+    "vds_bot/routers/monitoring_router.py",
+    "vds_bot/routers/physical_router.py",
+    "vds_bot/routers/player_router.py",
+    "vds_bot/routers/power_router.py",
+    "vds_bot/routers/workspace_router.py",
+    "vds_bot/routers/antigravity_router.py",
     "core/__init__.py",
     "core/premium_checker.py",
 ]
@@ -77,6 +78,8 @@ def release_source(filename):
         return Path(__file__).resolve().parent / "vds_core_init.py"
     if filename in ("core/premium_checker.py", "resources/icons.json"):
         return LOCAL_DIR.parent / filename
+    if filename.startswith("vds_bot/"):
+        return LOCAL_DIR / filename.removeprefix("vds_bot/")
     return LOCAL_DIR / filename
 
 
@@ -257,10 +260,11 @@ def run_preflight(remote_release_dir):
     # 2. Strict import check with isolated PYTHONPATH
     import_cmd = (
         f"PYTHONPATH={remote_release_dir} {REMOTE_BASE}/venv/bin/python -c \""
-        f"import sys; sys.path.insert(0, {remote_release_dir!r}); from core.premium_checker import PremiumChecker; "
-        f"import action_helpers; import bot; import health_engine; import history; import monitoring; "
-        f"import mqtt_gateway; import physical_button; import power_flow; import power_state; import power_transitions; import power_ui; import telegram_ui; import telegram_delivery; "
-        f"from routers import antigravity_router, command_router, console_router, monitoring_router, "
+        f"import sys; sys.path.insert(0, {remote_release_dir!r}); "
+        f"from core.premium_checker import PremiumChecker; "
+        f"from vds_bot import action_helpers, bot, health_engine, history, monitoring, "
+        f"mqtt_gateway, physical_button, power_flow, power_state, power_transitions, power_ui, telegram_ui, telegram_delivery; "
+        f"from vds_bot.routers import antigravity_router, command_router, console_router, monitoring_router, "
         f"physical_router, player_router, power_router, workspace_router; "
         f"print('ALL_MODULES_IMPORTED_OK')\""
     )
@@ -288,8 +292,9 @@ def rollback_to_previous(target_release=None):
     restore_script = (Path(__file__).resolve().parent / "restore_release.py").read_bytes()
     restore_cmd = (
         f"{REMOTE_BASE}/venv/bin/python - {shlex.quote(REMOTE_BASE)} {quoted_prev} && "
-        f"(chown -R root:pccontrol {REMOTE_BASE}/*.py {REMOTE_BASE}/requirements.txt {REMOTE_BASE}/resources {REMOTE_BASE}/routers {REMOTE_BASE}/core 2>/dev/null || true) && "
+        f"(chown -R root:pccontrol {REMOTE_BASE}/*.py {REMOTE_BASE}/requirements.txt {REMOTE_BASE}/vds_bot {REMOTE_BASE}/resources {REMOTE_BASE}/routers {REMOTE_BASE}/core 2>/dev/null || true) && "
         f"(chmod 0644 {REMOTE_BASE}/*.py {REMOTE_BASE}/requirements.txt 2>/dev/null || true) && "
+        f"if [ -d {REMOTE_BASE}/vds_bot ]; then find {REMOTE_BASE}/vds_bot -type d -exec chmod 0755 {{}} + && find {REMOTE_BASE}/vds_bot -type f -name '*.py' -exec chmod 0644 {{}} +; fi && "
         f"if [ -d {REMOTE_BASE}/resources ]; then find {REMOTE_BASE}/resources -type d -exec chmod 0755 {{}} + && find {REMOTE_BASE}/resources -type f -exec chmod 0644 {{}} +; fi && "
         f"if [ -d {REMOTE_BASE}/routers ]; then chmod 0755 {REMOTE_BASE}/routers && find {REMOTE_BASE}/routers -maxdepth 1 -name '*.py' -exec chmod 0644 {{}} +; fi && "
         f"if [ -d {REMOTE_BASE}/core ]; then chmod 0755 {REMOTE_BASE}/core && chmod 0644 {REMOTE_BASE}/core/*.py; fi && "
@@ -348,8 +353,12 @@ def build_deploy_command(
         f'printf \'%s\\n\' {shlex.quote(release_tag)} > "$CURR_TMP"',
         'chmod 0644 "$CURR_TMP"',
         'mv -f "$CURR_TMP" "$REMOTE_DIR/current_release"',
-        '(chown -R root:pccontrol "$REMOTE_DIR"/*.py "$REMOTE_DIR"/requirements.txt "$REMOTE_DIR"/resources "$REMOTE_DIR"/routers "$REMOTE_DIR"/core 2>/dev/null || true)',
+        '(chown -R root:pccontrol "$REMOTE_DIR"/*.py "$REMOTE_DIR"/requirements.txt "$REMOTE_DIR"/vds_bot "$REMOTE_DIR"/resources "$REMOTE_DIR"/routers "$REMOTE_DIR"/core 2>/dev/null || true)',
         '(chmod 0644 "$REMOTE_DIR"/*.py "$REMOTE_DIR"/requirements.txt 2>/dev/null || true)',
+        'if [ -d "$REMOTE_DIR/vds_bot" ]; then',
+        '  find "$REMOTE_DIR/vds_bot" -type d -exec chmod 0755 {} +',
+        '  find "$REMOTE_DIR/vds_bot" -type f -name \'*.py\' -exec chmod 0644 {} +',
+        "fi",
         'if [ -d "$REMOTE_DIR/resources" ]; then',
         '  find "$REMOTE_DIR/resources" -type d -exec chmod 0755 {} +',
         '  find "$REMOTE_DIR/resources" -type f -exec chmod 0644 {} +',

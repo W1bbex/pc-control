@@ -12,10 +12,7 @@ from __future__ import annotations
 import html
 from typing import Any, Dict, Optional, Tuple
 
-try:
-    from .telegram_ui import ICONS
-except ImportError:
-    from telegram_ui import ICONS
+from .telegram_ui import ICONS
 
 
 def build_flow_btn(text: str, style: str, callback_data: str, icon: Optional[str] = None) -> Dict[str, Any]:

@@ -9,10 +9,9 @@ from collections import deque
 
 import paho.mqtt.client as mqtt
 
-try:
-    from .health_engine import HealthEngine, _parse_ts
-except ImportError:
-    from health_engine import HealthEngine, _parse_ts
+from core.command_auth import sign_command_payload
+
+from .health_engine import HealthEngine, _parse_ts
 
 LOG = logging.getLogger("pc-control-bot.mqtt_gateway")
 UNLOCK_CONFIRM_SECONDS = 3.0

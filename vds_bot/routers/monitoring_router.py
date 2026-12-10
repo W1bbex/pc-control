@@ -7,28 +7,16 @@ import time
 import uuid
 from datetime import datetime, timedelta
 
-try:
-    from vds_bot.action_helpers import (
-        LED_WHITE_PRESETS,
-        apply_led_power,
-        apply_led_preset,
-        led_brightness_percent,
-    )
-    from vds_bot.power_flow import PowerFlowStage
-    from vds_bot.power_scheduler import get_app_state_lock
-    from vds_bot.telegram_ui import ICONS
-    from vds_bot.tz import MOSCOW
-except ImportError:
-    from action_helpers import (
-        LED_WHITE_PRESETS,
-        apply_led_power,
-        apply_led_preset,
-        led_brightness_percent,
-    )
-    from power_flow import PowerFlowStage
-    from power_scheduler import get_app_state_lock
-    from telegram_ui import ICONS
-    from tz import MOSCOW
+from vds_bot.action_helpers import (
+    LED_WHITE_PRESETS,
+    apply_led_power,
+    apply_led_preset,
+    led_brightness_percent,
+)
+from vds_bot.power_flow import PowerFlowStage
+from vds_bot.power_scheduler import get_app_state_lock
+from vds_bot.telegram_ui import ICONS
+from vds_bot.tz import MOSCOW
 
 LOG = logging.getLogger("pc-control-bot.routers.monitoring")
 _CHART_INIT_LOCK = threading.Lock()

@@ -7,10 +7,7 @@ import time
 import uuid
 from typing import Optional
 
-try:
-    from vds_bot.power_scheduler import get_app_state_lock
-except ImportError:
-    from power_scheduler import get_app_state_lock
+from vds_bot.power_scheduler import get_app_state_lock
 
 LOG = logging.getLogger("pc-control-bot.routers.antigravity")
 

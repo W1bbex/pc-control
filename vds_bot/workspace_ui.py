@@ -3,10 +3,7 @@
 
 import html
 
-try:
-    from .ui_icons import ICONS
-except ImportError:
-    from ui_icons import ICONS
+from .ui_icons import ICONS
 
 
 def format_workspace_step_line(step, status_str):

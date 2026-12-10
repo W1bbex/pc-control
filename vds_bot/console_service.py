@@ -8,10 +8,7 @@ import html
 import logging
 import time
 
-try:
-    from .power_scheduler import get_app_state_lock
-except ImportError:
-    from power_scheduler import get_app_state_lock
+from .power_scheduler import get_app_state_lock
 
 LOG = logging.getLogger("pc-control-bot.console")
 

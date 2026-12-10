@@ -5,18 +5,8 @@ import html
 import logging
 import math
 
-try:
-    from .ui_icons import (
-        DEFAULT_PLAYER_ICONS,
-        ICONS,
-    )
-    from .ui_markups import UiMarkupsMixin
-except ImportError:
-    from ui_icons import (
-        DEFAULT_PLAYER_ICONS,
-        ICONS,
-    )
-    from ui_markups import UiMarkupsMixin
+from .ui_icons import DEFAULT_PLAYER_ICONS, ICONS
+from .ui_markups import UiMarkupsMixin
 
 LOG = logging.getLogger("pc-control-bot.ui_templates")
 

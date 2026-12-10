@@ -81,7 +81,8 @@ def test_manifest_includes_extracted_runtime_dependencies():
     manifest = deploy_vds.compute_manifest()
     assert "core/__init__.py" in manifest["files"]
     assert "core/premium_checker.py" in manifest["files"]
-    assert "power_transitions.py" in manifest["files"]
+    assert "vds_bot/__init__.py" in manifest["files"]
+    assert "vds_bot/power_transitions.py" in manifest["files"]
 
 
 def test_staged_package_imports_premium_checker(tmp_path, monkeypatch):
@@ -94,13 +95,29 @@ def test_staged_package_imports_premium_checker(tmp_path, monkeypatch):
 
     monkeypatch.setattr(deploy_vds, "run_ssh", fake_ssh)
     deploy_vds.stage_release()
+    base_resolved = tmp_path.resolve()
     with tarfile.open(fileobj=io.BytesIO(uploads[0]), mode="r:gz") as archive:
-        for name in ("core/__init__.py", "core/premium_checker.py"):
-            target = tmp_path / name
+        for member in archive.getmembers():
+            if not member.isfile():
+                continue
+            target = (tmp_path / member.name).resolve()
+            assert target.is_relative_to(base_resolved)
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(archive.extractfile(name).read())
+            extracted = archive.extractfile(member)
+            assert extracted is not None
+            target.write_bytes(extracted.read())
     result = subprocess.run(
-        [sys.executable, "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); from core.premium_checker import PremiumChecker", str(tmp_path)],
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            (
+                "import sys; sys.path.insert(0, sys.argv[1]); "
+                "from core.premium_checker import PremiumChecker; "
+                "import vds_bot.bot; import vds_bot.routers"
+            ),
+            str(tmp_path),
+        ],
         capture_output=True,
         text=True,
         timeout=30,

@@ -13,10 +13,7 @@ from contextlib import nullcontext
 LOG = logging.getLogger("pc-control-bot.player")
 ALLOWED_USER_ID = int(os.environ.get("TELEGRAM_ALLOWED_USER_ID") or 0)
 
-try:
-    from .telegram_delivery import get_delivery
-except ImportError:
-    from telegram_delivery import get_delivery
+from .telegram_delivery import get_delivery
 
 
 class PlayerManager:

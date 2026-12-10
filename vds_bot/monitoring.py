@@ -6,13 +6,12 @@ import html
 import logging
 import math
 import os
+import queue
+import threading
 import time
 from pathlib import Path
 
-try:
-    from .history import TelemetryHistory
-except ImportError:
-    from history import TelemetryHistory
+from .history import TelemetryHistory
 
 HISTORY_DB_PATH = Path(os.environ.get("TELEMETRY_HISTORY_DB_PATH", "/var/lib/pc-control-bot/telemetry_history.db"))
 

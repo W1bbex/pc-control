@@ -11,26 +11,15 @@ import threading
 import time
 import uuid
 
-try:
-    from .telegram_ui import ICONS
-    from .workspace_ui import (
-        build_minimize_failed_markup,
-        build_setup_cancel_markup,
-        build_setup_checklist_text,
-        build_setup_locked_card,
-        build_setup_retry_markup,
-        build_setup_success_markup,
-    )
-except ImportError:
-    from telegram_ui import ICONS
-    from workspace_ui import (
-        build_minimize_failed_markup,
-        build_setup_cancel_markup,
-        build_setup_checklist_text,
-        build_setup_locked_card,
-        build_setup_retry_markup,
-        build_setup_success_markup,
-    )
+from .telegram_ui import ICONS
+from .workspace_ui import (
+    build_minimize_failed_markup,
+    build_setup_cancel_markup,
+    build_setup_checklist_text,
+    build_setup_locked_card,
+    build_setup_retry_markup,
+    build_setup_success_markup,
+)
 
 LOG = logging.getLogger("pc-control-bot.workspace")
 

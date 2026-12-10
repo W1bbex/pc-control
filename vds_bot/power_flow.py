@@ -66,6 +66,7 @@ class PowerFlowManager:
         self.reboot_with_unlock = False
         self.reboot_started_at = 0.0
         self.reboot_offline_detected = False
+        self.reboot_cmd_id = None
         self.on_workspace_start_cb = None
         self.on_game_start_cb = None
         self.on_workspace_timeout_cb = None
@@ -108,6 +109,7 @@ class PowerFlowManager:
             self.reboot_with_unlock = bool(data.get("reboot_with_unlock", False))
             self.reboot_started_at = float(data.get("reboot_started_at", 0.0))
             self.reboot_offline_detected = bool(data.get("reboot_offline_detected", False))
+            self.reboot_cmd_id = data.get("reboot_cmd_id")
 
             if self.stage == PowerFlowStage.UNLOCKING:
                 LOG.info("Bot restarted during UNLOCKING. Pausing auto-retry, requiring user interaction.")

@@ -46,7 +46,7 @@ def test_slow_telegram_does_not_delay_next_mqtt_ack():
 
 
 def test_delivery_module_is_in_release_manifest():
-    assert "telegram_delivery.py" in compute_manifest()["files"]
+    assert "vds_bot/telegram_delivery.py" in compute_manifest()["files"]
 
 
 def test_same_chat_preserves_order_and_delivers_actual_message_id():

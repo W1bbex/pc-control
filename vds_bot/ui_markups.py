@@ -4,26 +4,15 @@
 import hashlib
 import logging
 
-try:
-    from .ui_icons import (
-        DEFAULT_PLAYER_ICONS,
-        EMOJI_BTN_APPS,
-        EMOJI_BTN_POWER,
-        EMOJI_BTN_SCREENSHOT,
-        EMOJI_BTN_SETTINGS,
-        EMOJI_BTN_SOUND,
-        ICONS,
-    )
-except ImportError:
-    from ui_icons import (
-        DEFAULT_PLAYER_ICONS,
-        EMOJI_BTN_APPS,
-        EMOJI_BTN_POWER,
-        EMOJI_BTN_SCREENSHOT,
-        EMOJI_BTN_SETTINGS,
-        EMOJI_BTN_SOUND,
-        ICONS,
-    )
+from .ui_icons import (
+    DEFAULT_PLAYER_ICONS,
+    EMOJI_BTN_APPS,
+    EMOJI_BTN_POWER,
+    EMOJI_BTN_SCREENSHOT,
+    EMOJI_BTN_SETTINGS,
+    EMOJI_BTN_SOUND,
+    ICONS,
+)
 
 LOG = logging.getLogger("pc-control-bot.ui_markups")
 

@@ -8,18 +8,13 @@ from datetime import datetime, timedelta
 
 LOG = logging.getLogger("pc-control-bot.routers.command")
 
-try:
-    from vds_bot.action_helpers import (
-        apply_led_power,
-        apply_led_preset,
-        apply_stealth_state,
-    )
-    from vds_bot.power_scheduler import get_app_state_lock
-    from vds_bot.tz import MOSCOW
-except ImportError:
-    from action_helpers import apply_led_power, apply_led_preset, apply_stealth_state
-    from power_scheduler import get_app_state_lock
-    from tz import MOSCOW
+from vds_bot.action_helpers import (
+    apply_led_power,
+    apply_led_preset,
+    apply_stealth_state,
+)
+from vds_bot.power_scheduler import get_app_state_lock
+from vds_bot.tz import MOSCOW
 
 
 def _handle_player_command(app, chat_id: int, incoming_msg_id=None) -> None:
@@ -37,15 +32,9 @@ def _get_allowed_user_id(app) -> int:
     val = getattr(app, "allowed_user_id", None)
     if val is not None:
         return val
-    try:
-        from vds_bot.bot import ALLOWED_USER_ID
-        return ALLOWED_USER_ID
-    except ImportError:
-        try:
-            import bot
-            return getattr(bot, "ALLOWED_USER_ID", 0)
-        except Exception:
-            return 0
+    from vds_bot.bot import ALLOWED_USER_ID
+
+    return ALLOWED_USER_ID
 
 
 def route_message(app, message: dict) -> None:
@@ -78,13 +67,7 @@ def route_message(app, message: dict) -> None:
 
     lower_text = text.lower().strip()
 
-    try:
-        from .antigravity_router import route_antigravity_command
-    except ImportError:
-        try:
-            from routers.antigravity_router import route_antigravity_command
-        except ImportError:
-            from vds_bot.routers.antigravity_router import route_antigravity_command
+    from .antigravity_router import route_antigravity_command
 
     if route_antigravity_command(app, chat_id, text):
         app.awaiting_shutdown_time_chat_id = None

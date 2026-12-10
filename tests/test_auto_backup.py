@@ -74,7 +74,7 @@ def test_auto_backup_refuses_partial_backup_on_vds_failure(tmp_path, monkeypatch
          patch("scripts.auto_backup.collect_local_code_files", return_value=[local_file]):
         exit_code = auto_backup.run_backup(force=False, dry_run=False, skip_vds=False, scheduled=False)
         assert exit_code == 1
-    assert "telegram_delivery.py" in auto_backup.VDS_MANIFEST_FILES
+    assert "vds_bot/telegram_delivery.py" in auto_backup.VDS_MANIFEST_FILES
     assert "core/premium_checker.py" in auto_backup.VDS_MANIFEST_FILES
 
 

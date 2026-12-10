@@ -7,12 +7,8 @@ import uuid
 
 LOG = logging.getLogger("pc-control-bot.physical_button")
 
-try:
-    from .telegram_delivery import send_message_with_callback
-    from .telegram_ui import ICONS
-except ImportError:
-    from telegram_delivery import send_message_with_callback
-    from telegram_ui import ICONS
+from .telegram_delivery import send_message_with_callback
+from .telegram_ui import ICONS
 
 MORSE_UNLOCK_WINDOW_SECONDS = 300.0  # 5 minutes
 

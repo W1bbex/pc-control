@@ -6,14 +6,10 @@ import math
 from datetime import datetime, timedelta
 from typing import Any
 
-from .workspace_router import GAME_INFO
+from vds_bot.power_scheduler import get_app_state_lock
+from vds_bot.tz import MOSCOW
 
-try:
-    from vds_bot.power_scheduler import get_app_state_lock
-    from vds_bot.tz import MOSCOW
-except ImportError:
-    from power_scheduler import get_app_state_lock
-    from tz import MOSCOW
+from .workspace_router import GAME_INFO
 
 LOG = logging.getLogger("pc-control-bot.routers.power")
 
@@ -143,10 +139,7 @@ def route_power_callback(app, data: str, chat_id: int, message_id: int, callback
 
     # 3. Manual Actions (Lock / Unlock / Screen / Minimize)
     if data in {"unlock_windows_manual", "unlock_start:incy", "unlock_start:happ", "unlock_start:plain"}:
-        try:
-            from vds_bot.power_state import PowerFlowStage
-        except ImportError:
-            from power_state import PowerFlowStage
+        from vds_bot.power_state import PowerFlowStage
         if getattr(app.power_flow, "stage", None) in (
             PowerFlowStage.POWERING_ON,
             PowerFlowStage.REBOOTING,
@@ -166,8 +159,8 @@ def route_power_callback(app, data: str, chat_id: int, message_id: int, callback
             return True
         vpn = data.split(":", 1)[1]
         app.ui.answer_callback(callback_id, "Разблокирую...")
-        plan: dict[str, Any] = {} if vpn == "plain" else {"auto_launch_workspace": True, "workspace_vpn": vpn}
-        app.power_flow.start_manual_unlock(chat_id, message_id=message_id, **plan)
+        unlock_plan: dict[str, Any] = {} if vpn == "plain" else {"auto_launch_workspace": True, "workspace_vpn": vpn}
+        app.power_flow.start_manual_unlock(chat_id, message_id=message_id, **unlock_plan)
         return True
 
     if data == "lock_windows":
@@ -217,18 +210,14 @@ def route_power_callback(app, data: str, chat_id: int, message_id: int, callback
         return True
 
     if data == "stealth_on":
-        try:
-            from vds_bot.action_helpers import apply_stealth_state
-        except ImportError:
-            from action_helpers import apply_stealth_state
+        from vds_bot.action_helpers import apply_stealth_state
+
         apply_stealth_state(app, chat_id, "on", message_id=message_id, is_command=False, callback_id=callback_id)
         return True
 
     if data == "stealth_off":
-        try:
-            from vds_bot.action_helpers import apply_stealth_state
-        except ImportError:
-            from action_helpers import apply_stealth_state
+        from vds_bot.action_helpers import apply_stealth_state
+
         apply_stealth_state(app, chat_id, "off", message_id=message_id, is_command=False, callback_id=callback_id)
         return True
 

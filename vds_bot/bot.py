@@ -19,63 +19,29 @@ from typing import Any, Optional
 
 import requests
 
-try:
-    from .console_service import ConsoleService
-    from .mqtt_dispatcher import MqttDispatcher
-    from .player_manager import PlayerManager
-    from .power_scheduler import PowerScheduler, get_app_state_lock
-    from .routers import (
-        route_antigravity_callback,
-        route_console_callback,
-        route_message,
-        route_monitoring_callback,
-        route_physical_callback,
-        route_player_callback,
-        route_power_callback,
-        route_workspace_callback,
-    )
-    from .routers.antigravity_router import open_antigravity_menu
-    from .telegram_delivery import get_delivery, send_message_with_callback
-    from .telegram_ui import TelegramBotApi
-    from .workspace_runner import (
-        WORKSPACE_STEPS,
-        WorkspaceRunner,
-    )
-except ImportError:
-    from console_service import ConsoleService
-    from mqtt_dispatcher import MqttDispatcher
-    from player_manager import PlayerManager
-    from power_scheduler import PowerScheduler, get_app_state_lock
-    from routers import (
-        route_antigravity_callback,
-        route_console_callback,
-        route_message,
-        route_monitoring_callback,
-        route_physical_callback,
-        route_player_callback,
-        route_power_callback,
-        route_workspace_callback,
-    )
-    from routers.antigravity_router import open_antigravity_menu
-    from telegram_delivery import get_delivery, send_message_with_callback
-    from telegram_ui import TelegramBotApi
-    from workspace_runner import (
-        WORKSPACE_STEPS,
-        WorkspaceRunner,
-    )
-
-try:
-    from .instance_lock import AlreadyRunningError, ProcessInstanceLock
-    from .monitoring import MonitoringManager
-    from .mqtt_gateway import MqttGateway
-    from .physical_button import PhysicalButtonManager
-    from .power_flow import PowerFlowManager, PowerFlowStage
-except ImportError:
-    from instance_lock import AlreadyRunningError, ProcessInstanceLock
-    from monitoring import MonitoringManager
-    from mqtt_gateway import MqttGateway
-    from physical_button import PhysicalButtonManager
-    from power_flow import PowerFlowManager, PowerFlowStage
+from .console_service import ConsoleService
+from .instance_lock import AlreadyRunningError, ProcessInstanceLock
+from .monitoring import MonitoringManager
+from .mqtt_dispatcher import MqttDispatcher
+from .mqtt_gateway import MqttGateway
+from .physical_button import PhysicalButtonManager
+from .player_manager import PlayerManager
+from .power_flow import PowerFlowManager, PowerFlowStage
+from .power_scheduler import PowerScheduler, get_app_state_lock
+from .routers import (
+    route_antigravity_callback,
+    route_console_callback,
+    route_message,
+    route_monitoring_callback,
+    route_physical_callback,
+    route_player_callback,
+    route_power_callback,
+    route_workspace_callback,
+)
+from .routers.antigravity_router import open_antigravity_menu
+from .telegram_delivery import get_delivery, send_message_with_callback
+from .telegram_ui import TelegramBotApi
+from .workspace_runner import WORKSPACE_STEPS, WorkspaceRunner
 
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
 logging.basicConfig(level=logging.INFO, format=LOG_FORMAT)

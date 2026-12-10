@@ -11,14 +11,9 @@ import weakref
 import requests
 from requests.adapters import HTTPAdapter
 
-try:
-    from .telegram_delivery import TelegramDelivery
-    from .ui_icons import ICONS as ICONS
-    from .ui_templates import UiTemplatesMixin
-except ImportError:
-    from telegram_delivery import TelegramDelivery
-    from ui_icons import ICONS as ICONS
-    from ui_templates import UiTemplatesMixin
+from .telegram_delivery import TelegramDelivery
+from .ui_icons import ICONS as ICONS
+from .ui_templates import UiTemplatesMixin
 
 LOG = logging.getLogger("pc-control-bot.telegram_ui")
 

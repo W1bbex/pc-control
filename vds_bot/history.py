@@ -6,10 +6,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-try:
-    from .tz import MOSCOW
-except ImportError:
-    from tz import MOSCOW
+from .tz import MOSCOW
 
 _MIN_VALID_TS = 0
 _MAX_VALID_TS = 4_102_444_800

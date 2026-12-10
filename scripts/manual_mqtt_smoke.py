@@ -88,9 +88,9 @@ class AgentEmulator:
 
 
 def run_smoke():
-    LOG.info("=== 0. Testing bot.py import ===")
-    import bot  # noqa: F401
-    LOG.info("bot.py imported successfully")
+    LOG.info("=== 0. Testing vds_bot.bot import ===")
+    import vds_bot.bot  # noqa: F401
+    LOG.info("vds_bot.bot imported successfully")
 
     gw = MqttGateway("bot", "bot", host="127.0.0.1", port=1883, on_event_callback=on_event)
     for comp in gw.health.components.values():
