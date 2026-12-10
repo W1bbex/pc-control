@@ -1,7 +1,6 @@
 """Tests for Session 0 detection, WTS ctypes structs, unlock serialization, password typing, and mutex locks."""
 
 import ctypes
-import os
 import threading
 from ctypes import wintypes
 from pathlib import Path
@@ -272,6 +271,7 @@ def test_type_password_attaches_to_input_desktop_handle(tmp_path, monkeypatch):
     monkeypatch.setattr(tp, "LOG_DIR", tmp_path / "logs")
     monkeypatch.setattr(tp, "LOG_PATH", tmp_path / "logs" / "type_password.log")
     monkeypatch.setattr(tp, "CONFIG_PATH", tmp_path / "missing_config.json")
+    monkeypatch.setenv("WINDOWS_PASSWORD", "")
 
     fake_hdesk = 0xCAFE
     with patch.object(tp.kernel32, "CreateMutexW", return_value=0x1111), \
@@ -279,8 +279,7 @@ def test_type_password_attaches_to_input_desktop_handle(tmp_path, monkeypatch):
          patch.object(tp.user32, "OpenInputDesktop", return_value=fake_hdesk), \
          patch.object(tp.user32, "SetThreadDesktop") as mock_set_desk, \
          patch.object(tp.kernel32, "CloseHandle"), \
-         patch.object(tp.user32, "CloseDesktop"), \
-         patch.dict(os.environ, {"WINDOWS_PASSWORD": ""}):
+         patch.object(tp.user32, "CloseDesktop"):
         with pytest.raises(SystemExit):
             tp.run_unlock()
         mock_set_desk.assert_any_call(fake_hdesk)
@@ -513,6 +512,7 @@ def test_type_password_aborts_if_winlogon_open_or_attach_fails(tmp_path, monkeyp
     monkeypatch.setattr(tp, "LOG_PATH", tmp_path / "logs" / "type_password.log")
     monkeypatch.setattr(tp, "CONFIG_PATH", tmp_path / "missing_config.json")
     monkeypatch.setattr(tp.time, "sleep", lambda _s: None)
+    monkeypatch.setenv("WINDOWS_PASSWORD", "Secret123")
 
     def _run_case(open_handles, obj_names, set_results):
         def fake_obj_info(hdesk, _idx, buf, _sz, _needed):
@@ -530,8 +530,7 @@ def test_type_password_aborts_if_winlogon_open_or_attach_fails(tmp_path, monkeyp
              patch.object(tp.user32, "GetUserObjectInformationW", side_effect=fake_obj_info), \
              patch.object(tp.user32, "SetThreadDesktop", side_effect=set_results), \
              patch.object(tp.user32, "CloseDesktop") as mock_close_desk, \
-             patch.object(tp.user32, "keybd_event") as mock_keybd, \
-             patch.dict(os.environ, {"WINDOWS_PASSWORD": "Secret123"}):
+             patch.object(tp.user32, "keybd_event") as mock_keybd:
             with pytest.raises(SystemExit) as exc:
                 tp.run_unlock()
             return exc.value.code, mock_keybd, mock_close_desk

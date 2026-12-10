@@ -109,11 +109,11 @@ def test_replace_unified_topic_entry():
     assert base64.b64encode(b"payloadA") not in replaced
 
 
-def test_launch_ide_raises_runtime_error_when_binary_missing(tmp_path):
+def test_launch_ide_raises_runtime_error_when_binary_missing(tmp_path, monkeypatch):
     from unittest.mock import patch
 
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     with patch("core.antigravity_process.sys.platform", "win32"), \
-         patch.dict("core.antigravity_process.os.environ", {"LOCALAPPDATA": str(tmp_path)}), \
          patch("core.antigravity_process.subprocess.Popen", side_effect=FileNotFoundError("Antigravity.exe")):
         with pytest.raises(RuntimeError, match="Failed to launch Antigravity IDE"):
             AntigravityAccountManager.launch_ide()

@@ -1,7 +1,7 @@
-import os
 import tempfile
 import unittest
-from unittest.mock import patch
+
+import pytest
 
 import agent
 
@@ -12,7 +12,8 @@ class TestLaunchAppEnvExpansion(unittest.TestCase):
         self.agent.config = {}
 
     def test_launch_app_expands_env_vars(self):
-        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"PC_CONTROL_TEST_DIR": directory}):
+        with tempfile.TemporaryDirectory() as directory, pytest.MonkeyPatch.context() as monkeypatch:
+            monkeypatch.setenv("PC_CONTROL_TEST_DIR", directory)
             self._assert_expansion(directory)
 
     def _assert_expansion(self, directory):

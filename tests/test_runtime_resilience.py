@@ -45,7 +45,7 @@ def test_health_engine_preserves_graceful_shutdown_on_same_boot_id():
     assert engine.graceful_shutdown_until == 0.0
 
 
-def test_vpn_manager_sqlite_handle_closed_on_query_error(tmp_path):
+def test_vpn_manager_sqlite_handle_closed_on_query_error(tmp_path, monkeypatch):
     incy_dir = tmp_path / "incy"
     incy_dir.mkdir(parents=True, exist_ok=True)
     fake_db = incy_dir / "incy.db"
@@ -56,11 +56,11 @@ def test_vpn_manager_sqlite_handle_closed_on_query_error(tmp_path):
     mock_cursor.execute.side_effect = sqlite3.DatabaseError("Corrupt disk image")
     mock_conn.cursor.return_value = mock_cursor
 
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     with patch("desktop.vpn_manager.sqlite3.connect", return_value=mock_conn):
-        with patch.dict(os.environ, {"LOCALAPPDATA": str(tmp_path)}):
-            servers = VpnManagerMixin.get_incy_servers()
-            assert servers == []
-            mock_conn.close.assert_called_once()
+        servers = VpnManagerMixin.get_incy_servers()
+        assert servers == []
+        mock_conn.close.assert_called_once()
 
 
 def test_media_manager_http_session_closed_before_recreation():

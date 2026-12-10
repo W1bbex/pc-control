@@ -1,7 +1,11 @@
 """Tests for Windows desktop/boot agent MQTT watchdogs and paho sockpair resilience."""
 
 import json
+import os
+import subprocess
+import sys
 import threading
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import paho.mqtt.client as mqtt
@@ -154,13 +158,14 @@ def test_patch_paho_sockpair_preserves_reconnect_state_and_pops_orphaned_packet(
     assert info.rc == mqtt.MQTT_ERR_NO_CONN
 
 
-def test_system_agent_exits_when_mqtt_config_invalid(tmp_path):
+def test_system_agent_exits_when_mqtt_config_invalid(tmp_path, monkeypatch):
     import boot_agent
 
     bad_host_cfg = tmp_path / "bad_host.json"
     bad_host_cfg.write_text(json.dumps({"mqtt": {"port": 8883}}), encoding="utf-8")
-    with patch.object(boot_agent, "CONFIG_PATH", bad_host_cfg), \
-         patch.dict("os.environ", {"MQTT_HOST": ""}, clear=False):
+    with monkeypatch.context() as env:
+        env.setenv("MQTT_HOST", "")
+        env.setattr(boot_agent, "CONFIG_PATH", bad_host_cfg)
         with pytest.raises(SystemExit) as exc_info:
             boot_agent.SystemAgent()
         assert exc_info.value.code == 1
@@ -171,6 +176,22 @@ def test_system_agent_exits_when_mqtt_config_invalid(tmp_path):
         with pytest.raises(SystemExit) as exc_info2:
             boot_agent.SystemAgent()
         assert exc_info2.value.code == 1
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows drops empty values when restoring os.environ")
+def test_agent_environment_overrides_preserve_git_subprocess_environment():
+    env = {**os.environ, "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "pccontrol.testvalue", "GIT_CONFIG_VALUE_0": ""}
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        [
+            sys.executable, "-u", "-m", "pytest", "-q",
+            "tests/test_agent_mqtt_watchdog.py::test_system_agent_exits_when_mqtt_config_invalid",
+            "tests/test_antigravity_crypto_and_ui.py::test_launch_ide_raises_runtime_error_when_binary_missing",
+            "tests/test_bot_runtime.py::test_auto_backup_and_gitignore_exclude_secrets_and_firmware_builds",
+        ],
+        cwd=root, env=env, capture_output=True, encoding="utf-8", timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_system_agent_ensure_mqtt_connection_clears_online_and_bounds_connect():
