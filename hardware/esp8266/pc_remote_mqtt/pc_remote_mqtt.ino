@@ -5,8 +5,10 @@
 #include <EEPROM.h>
 #include <stddef.h>
 
-#include "secrets.h"
 #include <Adafruit_NeoPixel.h>
+
+#include "command_log.h"
+#include "secrets.h"
 
 #define RELAY_PIN D1
 #define PHYSICAL_BUTTON_PIN D5
@@ -500,12 +502,6 @@ void publishPhysicalButtonPress(const unsigned long durationMs) {
   const char* kind = durationMs >= HOLD_THRESHOLD_MS ? "hold" : "click";
   char payload[140];
   snprintf(payload, sizeof(payload), "{\"event\":\"press\",\"kind\":\"%s\",\"duration_ms\":%lu}", kind, durationMs);
-  
-  Serial.print("PHYSICAL BUTTON: ");
-  Serial.print(kind);
-  Serial.print(" ");
-  Serial.print(durationMs);
-  Serial.println(" ms");
 
   if (mqtt.connected()) {
     mqtt.publish(TOPIC_PHYSICAL_INPUT, payload, false);
@@ -674,9 +670,6 @@ void onMqttMessage(char* topic, byte* bytes, unsigned int length) {
     payload += static_cast<char>(bytes[i]);
   }
 
-  Serial.print("COMMAND: ");
-  Serial.println(payload);
-
   String action;
   action.reserve(32);
   String id;
@@ -689,6 +682,7 @@ void onMqttMessage(char* topic, byte* bytes, unsigned int length) {
     publishAck("unknown", "invalid_format");
     return;
   }
+  logCommandMetadata(Serial, action.c_str(), id.c_str());
 
   const time_t now = time(nullptr);
   if (now < 1700000000) {
