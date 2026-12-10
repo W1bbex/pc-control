@@ -20,6 +20,7 @@ from core.agent_common import (
     parse_and_validate_command,
     submit_command_with_deadline,
 )
+from core.command_auth import validate_hmac_configuration
 from core.mqtt_fallback import MqttClientWithIpFallback, patch_paho_sockpair
 from system.action_dispatcher import ActionDispatcher
 from system.command_history import (
@@ -66,6 +67,11 @@ patch_paho_sockpair(LOG)
 class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
     def __init__(self):
         ensure_env_loaded()
+        try:
+            validate_hmac_configuration()
+        except RuntimeError as err:
+            LOG.error("%s", err)
+            sys.exit(1)
         if not CONFIG_PATH.exists():
             LOG.error("Required configuration file not found: %s", CONFIG_PATH)
             sys.exit(1)

@@ -3,6 +3,9 @@
 import json
 import time
 
+import pytest
+
+import vds_bot.bot as bot_module
 from core.command_auth import (
     sign_command_payload,
     verify_command_signature,
@@ -43,6 +46,20 @@ def test_command_auth_sign_and_verify_fail_closed(monkeypatch):
     monkeypatch.delenv("MQTT_HMAC_SECRET", raising=False)
     monkeypatch.setenv("MQTT_REQUIRE_HMAC", "1")
     assert verify_command_signature(unsigned) == (False, "missing_hmac_secret")
+
+
+def test_bot_rejects_missing_required_hmac_secret_before_startup(monkeypatch, caplog):
+    monkeypatch.setenv("MQTT_REQUIRE_HMAC", "1")
+    monkeypatch.setenv("MQTT_HMAC_SECRET", "")
+    monkeypatch.setattr(bot_module, "TELEGRAM_TOKEN", "test-token")
+    monkeypatch.setattr(bot_module, "ALLOWED_USER_ID", 123)
+
+    with pytest.raises(SystemExit) as exc_info:
+        bot_module.PcControlBotApp()
+
+    assert exc_info.value.code == 1
+    assert "MQTT_HMAC_SECRET must be configured" in caplog.text
+    assert not bot_module.LOCK_PATH.exists()
 
 
 def test_mqtt_gateway_signs_system_desktop_media_and_activity_commands(monkeypatch):

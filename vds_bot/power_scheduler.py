@@ -313,10 +313,7 @@ class PowerScheduler:
                     message_id=message_id,
                 )
                 return False
-            if publish_target == "system":
-                sent_id = app.mqtt.publish_system_action("shutdown", command_id=cmd_id)
-            else:
-                sent_id = app.mqtt.publish_desktop_action("shutdown", command_id=cmd_id)
+            sent_id = self._publish_shutdown(publish_target, command_id=cmd_id)
             if not sent_id:
                 with app_lock:
                     if getattr(app, "pending_shutdown_cmd_id", None) == cmd_id:
@@ -339,10 +336,7 @@ class PowerScheduler:
             with app_lock:
                 if not self._matches_expected_schedule(source, expected_schedule):
                     return False
-            if publish_target == "system":
-                cmd_id = app.mqtt.publish_system_action("shutdown")
-            else:
-                cmd_id = app.mqtt.publish_desktop_action("shutdown")
+            cmd_id = self._publish_shutdown(publish_target)
             if not cmd_id:
                 app.ui.send_message(
                     chat_id,
@@ -367,6 +361,14 @@ class PowerScheduler:
             message_id=message_id,
         )
         return True
+
+    def _publish_shutdown(self, target, **kwargs):
+        try:
+            publish = self.app.mqtt.publish_system_action if target == "system" else self.app.mqtt.publish_desktop_action
+            return publish("shutdown", **kwargs)
+        except Exception:
+            LOG.exception("Failed to publish shutdown command to the %s agent", target)
+            return None
 
     def _clear_pending_shutdown_locked(self):
         app = self.app

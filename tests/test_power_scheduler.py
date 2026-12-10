@@ -8,10 +8,38 @@ from unittest.mock import MagicMock, patch
 import vds_bot.bot as bot_mod
 from vds_bot.bot import PcControlBotApp
 from vds_bot.health_engine import HealthEngine, PCState
+from vds_bot.mqtt_gateway import TOPIC_ESP_COMMAND, TOPIC_SYSTEM_COMMAND, MqttGateway
 from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
 from vds_bot.power_scheduler import PowerScheduler
 from vds_bot.routers.command_router import route_message
 from vds_bot.routers.monitoring_router import route_monitoring_callback
+
+
+def test_shutdown_releases_pending_id_when_signing_fails(monkeypatch, caplog):
+    monkeypatch.setenv("MQTT_REQUIRE_HMAC", "1")
+    monkeypatch.setenv("MQTT_HMAC_SECRET", "")
+    mqtt = MqttGateway("test", "unused")
+    mqtt.mqtt_online = True
+    mqtt.health.update("windows_system", "online", ts=time.time())
+    mqtt.publish = MagicMock(return_value=True)
+    app = PcControlBotApp.create_for_tests(
+        ui=MagicMock(), mqtt=mqtt, power_flow=MagicMock(), physical_btn=MagicMock(),
+        monitoring=MagicMock(telemetry_age=MagicMock(return_value=1.0)),
+    )
+    app.save_state = MagicMock(return_value=True)
+
+    assert app.scheduler.request_shutdown(123, "manual") is False
+    assert app.pending_shutdown_cmd_id is None
+    assert app.pending_shutdown_started_at is None
+    assert not mqtt.pending_commands
+    mqtt.publish.assert_not_called()
+    app.save_state.assert_called_once()
+    assert "MQTT_HMAC_SECRET must be configured" in caplog.text
+
+    monkeypatch.setenv("MQTT_HMAC_SECRET", "test-key")
+    assert app.scheduler.request_shutdown(123, "manual") is True
+    assert app.pending_shutdown_cmd_id in mqtt.pending_commands
+    assert [call.args[0] for call in mqtt.publish.call_args_list] == [TOPIC_SYSTEM_COMMAND, TOPIC_ESP_COMMAND]
 
 
 def test_cooler_led_off_persists_and_blocks_led_on_at_power_on():

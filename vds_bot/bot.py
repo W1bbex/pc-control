@@ -19,6 +19,8 @@ from typing import Any, Optional
 
 import requests
 
+from core.command_auth import validate_hmac_configuration
+
 from .console_service import ConsoleService
 from .instance_lock import AlreadyRunningError, ProcessInstanceLock
 from .monitoring import MonitoringManager
@@ -122,6 +124,12 @@ class PcControlBotApp:
     def __init__(self, *, acquire_lock: bool = True):
         if not TELEGRAM_TOKEN or not ALLOWED_USER_ID:
             LOG.error("TELEGRAM_BOT_TOKEN and TELEGRAM_ALLOWED_USER_ID must be set.")
+            sys.exit(1)
+
+        try:
+            validate_hmac_configuration()
+        except RuntimeError as err:
+            LOG.error("%s", err)
             sys.exit(1)
 
         if acquire_lock:

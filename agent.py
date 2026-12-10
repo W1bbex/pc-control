@@ -32,7 +32,7 @@ from core.agent_common import (
 from core.antigravity_switcher import AntigravityAccountManager
 from core.app_emoji_manager import IGNORED_PROCESSES, AppEmojiManager
 from core.atomic_files import write_json_atomic
-from core.command_auth import verify_command_signature
+from core.command_auth import validate_hmac_configuration, verify_command_signature
 from core.mqtt_fallback import MqttClientWithIpFallback, patch_paho_sockpair
 from core.stealth_guard import StealthManager
 from desktop.action_dispatcher import ActionDispatcherMixin
@@ -174,6 +174,11 @@ class PCControlAgent(
 
     def __init__(self):
         self.config = load_agent_config(CONFIG_PATH)
+        try:
+            validate_hmac_configuration()
+        except RuntimeError as err:
+            LOG.error("%s", err)
+            sys.exit(1)
         mqtt_cfg = self.config.get("mqtt")
         if not isinstance(mqtt_cfg, dict) or not str(mqtt_cfg.get("host") or "").strip():
             LOG.error("Missing required 'mqtt.host' configuration")

@@ -26,6 +26,15 @@ def is_hmac_required(require_hmac: bool | None = None) -> bool:
     return raw in {"1", "true", "yes", "on"}
 
 
+def validate_hmac_configuration(
+    *, secret: str | None = None, require_hmac: bool | None = None
+) -> str:
+    effective_secret = get_hmac_secret(secret)
+    if not effective_secret and is_hmac_required(require_hmac):
+        raise RuntimeError(f"{HMAC_ENV_VAR} must be configured when {REQUIRE_HMAC_ENV_VAR}=1")
+    return effective_secret
+
+
 def canonical_command_bytes(payload: dict[str, Any]) -> bytes:
     """Serialize MQTT command dictionary deterministically excluding any 'sig' field."""
     unsigned = {k: v for k, v in payload.items() if k != "sig"}
@@ -54,10 +63,8 @@ def sign_command_payload(
     require_hmac: bool | None = None,
 ) -> dict[str, Any]:
     """Return payload with 'sig' attached when HMAC secret is configured."""
-    effective_secret = get_hmac_secret(secret)
+    effective_secret = validate_hmac_configuration(secret=secret, require_hmac=require_hmac)
     if not effective_secret:
-        if is_hmac_required(require_hmac):
-            raise RuntimeError(f"{HMAC_ENV_VAR} must be configured when {REQUIRE_HMAC_ENV_VAR}=1")
         return dict(payload)
     signed = dict(payload)
     signed["sig"] = compute_command_signature(signed, effective_secret)
