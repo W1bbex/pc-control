@@ -656,3 +656,62 @@ def test_agent_null_config_and_telemetry_active_app_seq(tmp_path, monkeypatch):
         res = t.collect_telemetry()
     assert res["active_application"] == "NewApp.exe"
     assert t.last_telemetry["active_application"] == "NewApp.exe"
+
+
+def test_system_and_desktop_agents_enforce_hmac_when_configured(monkeypatch):
+    """Verify boot_agent and agent reject unsigned/forged MQTT commands before replay cache or execution."""
+    import json
+
+    import agent as desktop_agent_mod
+    import boot_agent
+    from core.command_auth import sign_command_payload
+
+    monkeypatch.setenv("MQTT_HMAC_SECRET", "agent-shared-secret")
+
+    # 1. SystemAgent rejects unsigned / forged command before remember_command
+    sa = boot_agent.SystemAgent.__new__(boot_agent.SystemAgent)
+    sa.remember_command = MagicMock(return_value=True)
+    sa.acknowledge = MagicMock()
+    sa.execute_action = MagicMock()
+    sa._action_executor = MagicMock()
+
+    now = int(time.time())
+    forged = {"id": "sys-forged-1", "action": "unlock", "expires": now + 30, "args": {}}
+    sa.process_command(forged)
+    sa.acknowledge.assert_called_once_with("sys-forged-1", "invalid_signature", {"error": "missing_signature"})
+    sa.remember_command.assert_not_called()
+    sa._action_executor.submit.assert_not_called()
+
+    # Validly signed command with same id is accepted (replay cache wasn't poisoned!)
+    signed = sign_command_payload(forged)
+    sa.acknowledge.reset_mock()
+    sa.process_command(signed)
+    sa.remember_command.assert_called_once_with("sys-forged-1")
+    sa._action_executor.submit.assert_called_once()
+
+    # 2. Desktop agent rejects unsigned media & activity queries, accepts signed media without leaking 'sig'
+    d = desktop_agent_mod.PCControlAgent.__new__(desktop_agent_mod.PCControlAgent)
+    d.remember_command = MagicMock(return_value=True)
+    d.media_manager = MagicMock()
+    d.mqtt = MagicMock()
+
+    d.on_message(None, None, MagicMock(topic=desktop_agent_mod.TOPIC_MEDIA_COMMAND, payload=b'{"id":"m1","action":"play_pause"}'))
+    d._get_aux_executor().shutdown(wait=True)
+    d._aux_executor = None
+    d.media_manager.execute_command.assert_not_called()
+
+    signed_media = sign_command_payload({"id": "m2", "action": "seek", "position": 12, "expires": now + 30})
+    d.on_message(
+        None,
+        None,
+        MagicMock(topic=desktop_agent_mod.TOPIC_MEDIA_COMMAND, payload=json.dumps(signed_media).encode("utf-8")),
+    )
+    d._get_aux_executor().shutdown(wait=True)
+    d._aux_executor = None
+    d.media_manager.execute_command.assert_called_once_with("seek", position=12)
+
+    d.on_message(None, None, MagicMock(topic=desktop_agent_mod.TOPIC_ACTIVITY_QUERY, payload=b'{"id":"aq1","type":"summary","val":"2026-12-09"}'))
+    d._get_aux_executor().shutdown(wait=True)
+    d._aux_executor = None
+    err_payload = json.loads(d.mqtt.publish.call_args.kwargs["payload"])
+    assert err_payload["error"] == "missing_signature"

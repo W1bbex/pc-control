@@ -32,6 +32,7 @@ from core.agent_common import (
 from core.antigravity_switcher import AntigravityAccountManager
 from core.app_emoji_manager import IGNORED_PROCESSES, AppEmojiManager
 from core.atomic_files import write_json_atomic
+from core.command_auth import verify_command_signature
 from core.mqtt_fallback import MqttClientWithIpFallback, patch_paho_sockpair
 from core.stealth_guard import StealthManager
 from desktop.action_dispatcher import ActionDispatcherMixin
@@ -387,6 +388,10 @@ class PCControlAgent(
                     if not isinstance(cmd, dict):
                         LOG.warning("Invalid media command payload type: %s", type(cmd).__name__)
                         return
+                    sig_ok, sig_reason = verify_command_signature(cmd)
+                    if not sig_ok:
+                        LOG.warning("Rejecting media command %r: HMAC verification failed (%s)", cmd.get("id"), sig_reason)
+                        return
                     action = cmd.get("action")
                     raw_id = cmd.get("id")
                     command_id = str(raw_id).strip() if raw_id is not None else ""
@@ -403,7 +408,7 @@ class PCControlAgent(
                     if command_id and not self.remember_command(command_id):
                         LOG.info("Ignoring duplicate media command %s (%s)", action, command_id)
                         return
-                    kwargs = {k: v for k, v in cmd.items() if k not in {"action", "id", "expires"}}
+                    kwargs = {k: v for k, v in cmd.items() if k not in {"action", "id", "expires", "sig"}}
                     LOG.info("Received media command: %s (args: %s)", action, kwargs)
                     self.media_manager.execute_command(action, **kwargs)
                 except Exception:
@@ -454,6 +459,12 @@ class PCControlAgent(
             if not isinstance(parsed, dict):
                 raise ValueError(f"Expected JSON object for activity query, got {type(parsed).__name__}")
             req = parsed
+            sig_ok, sig_reason = verify_command_signature(parsed)
+            if not sig_ok:
+                LOG.warning("Rejecting activity query %r: HMAC verification failed (%s)", parsed.get("id"), sig_reason)
+                err_payload = json.dumps({"req": req, "result": [], "error": sig_reason}, ensure_ascii=False)
+                self.mqtt.publish(TOPIC_ACTIVITY_RESPONSE, payload=err_payload, qos=1)
+                return
             qtype = req.get("type", "summary")
             qval = req.get("val", "")
             day_start_ts = req.get("day_start_ts")

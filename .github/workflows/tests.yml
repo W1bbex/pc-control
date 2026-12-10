@@ -137,6 +137,7 @@ jobs:
             tests/test_bot_routers.py \
             tests/test_bot_runtime.py \
             tests/test_codex_button.py \
+            tests/test_command_auth.py \
             tests/test_command_failures.py \
             tests/test_console.py \
             tests/test_core_portability.py \

@@ -481,12 +481,12 @@ class MqttGateway:
         action_id = command_id or self.generate_command_id("sys")
         timeout_sec = int(timeout) if timeout is not None else 30
         expires = int(time.time()) + timeout_sec
-        payload_data = {
+        payload_data = sign_command_payload({
             "id": action_id,
             "action": action.lower(),
             "expires": expires,
             "args": args or {},
-        }
+        })
 
         with self.pending_lock:
             self.pending_commands[action_id] = {"action": action, "expires": expires, "timeout": timeout_sec, "target": "system"}
@@ -510,12 +510,12 @@ class MqttGateway:
         action_id = command_id or self.generate_command_id("desk")
         timeout_sec = int(timeout) if timeout is not None else 30
         expires = int(time.time()) + timeout_sec
-        payload_data = {
+        payload_data = sign_command_payload({
             "id": action_id,
             "action": action.lower(),
             "expires": expires,
             "args": args or {},
-        }
+        })
 
         with self.pending_lock:
             self.pending_commands[action_id] = {"action": action, "expires": expires, "timeout": timeout_sec, "target": "desktop"}
@@ -533,10 +533,8 @@ class MqttGateway:
         expires = kwargs.pop("expires", None)
         if expires is None:
             expires = int(time.time()) + 30
-        payload = json.dumps(
-            {"id": command_id, "action": action, "expires": expires, **kwargs},
-            ensure_ascii=False,
-        )
+        payload_dict = sign_command_payload({"id": command_id, "action": action, "expires": expires, **kwargs})
+        payload = json.dumps(payload_dict, ensure_ascii=False)
         return self.publish(TOPIC_MEDIA_COMMAND, payload, qos=1)
 
     def query_activity(
@@ -553,5 +551,5 @@ class MqttGateway:
         if day_start_ts is not None and day_end_ts is not None:
             payload_dict["day_start_ts"] = float(day_start_ts)
             payload_dict["day_end_ts"] = float(day_end_ts)
-        payload = json.dumps(payload_dict, ensure_ascii=False)
+        payload = json.dumps(sign_command_payload(payload_dict), ensure_ascii=False)
         return self.publish(TOPIC_ACTIVITY_QUERY, payload, qos=1)

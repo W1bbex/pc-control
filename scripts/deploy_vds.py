@@ -69,6 +69,7 @@ MANIFEST_FILES = [
     "vds_bot/routers/workspace_router.py",
     "vds_bot/routers/antigravity_router.py",
     "core/__init__.py",
+    "core/command_auth.py",
     "core/premium_checker.py",
 ]
 
@@ -76,7 +77,7 @@ MANIFEST_FILES = [
 def release_source(filename):
     if filename == "core/__init__.py":
         return Path(__file__).resolve().parent / "vds_core_init.py"
-    if filename in ("core/premium_checker.py", "resources/icons.json"):
+    if filename in ("core/command_auth.py", "core/premium_checker.py", "resources/icons.json"):
         return LOCAL_DIR.parent / filename
     if filename.startswith("vds_bot/"):
         return LOCAL_DIR / filename.removeprefix("vds_bot/")
@@ -261,7 +262,7 @@ def run_preflight(remote_release_dir):
     import_cmd = (
         f"PYTHONPATH={remote_release_dir} {REMOTE_BASE}/venv/bin/python -c \""
         f"import sys; sys.path.insert(0, {remote_release_dir!r}); "
-        f"from core.premium_checker import PremiumChecker; "
+        f"from core.command_auth import sign_command_payload; from core.premium_checker import PremiumChecker; "
         f"from vds_bot import action_helpers, bot, health_engine, history, monitoring, "
         f"mqtt_gateway, physical_button, power_flow, power_state, power_transitions, power_ui, telegram_ui, telegram_delivery; "
         f"from vds_bot.routers import antigravity_router, command_router, console_router, monitoring_router, "

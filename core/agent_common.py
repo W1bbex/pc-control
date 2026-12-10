@@ -13,6 +13,7 @@ from ctypes import wintypes
 import certifi
 import paho.mqtt.client as mqtt
 
+from core.command_auth import verify_command_signature
 from core.process_utils import run_shell_command
 
 LOG = logging.getLogger("pc-control-agent.common")
@@ -148,6 +149,12 @@ def parse_and_validate_command(
         return None
     if not command_id or len(command_id) > max_id_len:
         log.warning("Ignoring %s with invalid or missing id: %r", label, command_id)
+        return None
+
+    sig_ok, sig_reason = verify_command_signature(command)
+    if not sig_ok:
+        log.warning("Rejecting %s id=%s: HMAC verification failed (%s)", label, command_id, sig_reason)
+        acknowledge(command_id, "invalid_signature", {"error": sig_reason})
         return None
 
     now = int(time.time())

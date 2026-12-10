@@ -98,6 +98,7 @@ VDS_MANIFEST_FILES = [
     "requirements.txt",
     "resources/icons.json",
     "core/__init__.py",
+    "core/command_auth.py",
     "core/premium_checker.py",
     "vds_bot/routers/__init__.py",
     "vds_bot/routers/command_router.py",

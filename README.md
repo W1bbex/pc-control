@@ -91,7 +91,7 @@ pc-control/
 ├── vds_bot/                      # Облачный Telegram-бот, FSM питания, health_engine, роутеры, systemd-юнит
 ├── hardware/
 │   ├── esp8266/                  # Прошивка Arduino/ESP8266, диагностика и secrets.h.example
-│   └── sensors/                  # Сборщик телеметрии (.NET + LibreHardwareMonitorLib)
+│   └── sensors/                  # Готовые релизные бинарники сборщика (.NET + LibreHardwareMonitorLib)
 ├── scripts/                      # Скрипты установки служб, ввода Winlogon и VDS-деплоя
 ├── resources/                    # Маппинг кастомных эмодзи и ресурсов UI
 └── tests/                        # Модульные и интеграционные тесты (pytest)
@@ -120,13 +120,15 @@ pc-control/
    WINDOWS_PASSWORD=your_windows_password
    YANDEX_MUSIC_TOKEN=
    YANDEX_MUSIC_UID=
+   MQTT_HMAC_SECRET=
+   MQTT_REQUIRE_HMAC=0
    ```
 3. Создайте окружение на 64-битном Python 3.13 и установите зависимости Windows-агентов из [`requirements-windows.txt`](./requirements-windows.txt):
    ```powershell
    py -3.13 -m venv .venv
    .\.venv\Scripts\python.exe -m pip install -r requirements-windows.txt
    ```
-   Загрузите и проверьте внешние бинарные утилиты (`hardware/sensors/*` и `hardware/PsExec64.exe`) по манифесту [`hardware/SHA256SUMS.txt`](./hardware/SHA256SUMS.txt), после чего при необходимости зарегистрируйте агенты через скрипты в [`scripts/install/`](./scripts/install/):
+   Загрузите и проверьте внешние релизные бинарники (`AdminSensorCollector.exe`, `LibreHardwareMonitorLib.dll` и `PsExec64.exe`; исходники C#-утилиты в этом репозитории не хранятся) по манифесту [`hardware/SHA256SUMS.txt`](./hardware/SHA256SUMS.txt), после чего при необходимости зарегистрируйте агенты через скрипты в [`scripts/install/`](./scripts/install/):
    ```powershell
    powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install\download_hardware_tools.ps1
    ```
@@ -173,7 +175,7 @@ pc-control/
 ## 🔒 Примечания по безопасности
 
 - Системный агент восстанавливает историю команд из `boot-state.json.bak`. Если в истории обнаружено повреждение и ни одна копия не читается как корректная, агент прерывает запуск и сохраняет файлы для диагностики.
-- Все каналы между ESP8266, Windows-агентами и брокером защищены TLS; физический ввод на кнопке защищён лимитом попыток с сохранением состояния блокировки в EEPROM.
+- Все каналы между ESP8266, Windows-агентами и брокером защищены TLS; JSON-команды для `boot_agent.py` и `agent.py` поддерживают подпись HMAC-SHA256 (`MQTT_HMAC_SECRET`, режим fail-closed `MQTT_REQUIRE_HMAC=1`), а физический ввод на кнопке защищён лимитом попыток с сохранением состояния блокировки в EEPROM.
 - Удалённая разблокировка **не отключает** стандартную аутентификацию Windows — используется настроенный пароль учётной записи, а скрипт ввода прерывается до нажатия `Enter` при невозможности корректного маппинга символов или отсутствии целевого стола `Winlogon`.
 - **Режим скрытности ([`core/stealth_guard.py`](./core/stealth_guard.py))** предназначен только для локальной киоск-блокировки ввода/экрана во время удалённой сессии владельца: отключён по умолчанию, не прописывается в автозагрузку реестра, поддерживает аварийный локальный выход (`5× Escape` за 2 секунды) и проверяет доступность сети (`check_network_connectivity`) для автоматического выхода при потере связи с брокером.
 - Репозиторий не содержит реальных токенов, паролей, ключей и приватных конфигураций: все файлы `.env`, `secrets.h`, `data/`, `logs/` и `*.db` исключены через [`.gitignore`](./.gitignore).

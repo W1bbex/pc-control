@@ -80,6 +80,7 @@ def test_restore_recovers_from_partial_activation(tmp_path, monkeypatch):
 def test_manifest_includes_extracted_runtime_dependencies():
     manifest = deploy_vds.compute_manifest()
     assert "core/__init__.py" in manifest["files"]
+    assert "core/command_auth.py" in manifest["files"]
     assert "core/premium_checker.py" in manifest["files"]
     assert "vds_bot/__init__.py" in manifest["files"]
     assert "vds_bot/power_transitions.py" in manifest["files"]
@@ -113,6 +114,7 @@ def test_staged_package_imports_premium_checker(tmp_path, monkeypatch):
             "-c",
             (
                 "import sys; sys.path.insert(0, sys.argv[1]); "
+                "from core.command_auth import sign_command_payload; "
                 "from core.premium_checker import PremiumChecker; "
                 "import vds_bot.bot; import vds_bot.routers"
             ),
