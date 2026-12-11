@@ -1,14 +1,10 @@
-"""Domain tests for desktop VPN management (Incy/Happ rotation, healing, and ctypes guards)."""
+"""Domain tests for desktop VPN management (Incy/Happ URL scheme, rotation, and healing)."""
 
-"""Tests for desktop application launcher, UAC elevation, workspace config steps, VPN rotation, and Antigravity integration."""
-
-import ctypes
 import json
 import sqlite3
 import threading
 import time
 import urllib.error
-from ctypes import wintypes
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -123,65 +119,82 @@ def test_heal_vpn_and_antigravity_returns_failed_when_relaunch_impossible(tmp_pa
     assert "no binary" in res["error"]
 
 
-def test_vpn_manager_declares_64bit_desktop_handles():
-    import desktop.vpn_manager  # noqa: F401
-
-    user32 = ctypes.windll.user32
-    assert user32.GetThreadDesktop.restype == wintypes.HANDLE
-    assert user32.OpenInputDesktop.restype == wintypes.HANDLE
-    assert user32.SetThreadDesktop.argtypes == [wintypes.HANDLE]
-    assert user32.SetThreadDesktop.restype == wintypes.BOOL
-
-
-def test_vpn_manager_retains_enum_windows_callback_reference():
+def test_connect_happ_vpn_invokes_url_scheme_and_verifies(tmp_path):
+    exe = tmp_path / "Happ.exe"
+    exe.write_bytes(b"")
     agent = PCControlAgent.__new__(PCControlAgent)
-    agent.config = {}
-    visible_hwnd = 101
-    hidden_hwnd = 202
-    active_calls = [False, False, False, True]
+    agent.config = {"apps": {"Happ": str(exe)}, "happ_ready_delay_seconds": 5}
 
-    mock_user32 = MagicMock()
-    mock_kernel32 = MagicMock()
-    mock_kernel32.GetCurrentThreadId.return_value = 1
-    mock_user32.GetThreadDesktop.return_value = 10
-    mock_user32.OpenInputDesktop.return_value = 20
-    mock_user32.IsWindowVisible.side_effect = lambda hwnd: hwnd == visible_hwnd
-    mock_user32.GetWindowTextLengthW.return_value = 4
-
-    def fake_get_window_text(hwnd, buf, _max_len):
-        buf.value = "Happ"
-        return 4
-
-    def fake_get_rect(hwnd, rect_ptr):
-        rect_ptr._obj.left = 0
-        rect_ptr._obj.top = 0
-        rect_ptr._obj.right = 800
-        rect_ptr._obj.bottom = 600
-        return 1
-
-    enum_callbacks = []
-
-    def fake_enum_windows(cb, lparam):
-        enum_callbacks.append(cb)
-        cb(hidden_hwnd, lparam)
-        cb(visible_hwnd, lparam)
-        return 1
-
-    mock_user32.GetWindowTextW.side_effect = fake_get_window_text
-    mock_user32.GetWindowRect.side_effect = fake_get_rect
-    mock_user32.EnumWindows.side_effect = fake_enum_windows
-
-    with patch.object(agent, "check_happ_vpn_active", side_effect=active_calls), \
-         patch("ctypes.windll.user32", mock_user32), \
-         patch("ctypes.windll.kernel32", mock_kernel32), \
-         patch("pyautogui.click") as mock_click, \
+    with patch.object(agent, "check_happ_vpn_active", side_effect=[False, False, True]), \
+         patch("subprocess.Popen") as mock_popen, \
          patch("time.sleep"):
-        res = agent.connect_happ_vpn(timeout=1.5)
+        res = agent.connect_happ_vpn(timeout=5.0)
 
-    assert res["verified"] is True
-    assert len(enum_callbacks) == 2
-    mock_user32.ShowWindow.assert_called_once_with(visible_hwnd, 9)
-    mock_click.assert_called_once()
+    assert res == {"verified": True, "method": "url_scheme"}
+    mock_popen.assert_called_once()
+    args, kwargs = mock_popen.call_args
+    assert args[0] == [str(exe), "happ://connect"]
+    assert kwargs["cwd"] == str(tmp_path)
+
+
+def test_connect_happ_vpn_returns_executable_not_found_without_polling(tmp_path):
+    agent = PCControlAgent.__new__(PCControlAgent)
+    agent.config = {"apps": {"Happ": str(tmp_path / "missing_happ.exe")}}
+
+    with patch.object(agent, "check_happ_vpn_active", return_value=False) as mock_check, \
+         patch("subprocess.Popen") as mock_popen:
+        res = agent.connect_happ_vpn(timeout=5.0)
+
+    assert res == {"verified": False, "reason": "executable_not_found"}
+    mock_check.assert_called_once()
+    mock_popen.assert_not_called()
+
+
+def test_connect_happ_vpn_winerror_740_retries_with_runas_and_handles_denial(tmp_path):
+    exe = tmp_path / "Happ.exe"
+    exe.write_bytes(b"")
+    agent = PCControlAgent.__new__(PCControlAgent)
+    agent.config = {"apps": {"Happ": str(exe)}}
+    err_740 = OSError()
+    err_740.winerror = 740
+
+    with patch.object(agent, "check_happ_vpn_active", side_effect=[False, True]), \
+         patch("subprocess.Popen", side_effect=err_740), \
+         patch("desktop.vpn_manager.shell_execute_runas", return_value=42) as mock_runas:
+        res_ok = agent.connect_happ_vpn(timeout=5.0)
+
+    assert res_ok == {"verified": True, "method": "url_scheme"}
+    mock_runas.assert_called_once_with(str(exe), "happ://connect", str(tmp_path))
+
+    with patch.object(agent, "check_happ_vpn_active", return_value=False), \
+         patch("subprocess.Popen", side_effect=err_740), \
+         patch("desktop.vpn_manager.shell_execute_runas", return_value=5):
+        res_denied = agent.connect_happ_vpn(timeout=5.0)
+
+    assert res_denied == {"verified": False, "reason": "uac_denied_or_failed", "code": 5}
+
+
+def test_connect_happ_vpn_respects_cancel_event_and_timeout(tmp_path):
+    exe = tmp_path / "Happ.exe"
+    exe.write_bytes(b"")
+    agent = PCControlAgent.__new__(PCControlAgent)
+    agent.config = {"apps": {"Happ": str(exe)}}
+
+    cancel_event = threading.Event()
+    cancel_event.set()
+    with patch.object(agent, "check_happ_vpn_active", return_value=False), \
+         patch("subprocess.Popen") as mock_popen:
+        res_cancelled = agent.connect_happ_vpn(cancel_event=cancel_event, timeout=5.0)
+
+    assert res_cancelled == {"cancelled": True}
+    mock_popen.assert_not_called()
+
+    with patch.object(agent, "check_happ_vpn_active", return_value=False), \
+         patch("subprocess.Popen") as mock_popen:
+        res_timeout = agent.connect_happ_vpn(timeout=0.0)
+
+    assert res_timeout == {"verified": False, "reason": "vpn_verification_timeout"}
+    mock_popen.assert_called_once()
 
 
 def test_probe_google_https_accepts_204_and_404_rejects_url_error():
@@ -293,13 +306,15 @@ def test_happ_vpn_active_checker_returns_bool():
     assert isinstance(PCControlAgent.check_happ_vpn_active(), bool)
 
 
-def test_connect_happ_vpn_skips_click_when_already_connected():
+def test_connect_happ_vpn_skips_uri_when_already_connected():
     agent = PCControlAgent.__new__(PCControlAgent)
     agent.config = {"happ_ready_delay_seconds": 1}
-    with patch.object(PCControlAgent, "check_happ_vpn_active", return_value=True):
+    with patch.object(PCControlAgent, "check_happ_vpn_active", return_value=True), \
+         patch("subprocess.Popen") as mock_popen:
         res = agent.connect_happ_vpn()
         assert res.get("verified") is True
         assert res.get("already_connected") is True
+        mock_popen.assert_not_called()
 
 
 def test_launcher_respects_connect_vpn_false_for_incy():

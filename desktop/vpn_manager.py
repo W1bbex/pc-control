@@ -1,9 +1,9 @@
 """VPN management mixin for Happ VPN and INCY VPN automation."""
 
-import ctypes
 import json
 import logging
 import os
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -11,7 +11,6 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from ctypes import wintypes
 from pathlib import Path
 
 import psutil
@@ -21,23 +20,8 @@ from core.process_utils import shell_execute_runas
 
 LOG = logging.getLogger("pc-control-agent")
 
-if hasattr(ctypes, "windll") and hasattr(ctypes.windll, "user32"):
-    try:
-        user32 = ctypes.windll.user32
-        user32.GetThreadDesktop.argtypes = [wintypes.DWORD]
-        user32.GetThreadDesktop.restype = wintypes.HANDLE
-        user32.OpenInputDesktop.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-        user32.OpenInputDesktop.restype = wintypes.HANDLE
-        user32.SetThreadDesktop.argtypes = [wintypes.HANDLE]
-        user32.SetThreadDesktop.restype = wintypes.BOOL
-        user32.CloseDesktop.argtypes = [wintypes.HANDLE]
-        user32.CloseDesktop.restype = wintypes.BOOL
-        user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
-        user32.SetCursorPos.restype = wintypes.BOOL
-        user32.mouse_event.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.c_size_t]
-        user32.mouse_event.restype = None
-    except Exception as _e:
-        LOG.warning("Failed to initialize Win32 desktop types: %s", _e)
+DEFAULT_HAPP_EXECUTABLE = r"C:\Program Files\FlyFrogLLC\Happ\Happ.exe"
+HAPP_CONNECT_URI = "happ://connect"
 
 
 class VpnManagerMixin:
@@ -631,187 +615,78 @@ class VpnManagerMixin:
             "restarted_ide": True,
         }
 
-    @staticmethod
-    def _configure_happ_win32_api(user32, kernel32):
-        kernel32.GetCurrentThreadId.argtypes = []
-        kernel32.GetCurrentThreadId.restype = wintypes.DWORD
-        user32.GetThreadDesktop.argtypes = [wintypes.DWORD]
-        user32.GetThreadDesktop.restype = wintypes.HANDLE
-        user32.OpenInputDesktop.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-        user32.OpenInputDesktop.restype = wintypes.HANDLE
-        user32.SetThreadDesktop.argtypes = [wintypes.HANDLE]
-        user32.SetThreadDesktop.restype = wintypes.BOOL
-        user32.CloseDesktop.argtypes = [wintypes.HANDLE]
-        user32.CloseDesktop.restype = wintypes.BOOL
-        user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
-        user32.SetCursorPos.restype = wintypes.BOOL
-        user32.mouse_event.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.c_size_t]
-        user32.mouse_event.restype = None
-        user32.IsWindowVisible.argtypes = [wintypes.HWND]
-        user32.IsWindowVisible.restype = wintypes.BOOL
-        user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
-        user32.GetWindowTextLengthW.restype = ctypes.c_int
-        user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
-        user32.GetWindowTextW.restype = ctypes.c_int
-        user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
-        user32.GetWindowRect.restype = wintypes.BOOL
-        user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
-        user32.ShowWindow.restype = wintypes.BOOL
-        user32.SetForegroundWindow.argtypes = [wintypes.HWND]
-        user32.SetForegroundWindow.restype = wintypes.BOOL
-
-        enum_proc_type = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
-        user32.EnumWindows.argtypes = [enum_proc_type, wintypes.LPARAM]
-        user32.EnumWindows.restype = wintypes.BOOL
-        return enum_proc_type
+    def _resolve_happ_executable(self):
+        happ_cmd = self.config.get("apps", {}).get("Happ", DEFAULT_HAPP_EXECUTABLE)
+        resolved = os.path.expandvars(str(happ_cmd))
+        if Path(resolved).exists():
+            return resolved
+        which_path = shutil.which(resolved)
+        return which_path or resolved
 
     @staticmethod
-    def _collect_happ_windows(user32, enum_proc_type):
-        found = []
-
-        def _enum_cb(hwnd, _):
-            if not user32.IsWindowVisible(hwnd):
-                return True
-            length = user32.GetWindowTextLengthW(hwnd)
-            if length > 0:
-                buff = ctypes.create_unicode_buffer(length + 1)
-                user32.GetWindowTextW(hwnd, buff, length + 1)
-                if "happ" in buff.value.lower():
-                    rect = wintypes.RECT()
-                    user32.GetWindowRect(hwnd, ctypes.byref(rect))
-                    found.append((hwnd, buff.value, rect))
-            return True
-
-        user32.EnumWindows(enum_proc_type(_enum_cb), 0)
-        return found
-
-    @staticmethod
-    def _click_happ_connect_button(user32, target_rect, target_title):
-        w_width = target_rect.right - target_rect.left
-        w_height = target_rect.bottom - target_rect.top
-        button_x = target_rect.left + round(w_width * 0.77)
-        button_y = target_rect.top + round(w_height * 0.35)
-
+    def _launch_happ_uri(resolved_exe, uri):
+        creationflags = (
+            getattr(subprocess, "DETACHED_PROCESS", 0)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        )
         try:
-            import pyautogui
-            pyautogui.click(button_x, button_y)
-            LOG.info("Clicked HAPP connect button at (%s, %s) in window %r", button_x, button_y, target_title)
-        except Exception as click_err:
-            LOG.warning("Failed clicking HAPP button with pyautogui: %s", click_err)
-            user32.SetCursorPos(button_x, button_y)
-            time.sleep(0.1)
-            user32.mouse_event(2, 0, 0, 0, 0)  # LEFTDOWN
-            time.sleep(0.05)
-            user32.mouse_event(4, 0, 0, 0, 0)  # LEFTUP
-            LOG.info("Clicked HAPP connect button via mouse_event at (%s, %s)", button_x, button_y)
-        return target_title
+            subprocess.Popen(
+                [resolved_exe, uri],
+                cwd=str(Path(resolved_exe).parent),
+                creationflags=creationflags,
+            )
+            return True, None
+        except OSError as e:
+            if getattr(e, "winerror", None) == 740:
+                LOG.warning("WinError 740 for %s %s, elevating via ShellExecuteW 'runas'", resolved_exe, uri)
+                ret = shell_execute_runas(str(resolved_exe), uri, str(Path(resolved_exe).parent))
+                if ret <= 32:
+                    LOG.warning("ShellExecuteW 'runas' for %s failed or cancelled (code=%s)", resolved_exe, ret)
+                    return False, ret
+                return True, None
+            raise
 
-    def _wait_for_happ_verification(self, started_at, timeout, cancel_event, window_title):
+    def _wait_for_happ_verification(self, started_at, timeout, cancel_event):
         if timeout is not None:
             verify_timeout = max(0.0, float(timeout) - (time.monotonic() - started_at))
         else:
-            verify_timeout = max(35, int(self.config.get("happ_ready_delay_seconds", self.config.get("vpn_ready_delay_seconds", 35))))
+            verify_timeout = max(
+                35,
+                int(self.config.get("happ_ready_delay_seconds", self.config.get("vpn_ready_delay_seconds", 35))),
+            )
         verify_deadline = time.monotonic() + verify_timeout
         while time.monotonic() < verify_deadline:
             if cancel_event and cancel_event.is_set():
                 return {"cancelled": True}
             if self.check_happ_vpn_active():
                 LOG.info("HAPP VPN connection successfully verified via network probe")
-                return {"verified": True, "window": window_title}
+                return {"verified": True, "method": "url_scheme"}
             time.sleep(0.5)
 
         if self.check_happ_vpn_active():
             LOG.info("HAPP VPN connection verified at deadline")
-            return {"verified": True, "window": window_title}
+            return {"verified": True, "method": "url_scheme"}
 
         LOG.warning("HAPP VPN connection verification timed out after %ds", verify_timeout)
         return {"verified": False, "reason": "vpn_verification_timeout"}
 
     def connect_happ_vpn(self, cancel_event=None, timeout=None):
-        """
-        Verify Happ VPN connection.
-        If already connected -> skips clicking and returns immediately.
-        Otherwise restores window, clicks connect button, and awaits real verification.
-        """
-        LOG.info("Automating HAPP VPN connection")
+        """Ensure Happ VPN is connected using the `happ://connect` URL scheme."""
+        LOG.info("Connecting HAPP VPN via URL scheme")
         if self.check_happ_vpn_active():
-            LOG.info("HAPP VPN is already active and verified; skipping button click")
+            LOG.info("HAPP VPN is already active and verified; skipping URL scheme trigger")
             return {"verified": True, "already_connected": True}
+        if cancel_event and cancel_event.is_set():
+            return {"cancelled": True}
 
-        user32 = ctypes.windll.user32
-        kernel32 = ctypes.windll.kernel32
-        enum_proc_type = self._configure_happ_win32_api(user32, kernel32)
+        resolved_exe = self._resolve_happ_executable()
+        if not Path(resolved_exe).exists():
+            LOG.warning("HAPP executable not found: %s", resolved_exe)
+            return {"verified": False, "reason": "executable_not_found"}
 
-        hdesk = None
-        hdesk_orig = None
-        try:
-            hdesk_orig = user32.GetThreadDesktop(kernel32.GetCurrentThreadId())
-            hdesk = user32.OpenInputDesktop(0, False, 0x01FF)
-            if hdesk:
-                user32.SetThreadDesktop(hdesk)
-        except Exception:
-            pass
+        started_at = time.monotonic()
+        launched, err_code = self._launch_happ_uri(resolved_exe, HAPP_CONNECT_URI)
+        if not launched:
+            return {"verified": False, "reason": "uac_denied_or_failed", "code": err_code}
 
-        try:
-            started_at = time.monotonic()
-            window_wait = min(15.0, float(timeout)) if timeout is not None else 15.0
-            deadline = started_at + window_wait
-            clicked = False
-            window_title = None
-
-            while time.monotonic() < deadline:
-                if cancel_event and cancel_event.is_set():
-                    return {"cancelled": True}
-                if self.check_happ_vpn_active():
-                    LOG.info("HAPP VPN became active during window check; skipping click")
-                    return {"verified": True, "already_connected": True}
-
-                happ_windows = self._collect_happ_windows(user32, enum_proc_type)
-                if not happ_windows:
-                    time.sleep(0.5)
-                    continue
-
-                for hwnd, _title, _rect in happ_windows:
-                    try:
-                        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-                        user32.SetForegroundWindow(hwnd)
-                    except Exception:
-                        pass
-
-                time.sleep(0.4)
-
-                happ_windows = self._collect_happ_windows(user32, enum_proc_type)
-                if not happ_windows:
-                    time.sleep(0.5)
-                    continue
-
-                _target_hwnd, target_title, target_rect = max(
-                    happ_windows,
-                    key=lambda item: (item[2].right - item[2].left) * (item[2].bottom - item[2].top),
-                )
-                w_width = target_rect.right - target_rect.left
-                w_height = target_rect.bottom - target_rect.top
-                if w_width < 300 or w_height < 200:
-                    time.sleep(0.5)
-                    continue
-
-                window_title = self._click_happ_connect_button(user32, target_rect, target_title)
-                clicked = True
-                break
-
-            if not clicked:
-                if self.check_happ_vpn_active():
-                    LOG.info("HAPP VPN active despite window click skipped; verified")
-                    return {"verified": True, "already_connected": True}
-                LOG.warning("HAPP window was not ready after 15s")
-                return {"verified": False, "reason": "window_not_found"}
-
-            return self._wait_for_happ_verification(started_at, timeout, cancel_event, window_title)
-        finally:
-            if hdesk:
-                try:
-                    if hdesk_orig:
-                        user32.SetThreadDesktop(hdesk_orig)
-                    user32.CloseDesktop(hdesk)
-                except Exception:
-                    pass
+        return self._wait_for_happ_verification(started_at, timeout, cancel_event)

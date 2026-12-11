@@ -57,12 +57,11 @@ def test_happ_env_path_is_used_for_validation_and_launch(tmp_path, monkeypatch):
     }
     launcher.check_happ_vpn_active = MagicMock(return_value=False)
     launcher.connect_happ_vpn = MagicMock(return_value={"verified": True})
-    process = MagicMock()
-    process.poll.return_value = None
-    with patch("desktop.launcher.subprocess.Popen", return_value=process) as popen, patch("desktop.launcher.time.sleep"):
+    with patch("desktop.launcher.subprocess.Popen") as popen:
         result = launcher.launch_app("setup", vpn="happ")
     assert result["success"] is True
-    assert popen.call_args.args[0][0] == str(executable)
+    launcher.connect_happ_vpn.assert_called_once()
+    popen.assert_not_called()
 
 
 def test_minimize_failure_does_not_erase_successful_launch():

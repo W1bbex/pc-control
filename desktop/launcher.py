@@ -470,9 +470,9 @@ class LauncherMixin:
         return True, None
 
     @staticmethod
-    def _spawn_step_process(cmd, executable, is_incy):
+    def _spawn_step_process(cmd, executable, is_vpn_managed):
         try:
-            if is_incy:
+            if is_vpn_managed:
                 process = None
             else:
                 process = subprocess.Popen(
@@ -490,7 +490,7 @@ class LauncherMixin:
                 raise RuntimeError(f"ShellExecuteW 'runas' failed with code {ret} for {executable}") from e
             process = None
 
-        if not is_incy:
+        if not is_vpn_managed:
             time.sleep(0.3)
         exit_code = process.poll() if process is not None else None
         if exit_code not in (None, 0):
@@ -679,7 +679,11 @@ class LauncherMixin:
                     if not healed_or_handled:
                         if progress_callback:
                             progress_callback({"step_id": spec["step_id"], "app": spec["label"], "state": "starting"})
-                        process = self._spawn_step_process(spec["cmd"], spec["executable"], spec["is_incy"])
+                        process = self._spawn_step_process(
+                            spec["cmd"],
+                            spec["executable"],
+                            spec["is_incy"] or spec["is_happ"],
+                        )
                         launched.append(spec["label"])
                         if spec["is_happ"] or spec["is_incy"]:
                             early = self._verify_vpn_step(
