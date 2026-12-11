@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 
 import logging
-import math
 import threading
 import time
 import uuid
@@ -12,13 +11,18 @@ from .power_state import (
     FLOW_STATE_PATH,
     FLOW_TTL_SECONDS,
     PowerFlowStage,
+    build_flow_snapshot,
     clear_persisted_flow_state,
     load_persisted_flow_state,
     save_persisted_flow_state,
 )
 from .power_transitions import (
     can_confirm_reboot,
+    decide_powering_on_session,
+    decide_unlocking_session,
     has_reboot_offline_signal,
+    is_stale_graceful_shutdown,
+    parse_graceful_shutdown_ts,
     unlock_ack_expired,
 )
 from .power_ui import (
@@ -46,10 +50,33 @@ class PowerFlowManager:
         self.ui = telegram_ui
         self.mqtt = mqtt_gateway
         self.get_user_led_prefs = get_user_led_prefs
-        self.flow_id = None
-        self.chat_id = None
-        self.stage = PowerFlowStage.IDLE
-        self.message_id = None
+        self.on_workspace_start_cb = None
+        self.on_game_start_cb = None
+        self.on_workspace_timeout_cb = None
+        self._starting_power_on = False
+        self._unlock_dispatch_in_flight = False
+        self._lock = threading.Lock()
+        self._save_lock = threading.Lock()
+        self._reset_fields_locked()
+
+        self.load_state()
+
+    def _reset_fields_locked(
+        self,
+        *,
+        stage=PowerFlowStage.IDLE,
+        flow_id=None,
+        chat_id=None,
+        message_id=None,
+        preserve_message_id=False,
+    ):
+        self.flow_id = flow_id
+        self.chat_id = chat_id
+        self.stage = stage
+        if not preserve_message_id:
+            self.message_id = message_id
+        elif message_id:
+            self.message_id = message_id
         self.created_at = 0.0
         self.expires_at = 0.0
         self.unlock_attempts = 0
@@ -67,20 +94,11 @@ class PowerFlowManager:
         self.reboot_started_at = 0.0
         self.reboot_offline_detected = False
         self.reboot_cmd_id = None
-        self.on_workspace_start_cb = None
-        self.on_game_start_cb = None
-        self.on_workspace_timeout_cb = None
         self.last_card_update_at = 0.0
         self.win_online_at = None
         self.logon_ready_at = None
         self.unlocked_at = None
         self.selecting_mode = False
-        self._starting_power_on = False
-        self._unlock_dispatch_in_flight = False
-        self._lock = threading.Lock()
-        self._save_lock = threading.Lock()
-
-        self.load_state()
 
     def load_state(self):
         try:
@@ -142,69 +160,35 @@ class PowerFlowManager:
     def save_state(self):
         with self._ensure_save_lock():
             with self._lock:
-                msg_id = None
-                if isinstance(self.message_id, int):
-                    msg_id = self.message_id
-                elif isinstance(self.message_id, str) and self.message_id.isdigit():
-                    msg_id = int(self.message_id)
-
-                chat_id = None
-                if isinstance(self.chat_id, int):
-                    chat_id = self.chat_id
-                elif isinstance(self.chat_id, str) and self.chat_id.isdigit():
-                    chat_id = int(self.chat_id)
-
-                data = {
-                    "flow_id": str(self.flow_id) if self.flow_id else None,
-                    "chat_id": chat_id,
-                    "stage": str(self.stage),
-                    "message_id": msg_id,
-                    "created_at": float(self.created_at) if isinstance(self.created_at, (int, float)) else 0.0,
-                    "expires_at": float(self.expires_at) if isinstance(self.expires_at, (int, float)) else 0.0,
-                    "unlock_attempts": int(self.unlock_attempts) if isinstance(self.unlock_attempts, (int, float)) else 0,
-                    "active_workspace_id": str(self.active_workspace_id) if self.active_workspace_id else None,
-                    "auto_launch_workspace": bool(self.auto_launch_workspace),
-                    "auto_launch_game": bool(self.auto_launch_game),
-                    "target_game": str(self.target_game) if self.target_game else None,
-                    "target_game_vpn": str(self.target_game_vpn) if self.target_game_vpn else None,
-                    "target_workspace_vpn": str(self.target_workspace_vpn) if getattr(self, "target_workspace_vpn", None) else None,
-                    "reboot_with_unlock": bool(self.reboot_with_unlock),
-                    "reboot_started_at": float(self.reboot_started_at) if isinstance(self.reboot_started_at, (int, float)) else 0.0,
-                    "reboot_offline_detected": bool(self.reboot_offline_detected),
-                    "reboot_cmd_id": str(self.reboot_cmd_id) if getattr(self, "reboot_cmd_id", None) else None,
-                }
+                data = build_flow_snapshot(self)
             return save_persisted_flow_state(data, FLOW_STATE_PATH)
 
     def reset_flow(self):
         with self._ensure_save_lock():
             with self._lock:
-                self.flow_id = None
-                self.chat_id = None
-                self.stage = PowerFlowStage.IDLE
-                self.message_id = None
-                self.created_at = 0.0
-                self.expires_at = 0.0
-                self.unlock_attempts = 0
-                self.pending_unlock_command_id = None
-                self.pending_unlock_sent_at = 0.0
-                self.active_workspace_id = None
-                self.workspace_card_msg_id = None
-                self.workspace_cancelled = False
-                self.auto_launch_workspace = False
-                self.auto_launch_game = False
-                self.target_game = None
-                self.target_game_vpn = None
-                self.target_workspace_vpn = None
-                self.reboot_with_unlock = False
-                self.reboot_started_at = 0.0
-                self.reboot_offline_detected = False
-                self.reboot_cmd_id = None
-                self.last_card_update_at = 0.0
-                self.win_online_at = None
-                self.logon_ready_at = None
-                self.unlocked_at = None
-                self.selecting_mode = False
+                self._reset_fields_locked()
             clear_persisted_flow_state(FLOW_STATE_PATH)
+
+    def _resolve_target_message(self, mid, flow_id):
+        if mid or get_delivery(self.ui) is None:
+            return mid
+        return lambda: self.message_id if self.flow_id == flow_id else None
+
+    def _configure_unlocking_flow_locked(self, now, *, chat_id=None, message_id=None):
+        self.flow_id = self.flow_id or str(uuid.uuid4())
+        if not self.created_at:
+            self.created_at = now
+        self.expires_at = now + FLOW_TTL_SECONDS
+        already_unlocking = self.stage == PowerFlowStage.UNLOCKING
+        if not already_unlocking:
+            self.unlock_attempts = 0
+            self.pending_unlock_command_id = None
+        self.stage = PowerFlowStage.UNLOCKING
+        if chat_id:
+            self.chat_id = chat_id
+        if message_id is not None:
+            self.message_id = message_id
+        return already_unlocking
 
     def start_power_on(self, chat_id, message_id=None, *, vpn=None, game=None):
         with self._lock:
@@ -228,32 +212,20 @@ class PowerFlowManager:
                 return
 
             with self._lock:
-                if message_id:
-                    self.message_id = message_id
-                self.workspace_card_msg_id = None
-                self.flow_id = str(uuid.uuid4())
-                self.chat_id = chat_id
-                self.stage = PowerFlowStage.UNLOCKING if vpn else PowerFlowStage.POWERING_ON
+                self._reset_fields_locked(
+                    stage=PowerFlowStage.UNLOCKING if vpn else PowerFlowStage.POWERING_ON,
+                    flow_id=str(uuid.uuid4()),
+                    chat_id=chat_id,
+                    message_id=message_id,
+                    preserve_message_id=True,
+                )
                 self.auto_launch_workspace = bool(vpn and not game)
                 self.auto_launch_game = bool(vpn and game)
                 self.target_workspace_vpn = vpn if self.auto_launch_workspace else None
                 self.target_game, self.target_game_vpn = (game, vpn) if self.auto_launch_game else (None, None)
-                self.selecting_mode = False
                 self.created_at = time.time()
                 self.expires_at = self.created_at + FLOW_TTL_SECONDS
-                self.unlock_attempts = 0
-                self.pending_unlock_command_id = None
-                self.pending_unlock_sent_at = 0.0
-                self.active_workspace_id = None
-                self.workspace_cancelled = False
-                self.reboot_with_unlock = False
-                self.reboot_started_at = 0.0
-                self.reboot_offline_detected = False
-                self.reboot_cmd_id = None
                 self.last_card_update_at = self.created_at
-                self.win_online_at = None
-                self.logon_ready_at = None
-                self.unlocked_at = None
 
             self.save_state()
 
@@ -395,10 +367,7 @@ class PowerFlowManager:
             if updated_msg_id:
                 self.save_state()
 
-        target_message = mid
-        if not mid and get_delivery(self.ui) is not None:
-            def target_message():
-                return self.message_id if self.flow_id == flow_id else None
+        target_message = self._resolve_target_message(mid, flow_id)
         send_message_with_callback(self.ui, cid, text, remember_card, reply_markup=markup, message_id=target_message)
 
     def tick(self, now=None):
@@ -430,16 +399,7 @@ class PowerFlowManager:
                 if self.stage in (PowerFlowStage.WORKSPACE_RUNNING, PowerFlowStage.REBOOTING):
                     LOG.info("Ignoring %s while stage=%s", choice, self.stage)
                     return
-                if not self.flow_id:
-                    self.flow_id = str(uuid.uuid4())
-                if not self.created_at:
-                    self.created_at = now
-                self.expires_at = now + FLOW_TTL_SECONDS
-                already_unlocking = (self.stage == PowerFlowStage.UNLOCKING)
-                if not already_unlocking:
-                    self.unlock_attempts = 0
-                    self.pending_unlock_command_id = None
-                self.stage = PowerFlowStage.UNLOCKING
+                already_unlocking = self._configure_unlocking_flow_locked(now, chat_id=chat_id)
                 if choice == "flow_unlock_and_workspace":
                     self.auto_launch_workspace = True
                     self.auto_launch_game = False
@@ -451,8 +411,6 @@ class PowerFlowManager:
                 elif choice == "flow_unlock_yes":
                     self.auto_launch_workspace = False
                     self.auto_launch_game = False
-                if chat_id:
-                    self.chat_id = chat_id
             self.save_state()
             self._update_launch_card(force=True, chat_id=chat_id)
             if not already_unlocking:
@@ -490,22 +448,12 @@ class PowerFlowManager:
                 return
             self.auto_launch_workspace = bool(enable)
             if enable:
-                self.flow_id = self.flow_id or str(uuid.uuid4())
-                if not self.created_at:
-                    self.created_at = now
-                self.expires_at = now + FLOW_TTL_SECONDS
-                already_unlocking = (self.stage == PowerFlowStage.UNLOCKING)
-                if not already_unlocking:
-                    self.unlock_attempts = 0
-                    self.pending_unlock_command_id = None
+                already_unlocking = self._configure_unlocking_flow_locked(
+                    now, chat_id=chat_id, message_id=message_id,
+                )
                 self.workspace_cancelled = False
                 self.auto_launch_game = False
                 self.target_workspace_vpn = str(vpn)
-                self.stage = PowerFlowStage.UNLOCKING
-                if chat_id:
-                    self.chat_id = chat_id
-                if message_id is not None:
-                    self.message_id = message_id
                 cid = chat_id or self.chat_id
         self.save_state()
         if enable and cid:
@@ -521,24 +469,14 @@ class PowerFlowManager:
             if self.stage in (PowerFlowStage.WORKSPACE_RUNNING, PowerFlowStage.REBOOTING):
                 LOG.info("Ignoring set_auto_launch_game while stage=%s", self.stage)
                 return
-            self.flow_id = self.flow_id or str(uuid.uuid4())
-            if not self.created_at:
-                self.created_at = now
-            self.expires_at = now + FLOW_TTL_SECONDS
-            already_unlocking = (self.stage == PowerFlowStage.UNLOCKING)
-            if not already_unlocking:
-                self.unlock_attempts = 0
-                self.pending_unlock_command_id = None
+            already_unlocking = self._configure_unlocking_flow_locked(
+                now, chat_id=chat_id, message_id=message_id,
+            )
             self.workspace_cancelled = False
             self.auto_launch_game = True
             self.auto_launch_workspace = False
             self.target_game = str(game)
             self.target_game_vpn = str(vpn)
-            self.stage = PowerFlowStage.UNLOCKING
-            if chat_id:
-                self.chat_id = chat_id
-            if message_id is not None:
-                self.message_id = message_id
             cid = chat_id or self.chat_id
         self.save_state()
 
@@ -581,24 +519,21 @@ class PowerFlowManager:
         return ws_id
 
     def start_reboot_flow(self, chat_id, message_id=None, unlock=True, *, workspace_vpn=None, reboot_cmd_id=None):
+        now = time.time()
         with self._lock:
-            self.flow_id = str(uuid.uuid4())
-            self.chat_id = chat_id
-            self.message_id = message_id
-            self.stage = PowerFlowStage.REBOOTING
+            self._reset_fields_locked(
+                stage=PowerFlowStage.REBOOTING,
+                flow_id=str(uuid.uuid4()),
+                chat_id=chat_id,
+                message_id=message_id,
+            )
             self.reboot_with_unlock = bool(unlock)
-            self.reboot_started_at = time.time()
-            self.reboot_offline_detected = False
+            self.reboot_started_at = now
             self.reboot_cmd_id = reboot_cmd_id
-            self.created_at = time.time()
-            self.expires_at = self.created_at + FLOW_TTL_SECONDS
-            self.unlock_attempts = 0
-            self.pending_unlock_command_id = None
-            self.workspace_cancelled = False
-            self.selecting_mode = False
+            self.created_at = now
+            self.expires_at = now + FLOW_TTL_SECONDS
             self.target_workspace_vpn = workspace_vpn if unlock else None
             self.auto_launch_workspace = bool(self.target_workspace_vpn)
-            self.auto_launch_game = False
             _, workspace_vpn_label, _ = self._get_target_mode_info()
             flow_id = self.flow_id
 
@@ -840,27 +775,14 @@ class PowerFlowManager:
             LOG.debug("Ignoring retained graceful_shutdown event in PowerFlowManager")
             return False
 
-        parsed_ts = None
-        if event_ts is not None and not isinstance(event_ts, bool):
-            try:
-                val = float(event_ts)
-                if math.isfinite(val):
-                    parsed_ts = val
-            except (ValueError, TypeError):
-                parsed_ts = None
-
+        parsed_ts = parse_graceful_shutdown_ts(event_ts)
         save_needed = False
         should_reset = False
         with self._lock:
             if self.stage == PowerFlowStage.IDLE:
                 return True
             flow_started_at = max(float(self.created_at or 0.0), float(self.reboot_started_at or 0.0))
-            if (
-                parsed_ts is not None
-                and parsed_ts > 0.0
-                and flow_started_at > 0.0
-                and (parsed_ts + 5.0) < flow_started_at
-            ):
+            if is_stale_graceful_shutdown(parsed_ts, flow_started_at):
                 LOG.info(
                     "Ignoring stale graceful_shutdown event (event_ts=%.2f < flow_started_at=%.2f)",
                     parsed_ts,
@@ -881,94 +803,76 @@ class PowerFlowManager:
             self.reset_flow()
         return True
 
-    def on_system_session_update(self, session, chat_id):
-        """
-        CRITICAL: Sole proof of unlocked session is system_session == 'unlocked'.
-        desktop-agent online status is NEVER used as proof of session unlock.
-        """
-        now = time.time()
-        sys_status = getattr(self.mqtt, "system_status", "unknown")
-        if session == "unlocked" and sys_status != "online":
-            return
+    def _record_boot_milestones_locked(self, sys_status, session, now):
+        if sys_status == "online" and not getattr(self, "win_online_at", None):
+            self.win_online_at = now
+        if session in {"login_screen", "locked", "unlocked"} and not getattr(self, "logon_ready_at", None):
+            self.logon_ready_at = now
+        if session == "unlocked" and not getattr(self, "unlocked_at", None):
+            self.unlocked_at = now
 
-        action = None
+    def _step_reboot_session_locked(self, sys_status, session, now):
         save_needed = False
-        update_power_card = False
-        mid = None
+        if has_reboot_offline_signal(sys_status, session):
+            if not getattr(self, "reboot_offline_detected", False):
+                self.reboot_offline_detected = True
+                LOG.info("Reboot flow: offline state confirmed.")
+                save_needed = True
+            if sys_status == "offline":
+                return "return", None, save_needed
 
-        with self._lock:
-            LOG.info(
-                "on_system_session_update: session=%s, stage=%s, pending_cmd=%s, attempts=%d",
-                session, self.stage, self.pending_unlock_command_id, self.unlock_attempts
+        is_back_online = can_confirm_reboot(
+            sys_status,
+            session,
+            getattr(self, "reboot_offline_detected", False),
+            now - getattr(self, "reboot_started_at", 0.0),
+        )
+        if not is_back_online:
+            return "return", None, save_needed
+
+        LOG.info("PC returned online after reboot (session=%s, unlock=%s)", session, getattr(self, "reboot_with_unlock", False))
+        mid = self.message_id
+        if getattr(self, "reboot_with_unlock", False):
+            self.stage = PowerFlowStage.UNLOCKING
+            self.unlock_attempts = 0
+            self.pending_unlock_command_id = None
+            return ("unlock_success" if session == "unlocked" else "reboot_unlock_wait"), mid, True
+        self.stage = PowerFlowStage.IDLE
+        return "reboot_done", mid, save_needed
+
+    def _step_system_session_locked(self, sys_status, session, now):
+        self._record_boot_milestones_locked(sys_status, session, now)
+
+        if self.stage == PowerFlowStage.POWERING_ON:
+            action, update_power_card = decide_powering_on_session(
+                session,
+                auto_launch_workspace=bool(self.auto_launch_workspace),
+                auto_launch_game=bool(self.auto_launch_game),
+                selecting_mode=bool(getattr(self, "selecting_mode", False)),
             )
-            if sys_status == "online" and not getattr(self, "win_online_at", None):
-                self.win_online_at = now
-            if session in {"login_screen", "locked", "unlocked"} and not getattr(self, "logon_ready_at", None):
-                self.logon_ready_at = now
-            if session == "unlocked" and not getattr(self, "unlocked_at", None):
-                self.unlocked_at = now
+            return action, None, False, update_power_card
 
-            if self.stage == PowerFlowStage.POWERING_ON:
-                if session == "unlocked":
-                    if self.auto_launch_workspace or self.auto_launch_game:
-                        action = "unlock_success"
-                    elif not getattr(self, "selecting_mode", False):
-                        action = "unlock_success_manual"
-                    else:
-                        update_power_card = True
-                else:
-                    update_power_card = True
+        if self.stage == PowerFlowStage.REBOOTING:
+            action, mid, save_needed = self._step_reboot_session_locked(sys_status, session, now)
+            return action, mid, save_needed, False
 
-            if self.stage == PowerFlowStage.REBOOTING:
-                if has_reboot_offline_signal(sys_status, session):
-                    if not getattr(self, "reboot_offline_detected", False):
-                        self.reboot_offline_detected = True
-                        LOG.info("Reboot flow: offline state confirmed.")
-                        save_needed = True
-                    if sys_status == "offline":
-                        action = "return"
+        if self.stage == PowerFlowStage.UNLOCKING:
+            action, waiting_boot = decide_unlocking_session(
+                session,
+                pending_unlock_command_id=self.pending_unlock_command_id,
+                unlock_attempts=self.unlock_attempts,
+            )
+            if waiting_boot:
+                LOG.info("PC boot session '%s' reported, waiting for login_screen/locked...", session)
+            return action, None, False, False
 
-                if action is None:
-                    is_back_online = can_confirm_reboot(
-                        sys_status, session, getattr(self, "reboot_offline_detected", False),
-                        now - getattr(self, "reboot_started_at", 0.0),
-                    )
-                    if is_back_online:
-                        LOG.info("PC returned online after reboot (session=%s, unlock=%s)", session, getattr(self, "reboot_with_unlock", False))
-                        mid = self.message_id
-                        if getattr(self, "reboot_with_unlock", False):
-                            self.stage = PowerFlowStage.UNLOCKING
-                            self.unlock_attempts = 0
-                            self.pending_unlock_command_id = None
-                            save_needed = True
-                            action = "unlock_success" if session == "unlocked" else "reboot_unlock_wait"
-                        else:
-                            self.stage = PowerFlowStage.IDLE
-                            action = "reboot_done"
-                    else:
-                        action = "return"
+        if self.stage == PowerFlowStage.UNLOCK_FAILED and session == "unlocked":
+            LOG.info("Session became unlocked manually after unlock failure, auto-recovering power flow")
+            return "unlock_success_manual", None, False, False
 
-            elif self.stage == PowerFlowStage.UNLOCKING:
-                if session == "unlocked":
-                    action = "unlock_success"
-                elif session in {"login_screen", "locked"}:
-                    if not self.pending_unlock_command_id:
-                        if self.unlock_attempts < 2:
-                            action = "check_unlock"
-                        else:
-                            action = "unlock_fail"
-                elif session in {"no_console", "unknown"}:
-                    LOG.info("PC boot session '%s' reported, waiting for login_screen/locked...", session)
-            elif self.stage == PowerFlowStage.UNLOCK_FAILED:
-                if session == "unlocked":
-                    LOG.info("Session became unlocked manually after unlock failure, auto-recovering power flow")
-                    action = "unlock_success_manual"
+        return None, None, False, False
 
-        if update_power_card:
-            self._update_launch_card(force=True)
-        if save_needed:
-            self.save_state()
-
+    def _dispatch_session_action(self, action, chat_id, mid, session):
         if action == "unlock_success":
             self.on_unlock_success(chat_id)
         elif action == "unlock_success_manual":
@@ -989,48 +893,88 @@ class PowerFlowManager:
             self.ui.send_message(chat_id, text, reply_markup=markup, message_id=mid)
             self.reset_flow()
 
-    def on_unlock_success(self, chat_id, manual=False):
-        mode = None
-        game_key = None
-        vpn_key = None
-        ws_id = None
-        mid = None
+    def on_system_session_update(self, session, chat_id):
+        """
+        CRITICAL: Sole proof of unlocked session is system_session == 'unlocked'.
+        desktop-agent online status is NEVER used as proof of session unlock.
+        """
+        now = time.time()
+        sys_status = getattr(self.mqtt, "system_status", "unknown")
+        if session == "unlocked" and sys_status != "online":
+            return
 
         with self._lock:
-            if self.stage not in (
-                PowerFlowStage.UNLOCKING,
-                PowerFlowStage.POWERING_ON,
-                PowerFlowStage.UNLOCK_FAILED,
-            ):
+            LOG.info(
+                "on_system_session_update: session=%s, stage=%s, pending_cmd=%s, attempts=%d",
+                session, self.stage, self.pending_unlock_command_id, self.unlock_attempts
+            )
+            action, mid, save_needed, update_power_card = self._step_system_session_locked(
+                sys_status, session, now,
+            )
+
+        if update_power_card:
+            self._update_launch_card(force=True)
+        if save_needed:
+            self.save_state()
+        if action and action != "return":
+            self._dispatch_session_action(action, chat_id, mid, session)
+
+    def _prepare_unlock_success_locked(self):
+        if self.stage not in (
+            PowerFlowStage.UNLOCKING,
+            PowerFlowStage.POWERING_ON,
+            PowerFlowStage.UNLOCK_FAILED,
+        ):
+            return None
+        self.pending_unlock_command_id = None
+        mid = self.message_id
+        flow_id = self.flow_id
+        now = time.time()
+
+        if getattr(self, "auto_launch_game", False) and getattr(self, "target_game", None):
+            game_key = self.target_game
+            vpn_key = getattr(self, "target_game_vpn", None) or "incy"
+            self.auto_launch_game = False
+            self.stage = PowerFlowStage.WORKSPACE_RUNNING
+            self.expires_at = now + FLOW_TTL_SECONDS
+            self.workspace_cancelled = False
+            ws_id = f"game-{int(now)}"
+            self.active_workspace_id = ws_id
+            return "game", flow_id, mid, ws_id, game_key, vpn_key
+
+        if getattr(self, "auto_launch_workspace", False):
+            vpn_key = getattr(self, "target_workspace_vpn", None) or "incy"
+            self.auto_launch_workspace = False
+            self.stage = PowerFlowStage.WORKSPACE_RUNNING
+            self.expires_at = now + FLOW_TTL_SECONDS
+            self.workspace_cancelled = False
+            ws_id = f"ws-{int(now)}"
+            self.active_workspace_id = ws_id
+            return "workspace", flow_id, mid, ws_id, None, vpn_key
+
+        self.stage = PowerFlowStage.WAITING_WORKSPACE_DECISION
+        self.auto_launch_workspace = False
+        return "decision", flow_id, mid, None, None, None
+
+    def _invoke_unlock_launch_cb(self, mode, chat_id, card_id, ws_id, game_key, vpn_key):
+        if mode == "game":
+            self._invoke_cb_filtered(
+                self.on_game_start_cb, "on_game_start_cb", chat_id, card_id,
+                {"workspace_id": ws_id}, game=game_key, vpn=vpn_key,
+            )
+            return
+        self._invoke_cb_filtered(
+            self.on_workspace_start_cb, "on_workspace_start_cb", chat_id, card_id,
+            {"vpn": vpn_key}, workspace_id=ws_id,
+        )
+
+    def on_unlock_success(self, chat_id, manual=False):
+        with self._lock:
+            prep = self._prepare_unlock_success_locked()
+            if prep is None:
                 LOG.info("Ignoring stale on_unlock_success while stage=%s", self.stage)
                 return
-            self.pending_unlock_command_id = None
-            mid = self.message_id
-            flow_id = self.flow_id
-            if getattr(self, "auto_launch_game", False) and getattr(self, "target_game", None):
-                mode = "game"
-                game_key = self.target_game
-                vpn_key = getattr(self, "target_game_vpn", None) or "incy"
-                self.auto_launch_game = False
-                self.stage = PowerFlowStage.WORKSPACE_RUNNING
-                self.expires_at = time.time() + FLOW_TTL_SECONDS
-                self.workspace_cancelled = False
-                ws_id = f"game-{int(time.time())}"
-                self.active_workspace_id = ws_id
-            elif getattr(self, "auto_launch_workspace", False):
-                mode = "workspace"
-                vpn_key = getattr(self, "target_workspace_vpn", None) or "incy"
-                self.auto_launch_workspace = False
-                self.stage = PowerFlowStage.WORKSPACE_RUNNING
-                self.expires_at = time.time() + FLOW_TTL_SECONDS
-                self.workspace_cancelled = False
-                ws_id = f"ws-{int(time.time())}"
-                self.active_workspace_id = ws_id
-            else:
-                mode = "decision"
-                self.stage = PowerFlowStage.WAITING_WORKSPACE_DECISION
-                self.auto_launch_workspace = False
-
+        mode, flow_id, mid, ws_id, game_key, vpn_key = prep
         self.save_state()
 
         delivery = get_delivery(self.ui)
@@ -1040,41 +984,19 @@ class PowerFlowManager:
                     if self.flow_id != flow_id or self.active_workspace_id != ws_id or self.stage != PowerFlowStage.WORKSPACE_RUNNING:
                         return
                     card_id = self.message_id
-                if mode == "game":
-                    self._invoke_cb_filtered(
-                        self.on_game_start_cb, "on_game_start_cb", chat_id, card_id,
-                        {"workspace_id": ws_id}, game=game_key, vpn=vpn_key,
-                    )
-                else:
-                    self._invoke_cb_filtered(
-                        self.on_workspace_start_cb, "on_workspace_start_cb", chat_id, card_id,
-                        {"vpn": vpn_key}, workspace_id=ws_id,
-                    )
+                self._invoke_unlock_launch_cb(mode, chat_id, card_id, ws_id, game_key, vpn_key)
 
             pending = delivery.submit(chat_id, start_after_card)
             if not pending.done() or pending.exception() is None:
                 return
             LOG.error("Could not queue workspace start after Telegram card; starting without waiting")
 
-        if mode == "game":
-            self._invoke_cb_filtered(
-                self.on_game_start_cb, "on_game_start_cb", chat_id, mid,
-                {"workspace_id": ws_id}, game=game_key, vpn=vpn_key,
-            )
-            return
-
-        if mode == "workspace":
-            self._invoke_cb_filtered(
-                self.on_workspace_start_cb, "on_workspace_start_cb", chat_id, mid,
-                {"vpn": vpn_key}, workspace_id=ws_id,
-            )
+        if mode in ("game", "workspace"):
+            self._invoke_unlock_launch_cb(mode, chat_id, mid, ws_id, game_key, vpn_key)
             return
 
         text, markup = get_unlock_success_markup(manual=manual)
-        target_message = mid
-        if not mid and get_delivery(self.ui) is not None:
-            def target_message():
-                return self.message_id if self.flow_id == flow_id else None
+        target_message = self._resolve_target_message(mid, flow_id)
         self.ui.send_message(chat_id, text, reply_markup=markup, message_id=target_message)
 
     def on_unlock_failed(self, chat_id, reason):
@@ -1093,10 +1015,7 @@ class PowerFlowManager:
         self.save_state()
 
         text, markup = get_unlock_failed_markup(reason)
-        target_message = mid
-        if not mid and get_delivery(self.ui) is not None:
-            def target_message():
-                return self.message_id if self.flow_id == flow_id else None
+        target_message = self._resolve_target_message(mid, flow_id)
         self.ui.send_message(chat_id, text, reply_markup=markup, message_id=target_message)
 
     def handle_unlock_retry(self, chat_id):

@@ -483,3 +483,41 @@ def test_power_flow_ttl_and_reboot_session_transitions(tmp_path):
         mqtt.system_status = "offline"
         pf.on_system_session_update("unknown", 123)
         assert pf.reboot_offline_detected is True
+
+
+def test_power_transitions_helpers():
+    from vds_bot.power_transitions import (
+        decide_powering_on_session,
+        decide_unlocking_session,
+        is_stale_graceful_shutdown,
+        parse_graceful_shutdown_ts,
+    )
+
+    assert decide_powering_on_session(
+        "unlocked", auto_launch_workspace=True, auto_launch_game=False, selecting_mode=False
+    ) == ("unlock_success", False)
+    assert decide_powering_on_session(
+        "unlocked", auto_launch_workspace=False, auto_launch_game=False, selecting_mode=False
+    ) == ("unlock_success_manual", False)
+    assert decide_powering_on_session(
+        "unlocked", auto_launch_workspace=False, auto_launch_game=False, selecting_mode=True
+    ) == (None, True)
+
+    assert decide_unlocking_session("unlocked", pending_unlock_command_id="x", unlock_attempts=2) == (
+        "unlock_success", False
+    )
+    assert decide_unlocking_session("login_screen", pending_unlock_command_id=None, unlock_attempts=1) == (
+        "check_unlock", False
+    )
+    assert decide_unlocking_session("locked", pending_unlock_command_id=None, unlock_attempts=2) == (
+        "unlock_fail", False
+    )
+    assert decide_unlocking_session("no_console", pending_unlock_command_id=None, unlock_attempts=0) == (
+        None, True
+    )
+
+    assert parse_graceful_shutdown_ts("123.5") == 123.5
+    assert parse_graceful_shutdown_ts(True) is None
+    assert parse_graceful_shutdown_ts(float("nan")) is None
+    assert is_stale_graceful_shutdown(90.0, 100.0) is True
+    assert is_stale_graceful_shutdown(97.0, 100.0) is False

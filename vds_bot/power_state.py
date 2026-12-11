@@ -32,6 +32,40 @@ class PowerFlowStage:
     WORKSPACE_RUNNING = "WORKSPACE_RUNNING"
 
 
+def coerce_optional_int_id(value: Any) -> Optional[int]:
+    """Convert numeric ID (int or digit string) to int, rejecting booleans."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.isdigit():
+        return int(value)
+    return None
+
+
+def build_flow_snapshot(flow: Any) -> Dict[str, Any]:
+    """Serialize PowerFlowManager state attributes into a JSON-safe snapshot dict."""
+    target_ws_vpn = getattr(flow, "target_workspace_vpn", None)
+    reboot_cmd_id = getattr(flow, "reboot_cmd_id", None)
+    return {
+        "flow_id": str(flow.flow_id) if flow.flow_id else None,
+        "chat_id": coerce_optional_int_id(flow.chat_id),
+        "stage": str(flow.stage),
+        "message_id": coerce_optional_int_id(flow.message_id),
+        "created_at": float(flow.created_at) if isinstance(flow.created_at, (int, float)) else 0.0,
+        "expires_at": float(flow.expires_at) if isinstance(flow.expires_at, (int, float)) else 0.0,
+        "unlock_attempts": int(flow.unlock_attempts) if isinstance(flow.unlock_attempts, (int, float)) else 0,
+        "active_workspace_id": str(flow.active_workspace_id) if flow.active_workspace_id else None,
+        "auto_launch_workspace": bool(flow.auto_launch_workspace),
+        "auto_launch_game": bool(flow.auto_launch_game),
+        "target_game": str(flow.target_game) if flow.target_game else None,
+        "target_game_vpn": str(flow.target_game_vpn) if flow.target_game_vpn else None,
+        "target_workspace_vpn": str(target_ws_vpn) if target_ws_vpn else None,
+        "reboot_with_unlock": bool(flow.reboot_with_unlock),
+        "reboot_started_at": float(flow.reboot_started_at) if isinstance(flow.reboot_started_at, (int, float)) else 0.0,
+        "reboot_offline_detected": bool(flow.reboot_offline_detected),
+        "reboot_cmd_id": str(reboot_cmd_id) if reboot_cmd_id else None,
+    }
+
+
 def load_persisted_flow_state(path: Path = FLOW_STATE_PATH) -> Optional[Dict[str, Any]]:
     """Loads and returns persisted flow state if present, else None."""
     try:
