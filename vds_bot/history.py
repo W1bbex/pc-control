@@ -339,6 +339,7 @@ class TelemetryHistory:
             for timestamp in range(first_bucket, last_bucket + bucket, bucket)
         ]
 
+        measured_points = sum(1 for row in rows if row[0] in row_by_time)
         times = [
             datetime.fromtimestamp(row[0], MOSCOW)
             for row in rows
@@ -448,6 +449,6 @@ class TelemetryHistory:
                     facecolor=figure.get_facecolor(),
                 )
                 output.seek(0)
-                return output.getvalue(), len(rows)
+                return output.getvalue(), measured_points
             finally:
                 plt.close(figure)

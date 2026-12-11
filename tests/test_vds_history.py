@@ -325,3 +325,29 @@ def test_history_render_chart_handles_future_clock_skew(tmp_path):
         assert mock_axes[0].plot.called
         plot_times = mock_axes[0].plot.call_args[0][0]
         assert len(plot_times) >= 2
+
+
+def test_history_render_chart_returns_measured_point_count_excluding_empty_buckets(tmp_path):
+    from vds_bot.history import TelemetryHistory
+
+    hm = TelemetryHistory(tmp_path / "sparse.db")
+    now = int(time.time())
+    with patch("vds_bot.history.time.time", return_value=float(now)):
+        hm.insert({"ts": now - 1800, "cpu": {"load_percent": 12.0}})
+        hm.insert({"ts": now - 120, "cpu": {"load_percent": 34.0}})
+
+        mock_fig = MagicMock()
+        mock_axes = [MagicMock() for _ in range(4)]
+        mock_plt = MagicMock()
+        mock_plt.subplots.return_value = (mock_fig, mock_axes)
+        mock_fig.savefig.side_effect = lambda buf, *args, **kwargs: buf.write(b"PNG")
+
+        with patch("vds_bot.history.HAS_MATPLOTLIB", True), \
+             patch("vds_bot.history.plt", mock_plt, create=True), \
+             patch("vds_bot.history.mdates", MagicMock(), create=True):
+            chart_bytes, point_count = hm.render_chart(3600, "1 час")
+
+    assert chart_bytes == b"PNG"
+    assert point_count == 2
+    plot_times = mock_axes[0].plot.call_args[0][0]
+    assert len(plot_times) > point_count

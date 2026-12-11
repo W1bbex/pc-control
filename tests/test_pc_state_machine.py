@@ -174,7 +174,7 @@ class TestPcStateMachine(unittest.TestCase):
 
                 try:
                     _, count = hist.render_chart(3600, "1 hour test")
-                    self.assertGreater(count, 2)
+                    self.assertEqual(count, 2)
                 except RuntimeError as exc:
                     if "matplotlib" not in str(exc):
                         raise
