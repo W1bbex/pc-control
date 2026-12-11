@@ -39,6 +39,7 @@ from .power_ui import (
     get_unlock_skipped_card,
     get_unlock_success_markup,
     get_unlocking_markup,
+    get_unreachable_power_on_text,
     get_workspace_skipped_card,
     resolve_target_mode_info,
 )
@@ -190,7 +191,7 @@ class PowerFlowManager:
             self.message_id = message_id
         return already_unlocking
 
-    def start_power_on(self, chat_id, message_id=None, *, vpn=None, game=None):
+    def start_power_on(self, chat_id, message_id=None, *, vpn=None, game=None, allow_unreachable=False):
         with self._lock:
             if (
                 self.stage in (
@@ -208,7 +209,7 @@ class PowerFlowManager:
             mid = message_id or self.message_id
 
         try:
-            if not self._request_power_on(chat_id, mid):
+            if not self._request_power_on(chat_id, mid, allow_unreachable=allow_unreachable):
                 return
 
             with self._lock:
@@ -248,7 +249,7 @@ class PowerFlowManager:
 
         self._update_launch_card(force=True, is_initial=True)
 
-    def _request_power_on(self, chat_id, mid):
+    def _request_power_on(self, chat_id, mid, *, allow_unreachable=False):
         # Hardware protection: NEVER pulse power button if PC is already on/booting
         pc_state = self.mqtt.health.evaluate_pc_state()
         state_str = getattr(getattr(pc_state, "state", None), "value", str(getattr(pc_state, "state", "")))
@@ -262,6 +263,16 @@ class PowerFlowManager:
                 chat_id,
                 get_already_on_text(pc_state.label),
                 reply_markup=self.ui.power_menu_markup(pc_state=pc_state, session=self.mqtt.system_session, system_status=self.mqtt.system_status)
+            )
+            return False
+
+        if state_str == "UNREACHABLE" and not allow_unreachable:
+            LOG.warning("start_power_on rejected: PC state is UNREACHABLE without explicit confirmation")
+            self.ui.send_message(
+                chat_id,
+                get_unreachable_power_on_text(),
+                reply_markup=self.ui.power_menu_markup(pc_state=pc_state, session=self.mqtt.system_session, system_status=self.mqtt.system_status),
+                message_id=mid,
             )
             return False
 

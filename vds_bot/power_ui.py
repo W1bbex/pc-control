@@ -225,3 +225,26 @@ def get_ag_timeout_card(action_kind: str, has_message_id: bool, back_button_fn) 
 def get_activity_timeout_card(back_button_fn) -> Tuple[str, Dict[str, Any]]:
     text = "⏱ <b>Desktop-агент не прислал статистику активности вовремя.</b>"
     return text, back_markup(back_button_fn, "menu")
+
+
+def get_unreachable_power_on_text() -> str:
+    return (
+        "<b>Состояние ПК неизвестно</b>\n\n"
+        "Нет подтверждения, что компьютер выключен (потеряна связь с агентами).\n"
+        "Если ПК сейчас работает, импульс кнопки питания (500 мс) может отправить Windows в сон или выключить его."
+    )
+
+
+def get_unreachable_power_on_card(
+    confirm_callback: str,
+    back_button_fn,
+    back_target: str = "power_menu",
+) -> Tuple[str, Dict[str, Any]]:
+    confirm_btn = build_flow_btn(
+        "Да, нажать кнопку питания",
+        "danger",
+        confirm_callback,
+        ICONS.get("power"),
+    )
+    markup = {"inline_keyboard": [[confirm_btn], back_button_fn(back_target)]}
+    return get_unreachable_power_on_text(), markup

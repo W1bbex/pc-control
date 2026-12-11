@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from vds_bot.power_scheduler import get_app_state_lock
+from vds_bot.power_ui import get_unreachable_power_on_card
 from vds_bot.tz import MOSCOW
 
 from .workspace_router import GAME_INFO
@@ -92,15 +93,18 @@ def route_power_callback(app, data: str, chat_id: int, message_id: int, callback
         return True
 
     # 2. Power On
-    if data == "power_on" or data.startswith(("power_start:", "power_start_game:")):
+    if data in {"power_on", "power_on_force"} or data.startswith(
+        ("power_start:", "power_start_game:", "power_force_confirm:", "power_force_game:")
+    ):
         game = None
         vpn = None
-        if data.startswith("power_start_game:"):
+        is_forced_confirm = data.startswith(("power_force_confirm:", "power_force_game:"))
+        if data.startswith(("power_start_game:", "power_force_game:")):
             _, _, selection = data.partition(":")
             game, _, vpn = selection.partition(":")
             if game not in GAME_INFO or vpn not in {"incy", "happ"}:
                 return False
-        elif data != "power_on":
+        elif data not in {"power_on", "power_on_force"}:
             vpn = data.split(":", 1)[1]
             if vpn not in {"incy", "happ", "plain"}:
                 return False
@@ -123,6 +127,20 @@ def route_power_callback(app, data: str, chat_id: int, message_id: int, callback
             app.ui.answer_callback(callback_id, "❌ Модуль питания (ESP8266) не в сети!", alert=True)
             return True
 
+        if data == "power_on_force" or (state_str == "UNREACHABLE" and not is_forced_confirm):
+            if data in {"power_on", "power_on_force"}:
+                confirm_cb = "power_force_confirm:plain"
+            elif game:
+                confirm_cb = f"power_force_game:{game}:{vpn}"
+            else:
+                confirm_cb = f"power_force_confirm:{vpn}"
+            app.ui.answer_callback(callback_id)
+            text, markup = get_unreachable_power_on_card(
+                confirm_cb, app.ui.back_button, back_target="power_menu",
+            )
+            app.ui.send_message(chat_id, text, reply_markup=markup, message_id=message_id)
+            return True
+
         if data == "power_on":
             app.current_menu_view = "power_menu"
             app.ui.answer_callback(callback_id)
@@ -134,7 +152,10 @@ def route_power_callback(app, data: str, chat_id: int, message_id: int, callback
         app.save_state()
         app.ui.answer_callback(callback_id, "Запускаю ПК...")
         plan = {"vpn": vpn, "game": game} if vpn != "plain" else {}
-        app.power_flow.start_power_on(chat_id, message_id=message_id, **plan)
+        if is_forced_confirm:
+            app.power_flow.start_power_on(chat_id, message_id=message_id, allow_unreachable=True, **plan)
+        else:
+            app.power_flow.start_power_on(chat_id, message_id=message_id, **plan)
         return True
 
     # 3. Manual Actions (Lock / Unlock / Screen / Minimize)

@@ -45,7 +45,9 @@ class UiMarkupsMixin:
             bottom_btn = {"text": "Выключить", "style": "danger", "callback_data": "shutdown_pc"}
         elif sess_val in ("locked", "login_screen") or state_val == "LOCKED":
             bottom_btn = {"text": "Разблокировать ПК", "style": "success", "callback_data": "unlock_windows_manual"}
-        elif state_val in ("SHUTDOWN_OBSERVED", "UNREACHABLE", "OFFLINE") or sys_val == "offline":
+        elif state_val == "UNREACHABLE":
+            bottom_btn = {"text": "Питание (статус неизвестен)", "style": "primary", "callback_data": "power_menu"}
+        elif state_val in ("SHUTDOWN_OBSERVED", "OFFLINE") or sys_val == "offline":
             bottom_btn = {"text": "Включить ПК", "style": "success", "callback_data": "power_on"}
         else:
             bottom_btn = {"text": "Выключить", "style": "danger", "callback_data": "shutdown_pc"}
@@ -176,12 +178,14 @@ class UiMarkupsMixin:
         )
 
         if not is_pc_on:
-            rows = [[{"text": "Включить ПК", "style": "success", "callback_data": "power_on"}]]
             if state_val == "UNREACHABLE":
+                force_btn = {"text": "Импульс питания (риск)", "style": "danger", "callback_data": "power_on_force"}
                 emerg_btn = {"text": "Аварийное выключение (ESP)", "style": "danger", "callback_data": "emergency_power_off"}
                 if ICONS.get("power"):
+                    force_btn["icon_custom_emoji_id"] = ICONS.get("power")
                     emerg_btn["icon_custom_emoji_id"] = ICONS.get("power")
-                rows.append([emerg_btn])
+                return {"inline_keyboard": [[force_btn], [emerg_btn], self.back_button("menu")]}
+            rows = [[{"text": "Включить ПК", "style": "success", "callback_data": "power_on"}]]
             rows.append(self.back_button("menu"))
             return {"inline_keyboard": rows}
 
