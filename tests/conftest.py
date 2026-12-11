@@ -47,6 +47,18 @@ if sys.platform == "win32":
 
 @pytest.fixture(autouse=True)
 def _isolate_vds_runtime_state(tmp_path, monkeypatch):
+    monkeypatch.delenv("MQTT_HMAC_SECRET", raising=False)
+    monkeypatch.delenv("MQTT_REQUIRE_HMAC", raising=False)
+
+    runtime_cfg = sys.modules.get("core.runtime_config")
+    if runtime_cfg is None:
+        try:
+            import core.runtime_config as runtime_cfg
+        except ImportError:
+            runtime_cfg = None
+    if runtime_cfg is not None:
+        monkeypatch.setattr(runtime_cfg, "_ENV_LOADED", True)
+
     flow_state = tmp_path / "flow_state.json"
     bot_state = tmp_path / "state.json"
     bot_lock = tmp_path / "bot.lock"
