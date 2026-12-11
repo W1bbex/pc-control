@@ -273,6 +273,41 @@ class VpnManagerMixin:
             LOG.warning("Error checking INCY VPN active status: %s", e)
             return False
 
+    @staticmethod
+    def _launch_incy_executable(resolved_exe):
+        try:
+            subprocess.Popen(
+                [resolved_exe],
+                cwd=str(Path(resolved_exe).parent),
+                creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+            )
+            return True, None
+        except OSError as e:
+            if getattr(e, "winerror", None) == 740:
+                LOG.warning("WinError 740 for %s, elevating via ShellExecuteW 'runas'", resolved_exe)
+                ret = shell_execute_runas(str(resolved_exe), "", Path(resolved_exe).parent)
+                if ret <= 32:
+                    LOG.warning("ShellExecuteW 'runas' for %s failed or cancelled (code=%s)", resolved_exe, ret)
+                    return False, ret
+                return True, None
+            raise
+
+    def _ensure_incy_autoconnect_preference(self, gen):
+        with self._get_incy_lock():
+            if getattr(self, "_incy_generation", gen) != gen:
+                return False
+            try:
+                pref_path = Path(os.path.expandvars(r"%APPDATA%\incy\preferences.json"))
+                if pref_path.exists():
+                    prefs = self._load_incy_preferences(pref_path)
+                    if not prefs.get("autoConnect"):
+                        prefs["autoConnect"] = True
+                        self._write_incy_preferences_atomic(pref_path, prefs)
+                        LOG.info("Enabled autoConnect in INCY preferences.json")
+            except Exception as e:
+                LOG.warning("Could not update INCY preferences: %s", e)
+            return getattr(self, "_incy_generation", gen) == gen
+
     def connect_incy_vpn(self, cancel_event=None, timeout=None, verify_google=True):
         """
         Ensure INCY VPN is connected and verified.
@@ -304,38 +339,13 @@ class VpnManagerMixin:
             LOG.info("INCY process is running but disconnected; stopping to apply autoConnect on fresh launch")
             self._stop_incy_processes()
 
-        with self._get_incy_lock():
-            if getattr(self, "_incy_generation", gen) != gen:
-                return {"verified": False, "reason": "superseded"}
-            try:
-                pref_path = Path(os.path.expandvars(r"%APPDATA%\incy\preferences.json"))
-                if pref_path.exists():
-                    prefs = self._load_incy_preferences(pref_path)
-                    if not prefs.get("autoConnect"):
-                        prefs["autoConnect"] = True
-                        self._write_incy_preferences_atomic(pref_path, prefs)
-                        LOG.info("Enabled autoConnect in INCY preferences.json")
-            except Exception as e:
-                LOG.warning("Could not update INCY preferences: %s", e)
-            if getattr(self, "_incy_generation", gen) != gen:
-                return {"verified": False, "reason": "superseded"}
+        if not self._ensure_incy_autoconnect_preference(gen):
+            return {"verified": False, "reason": "superseded"}
 
         LOG.info("Launching INCY: %s", resolved_exe)
-        try:
-            subprocess.Popen(
-                [resolved_exe],
-                cwd=str(Path(resolved_exe).parent),
-                creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
-            )
-        except OSError as e:
-            if getattr(e, "winerror", None) == 740:
-                LOG.warning("WinError 740 for %s, elevating via ShellExecuteW 'runas'", resolved_exe)
-                ret = shell_execute_runas(str(resolved_exe), "", Path(resolved_exe).parent)
-                if ret <= 32:
-                    LOG.warning("ShellExecuteW 'runas' for %s failed or cancelled (code=%s)", resolved_exe, ret)
-                    return {"verified": False, "reason": "uac_denied_or_failed", "code": ret}
-            else:
-                raise
+        launched, err_code = self._launch_incy_executable(resolved_exe)
+        if not launched:
+            return {"verified": False, "reason": "uac_denied_or_failed", "code": err_code}
 
         if timeout is None:
             timeout = max(45, int(self.config.get("vpn_ready_delay_seconds", self.config.get("happ_ready_delay_seconds", 45))))
@@ -395,53 +405,30 @@ class VpnManagerMixin:
                 except Exception:
                     pass
 
-    def switch_next_incy_server(self, target_server_id=None):
-        """
-        Switches INCY VPN to the specified server or the next best healthy server from incy.db.
-        Stops incy.exe before updating preferences.json atomically, relaunches, and awaits tunnel readiness.
-        """
-        servers = self.get_incy_servers()
-        if not servers:
-            return {"success": False, "error": "No available servers in INCY database"}
+    @staticmethod
+    def _select_target_incy_server(servers, current_id, target_server_id):
+        if target_server_id:
+            for server in servers:
+                if str(server["id"]) == str(target_server_id):
+                    return server
+        current_idx = -1
+        for idx, server in enumerate(servers):
+            if str(server["id"]) == str(current_id):
+                current_idx = idx
+                break
+        return servers[(current_idx + 1) % len(servers)]
 
-        with self._get_incy_lock():
-            gen = getattr(self, "_incy_generation", 0) + 1
-            self._incy_generation = gen
-
-        # Stop running incy.exe BEFORE mutating preferences.json so clean exit cannot overwrite changes
-        if not self._stop_incy_processes():
-            return {"success": False, "error": "Failed to stop running INCY VPN processes before updating preferences"}
-
-        pref_path = Path(os.path.expandvars(r"%APPDATA%\incy\preferences.json"))
+    def _apply_incy_server_preference(self, pref_path, servers, target_server_id, gen):
         with self._get_incy_lock():
             if getattr(self, "_incy_generation", 0) != gen:
-                return {
-                    "success": False,
-                    "error": "Superseded by a newer server switch request",
-                }
+                return None, {"success": False, "error": "Superseded by a newer server switch request"}
             try:
                 prefs = self._load_incy_preferences(pref_path)
             except Exception as e:
                 LOG.warning("Refusing to overwrite unreadable INCY preferences: %s", e)
-                return {"success": False, "error": str(e)}
-            current_id = prefs.get("selectedServerId")
+                return None, {"success": False, "error": str(e)}
 
-            target = None
-            if target_server_id:
-                for s in servers:
-                    if str(s["id"]) == str(target_server_id):
-                        target = s
-                        break
-
-            if not target:
-                current_idx = -1
-                for idx, s in enumerate(servers):
-                    if str(s["id"]) == str(current_id):
-                        current_idx = idx
-                        break
-                next_idx = (current_idx + 1) % len(servers)
-                target = servers[next_idx]
-
+            target = self._select_target_incy_server(servers, prefs.get("selectedServerId"), target_server_id)
             LOG.info("Switching INCY VPN server to: %s (%s, %dms)", target["name"], target["id"], target["latency"])
             prefs["selectedServerId"] = target["id"]
             prefs["lastConnectedServerId"] = target["id"]
@@ -450,56 +437,11 @@ class VpnManagerMixin:
                 self._write_incy_preferences_atomic(pref_path, prefs)
             except Exception as e:
                 LOG.warning("Failed to write INCY preferences: %s", e)
-                return {"success": False, "error": f"Failed to write preferences: {e}"}
+                return None, {"success": False, "error": f"Failed to write preferences: {e}"}
+            return target, None
 
-        # Launch incy.exe outside lock (may trigger UAC prompt)
-        with self._get_incy_lock():
-            if getattr(self, "_incy_generation", 0) != gen:
-                return {
-                    "success": False,
-                    "error": "Superseded by a newer server switch request",
-                    "server": target["name"],
-                    "server_id": target["id"],
-                }
-        incy_cmd = self.config.get("apps", {}).get("INCY", r"C:\Program Files\INCY\incy.exe")
-        resolved_exe = os.path.expandvars(str(incy_cmd))
-        if Path(resolved_exe).exists():
-            try:
-                subprocess.Popen(
-                    [resolved_exe],
-                    cwd=str(Path(resolved_exe).parent),
-                    creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
-                )
-            except OSError as e:
-                if getattr(e, "winerror", None) == 740:
-                    ret = shell_execute_runas(str(resolved_exe), "", Path(resolved_exe).parent)
-                    if ret <= 32:
-                        LOG.warning("ShellExecuteW 'runas' for %s failed or cancelled (code=%s)", resolved_exe, ret)
-                        return {
-                            "success": False,
-                            "error": f"Elevation failed or was cancelled (code {ret})",
-                            "server": target["name"],
-                            "server_id": target["id"],
-                        }
-                else:
-                    raise
-        else:
-            if self.check_incy_vpn_active():
-                return {
-                    "success": True,
-                    "server": target["name"],
-                    "server_id": target["id"],
-                    "latency": target.get("latency", 0),
-                }
-            LOG.warning("INCY executable not found at %s", resolved_exe)
-            return {
-                "success": False,
-                "error": f"INCY executable not found at {resolved_exe}",
-                "server": target["name"],
-                "server_id": target["id"],
-            }
-
-        deadline = time.monotonic() + 25.0
+    def _wait_for_incy_server_reconnect(self, target, gen, timeout=25.0):
+        deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if getattr(self, "_incy_generation", 0) != gen:
                 LOG.info("Another INCY server switch was requested, superseding switch to %s", target["name"])
@@ -526,18 +468,68 @@ class VpnManagerMixin:
             "server_id": target["id"],
         }
 
-    def heal_vpn_and_antigravity(self, attempts=3, cancel_event=None):
+    def switch_next_incy_server(self, target_server_id=None):
         """
-        Auto-recovery routine for Antigravity blank window / bad VPN connection:
-        1. Kills stuck Antigravity IDE processes.
-        2. Cycles INCY server to a working country that successfully passes Google HTTPS probe.
-        3. Restarts Antigravity IDE.
+        Switches INCY VPN to the specified server or the next best healthy server from incy.db.
+        Stops incy.exe before updating preferences.json atomically, relaunches, and awaits tunnel readiness.
         """
-        LOG.info("Starting Antigravity & VPN healing routine (attempts=%d)", attempts)
-        if cancel_event and cancel_event.is_set():
-            return {"success": False, "cancelled": True, "error": "Cancelled"}
+        servers = self.get_incy_servers()
+        if not servers:
+            return {"success": False, "error": "No available servers in INCY database"}
 
-        # 1. Kill Antigravity IDE
+        with self._get_incy_lock():
+            gen = getattr(self, "_incy_generation", 0) + 1
+            self._incy_generation = gen
+
+        # Stop running incy.exe BEFORE mutating preferences.json so clean exit cannot overwrite changes
+        if not self._stop_incy_processes():
+            return {"success": False, "error": "Failed to stop running INCY VPN processes before updating preferences"}
+
+        pref_path = Path(os.path.expandvars(r"%APPDATA%\incy\preferences.json"))
+        target, err_res = self._apply_incy_server_preference(pref_path, servers, target_server_id, gen)
+        if err_res is not None:
+            return err_res
+
+        with self._get_incy_lock():
+            if getattr(self, "_incy_generation", 0) != gen:
+                return {
+                    "success": False,
+                    "error": "Superseded by a newer server switch request",
+                    "server": target["name"],
+                    "server_id": target["id"],
+                }
+
+        incy_cmd = self.config.get("apps", {}).get("INCY", r"C:\Program Files\INCY\incy.exe")
+        resolved_exe = os.path.expandvars(str(incy_cmd))
+        if Path(resolved_exe).exists():
+            launched, err_code = self._launch_incy_executable(resolved_exe)
+            if not launched:
+                return {
+                    "success": False,
+                    "error": f"Elevation failed or was cancelled (code {err_code})",
+                    "server": target["name"],
+                    "server_id": target["id"],
+                }
+        else:
+            if self.check_incy_vpn_active():
+                return {
+                    "success": True,
+                    "server": target["name"],
+                    "server_id": target["id"],
+                    "latency": target.get("latency", 0),
+                }
+            LOG.warning("INCY executable not found at %s", resolved_exe)
+            return {
+                "success": False,
+                "error": f"INCY executable not found at {resolved_exe}",
+                "server": target["name"],
+                "server_id": target["id"],
+            }
+
+        return self._wait_for_incy_server_reconnect(target, gen)
+
+    @staticmethod
+    def _kill_antigravity_for_heal():
         try:
             from core.antigravity_switcher import AntigravityAccountManager
             AntigravityAccountManager.kill_ide()
@@ -549,7 +541,42 @@ class VpnManagerMixin:
                     except Exception:
                         pass
 
-        # 2. Rotate servers until Google HTTPS passes
+    def _relaunch_antigravity_after_heal(self):
+        restarted = False
+        launch_error = None
+        try:
+            from core.antigravity_switcher import AntigravityAccountManager
+            restarted = bool(AntigravityAccountManager.launch_ide())
+        except Exception as e:
+            launch_error = str(e)
+            LOG.error("Failed to launch Antigravity via switcher: %s", e)
+
+        if not restarted:
+            ag_cmd = self.config.get("apps", {}).get("Antigravity", r"%LOCALAPPDATA%\Programs\antigravity\Antigravity.exe")
+            ag_exe = os.path.expandvars(str(ag_cmd))
+            if Path(ag_exe).exists():
+                try:
+                    subprocess.Popen([ag_exe], cwd=str(Path(ag_exe).parent), creationflags=subprocess.DETACHED_PROCESS)
+                    restarted = True
+                except Exception as e:
+                    launch_error = str(e)
+                    LOG.error("Failed to launch Antigravity executable %s: %s", ag_exe, e)
+
+        return restarted, launch_error
+
+    def heal_vpn_and_antigravity(self, attempts=3, cancel_event=None):
+        """
+        Auto-recovery routine for Antigravity blank window / bad VPN connection:
+        1. Kills stuck Antigravity IDE processes.
+        2. Cycles INCY server to a working country that successfully passes Google HTTPS probe.
+        3. Restarts Antigravity IDE.
+        """
+        LOG.info("Starting Antigravity & VPN healing routine (attempts=%d)", attempts)
+        if cancel_event and cancel_event.is_set():
+            return {"success": False, "cancelled": True, "error": "Cancelled"}
+
+        self._kill_antigravity_for_heal()
+
         working_server = None
         for attempt in range(1, attempts + 1):
             if cancel_event and cancel_event.is_set():
@@ -574,8 +601,7 @@ class VpnManagerMixin:
                 LOG.info("Google HTTPS probe succeeded on server %s", switch_res.get("server"))
                 working_server = switch_res
                 break
-            else:
-                LOG.warning("Google HTTPS probe failed on server %s; trying next", switch_res.get("server"))
+            LOG.warning("Google HTTPS probe failed on server %s; trying next", switch_res.get("server"))
 
         if not working_server:
             if self.probe_google_https(timeout=4.0):
@@ -586,27 +612,7 @@ class VpnManagerMixin:
                     "error": "Не удалось найти сервер INCY с рабочим доступом к Google HTTPS",
                 }
 
-        # 3. Relaunch Antigravity IDE
-        restarted = False
-        launch_error = None
-        try:
-            from core.antigravity_switcher import AntigravityAccountManager
-            restarted = bool(AntigravityAccountManager.launch_ide())
-        except Exception as e:
-            launch_error = str(e)
-            LOG.error("Failed to launch Antigravity via switcher: %s", e)
-
-        if not restarted:
-            ag_cmd = self.config.get("apps", {}).get("Antigravity", r"%LOCALAPPDATA%\Programs\antigravity\Antigravity.exe")
-            ag_exe = os.path.expandvars(str(ag_cmd))
-            if Path(ag_exe).exists():
-                try:
-                    subprocess.Popen([ag_exe], cwd=str(Path(ag_exe).parent), creationflags=subprocess.DETACHED_PROCESS)
-                    restarted = True
-                except Exception as e:
-                    launch_error = str(e)
-                    LOG.error("Failed to launch Antigravity executable %s: %s", ag_exe, e)
-
+        restarted, launch_error = self._relaunch_antigravity_after_heal()
         if not restarted:
             return {
                 "success": False,
@@ -625,19 +631,8 @@ class VpnManagerMixin:
             "restarted_ide": True,
         }
 
-    def connect_happ_vpn(self, cancel_event=None, timeout=None):
-        """
-        Verify Happ VPN connection.
-        If already connected -> skips clicking and returns immediately.
-        Otherwise restores window, clicks connect button, and awaits real verification.
-        """
-        LOG.info("Automating HAPP VPN connection")
-        if self.check_happ_vpn_active():
-            LOG.info("HAPP VPN is already active and verified; skipping button click")
-            return {"verified": True, "already_connected": True}
-
-        user32 = ctypes.windll.user32
-        kernel32 = ctypes.windll.kernel32
+    @staticmethod
+    def _configure_happ_win32_api(user32, kernel32):
         kernel32.GetCurrentThreadId.argtypes = []
         kernel32.GetCurrentThreadId.restype = wintypes.DWORD
         user32.GetThreadDesktop.argtypes = [wintypes.DWORD]
@@ -665,6 +660,88 @@ class VpnManagerMixin:
         user32.SetForegroundWindow.argtypes = [wintypes.HWND]
         user32.SetForegroundWindow.restype = wintypes.BOOL
 
+        enum_proc_type = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+        user32.EnumWindows.argtypes = [enum_proc_type, wintypes.LPARAM]
+        user32.EnumWindows.restype = wintypes.BOOL
+        return enum_proc_type
+
+    @staticmethod
+    def _collect_happ_windows(user32, enum_proc_type):
+        found = []
+
+        def _enum_cb(hwnd, _):
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length > 0:
+                buff = ctypes.create_unicode_buffer(length + 1)
+                user32.GetWindowTextW(hwnd, buff, length + 1)
+                if "happ" in buff.value.lower():
+                    rect = wintypes.RECT()
+                    user32.GetWindowRect(hwnd, ctypes.byref(rect))
+                    found.append((hwnd, buff.value, rect))
+            return True
+
+        user32.EnumWindows(enum_proc_type(_enum_cb), 0)
+        return found
+
+    @staticmethod
+    def _click_happ_connect_button(user32, target_rect, target_title):
+        w_width = target_rect.right - target_rect.left
+        w_height = target_rect.bottom - target_rect.top
+        button_x = target_rect.left + round(w_width * 0.77)
+        button_y = target_rect.top + round(w_height * 0.35)
+
+        try:
+            import pyautogui
+            pyautogui.click(button_x, button_y)
+            LOG.info("Clicked HAPP connect button at (%s, %s) in window %r", button_x, button_y, target_title)
+        except Exception as click_err:
+            LOG.warning("Failed clicking HAPP button with pyautogui: %s", click_err)
+            user32.SetCursorPos(button_x, button_y)
+            time.sleep(0.1)
+            user32.mouse_event(2, 0, 0, 0, 0)  # LEFTDOWN
+            time.sleep(0.05)
+            user32.mouse_event(4, 0, 0, 0, 0)  # LEFTUP
+            LOG.info("Clicked HAPP connect button via mouse_event at (%s, %s)", button_x, button_y)
+        return target_title
+
+    def _wait_for_happ_verification(self, started_at, timeout, cancel_event, window_title):
+        if timeout is not None:
+            verify_timeout = max(0.0, float(timeout) - (time.monotonic() - started_at))
+        else:
+            verify_timeout = max(35, int(self.config.get("happ_ready_delay_seconds", self.config.get("vpn_ready_delay_seconds", 35))))
+        verify_deadline = time.monotonic() + verify_timeout
+        while time.monotonic() < verify_deadline:
+            if cancel_event and cancel_event.is_set():
+                return {"cancelled": True}
+            if self.check_happ_vpn_active():
+                LOG.info("HAPP VPN connection successfully verified via network probe")
+                return {"verified": True, "window": window_title}
+            time.sleep(0.5)
+
+        if self.check_happ_vpn_active():
+            LOG.info("HAPP VPN connection verified at deadline")
+            return {"verified": True, "window": window_title}
+
+        LOG.warning("HAPP VPN connection verification timed out after %ds", verify_timeout)
+        return {"verified": False, "reason": "vpn_verification_timeout"}
+
+    def connect_happ_vpn(self, cancel_event=None, timeout=None):
+        """
+        Verify Happ VPN connection.
+        If already connected -> skips clicking and returns immediately.
+        Otherwise restores window, clicks connect button, and awaits real verification.
+        """
+        LOG.info("Automating HAPP VPN connection")
+        if self.check_happ_vpn_active():
+            LOG.info("HAPP VPN is already active and verified; skipping button click")
+            return {"verified": True, "already_connected": True}
+
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        enum_proc_type = self._configure_happ_win32_api(user32, kernel32)
+
         hdesk = None
         hdesk_orig = None
         try:
@@ -682,29 +759,6 @@ class VpnManagerMixin:
             clicked = False
             window_title = None
 
-            EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
-            user32.EnumWindows.argtypes = [EnumWindowsProc, wintypes.LPARAM]
-            user32.EnumWindows.restype = wintypes.BOOL
-
-            def _collect_happ_windows():
-                found = []
-
-                def _enum_cb(hwnd, _):
-                    if not user32.IsWindowVisible(hwnd):
-                        return True
-                    length = user32.GetWindowTextLengthW(hwnd)
-                    if length > 0:
-                        buff = ctypes.create_unicode_buffer(length + 1)
-                        user32.GetWindowTextW(hwnd, buff, length + 1)
-                        if "happ" in buff.value.lower():
-                            rect = wintypes.RECT()
-                            user32.GetWindowRect(hwnd, ctypes.byref(rect))
-                            found.append((hwnd, buff.value, rect))
-                    return True
-
-                user32.EnumWindows(EnumWindowsProc(_enum_cb), 0)
-                return found
-
             while time.monotonic() < deadline:
                 if cancel_event and cancel_event.is_set():
                     return {"cancelled": True}
@@ -712,7 +766,7 @@ class VpnManagerMixin:
                     LOG.info("HAPP VPN became active during window check; skipping click")
                     return {"verified": True, "already_connected": True}
 
-                happ_windows = _collect_happ_windows()
+                happ_windows = self._collect_happ_windows(user32, enum_proc_type)
                 if not happ_windows:
                     time.sleep(0.5)
                     continue
@@ -726,7 +780,7 @@ class VpnManagerMixin:
 
                 time.sleep(0.4)
 
-                happ_windows = _collect_happ_windows()
+                happ_windows = self._collect_happ_windows(user32, enum_proc_type)
                 if not happ_windows:
                     time.sleep(0.5)
                     continue
@@ -741,27 +795,9 @@ class VpnManagerMixin:
                     time.sleep(0.5)
                     continue
 
-                button_x = target_rect.left + round(w_width * 0.77)
-                button_y = target_rect.top + round(w_height * 0.35)
-
-                try:
-                    import pyautogui
-                    pyautogui.click(button_x, button_y)
-                    clicked = True
-                    window_title = target_title
-                    LOG.info("Clicked HAPP connect button at (%s, %s) in window %r", button_x, button_y, target_title)
-                    break
-                except Exception as click_err:
-                    LOG.warning("Failed clicking HAPP button with pyautogui: %s", click_err)
-                    user32.SetCursorPos(button_x, button_y)
-                    time.sleep(0.1)
-                    user32.mouse_event(2, 0, 0, 0, 0)  # LEFTDOWN
-                    time.sleep(0.05)
-                    user32.mouse_event(4, 0, 0, 0, 0)  # LEFTUP
-                    clicked = True
-                    window_title = target_title
-                    LOG.info("Clicked HAPP connect button via mouse_event at (%s, %s)", button_x, button_y)
-                    break
+                window_title = self._click_happ_connect_button(user32, target_rect, target_title)
+                clicked = True
+                break
 
             if not clicked:
                 if self.check_happ_vpn_active():
@@ -770,26 +806,7 @@ class VpnManagerMixin:
                 LOG.warning("HAPP window was not ready after 15s")
                 return {"verified": False, "reason": "window_not_found"}
 
-            if timeout is not None:
-                remaining = max(0.0, float(timeout) - (time.monotonic() - started_at))
-                verify_timeout = remaining
-            else:
-                verify_timeout = max(35, int(self.config.get("happ_ready_delay_seconds", self.config.get("vpn_ready_delay_seconds", 35))))
-            verify_deadline = time.monotonic() + verify_timeout
-            while time.monotonic() < verify_deadline:
-                if cancel_event and cancel_event.is_set():
-                    return {"cancelled": True}
-                if self.check_happ_vpn_active():
-                    LOG.info("HAPP VPN connection successfully verified via network probe")
-                    return {"verified": True, "window": window_title}
-                time.sleep(0.5)
-
-            if self.check_happ_vpn_active():
-                LOG.info("HAPP VPN connection verified at deadline")
-                return {"verified": True, "window": window_title}
-
-            LOG.warning("HAPP VPN connection verification timed out after %ds", verify_timeout)
-            return {"verified": False, "reason": "vpn_verification_timeout"}
+            return self._wait_for_happ_verification(started_at, timeout, cancel_event, window_title)
         finally:
             if hdesk:
                 try:

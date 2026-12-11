@@ -420,10 +420,11 @@ class MediaManager:
                 pass
         self._resolve_cache[cache_key] = res
 
-    def _toggle_like(self) -> bool:
-        if not getattr(self, "yandex_token", None) or not getattr(self, "yandex_uid", None):
-            LOG.warning("Cannot toggle like: Yandex Music credentials are missing")
-            return False
+    def _resolve_current_track_for_like(self) -> Tuple[Optional[str], bool, str, str, float, bool]:
+        """Resolve track ID and metadata snapshot for toggling like.
+
+        Returns (track_id, is_liked, last_title, last_artist, last_duration, stale_race).
+        """
         lock = self._get_lock()
         with lock:
             track_id = self.current_track_id
@@ -435,8 +436,12 @@ class MediaManager:
         if not track_id and last_title:
             res_info = self._resolve_track(last_title, last_artist, last_duration)
             with lock:
-                if (getattr(self, "_last_title", ""), getattr(self, "_last_artist", ""), getattr(self, "_last_duration", 0.0)) != (last_title, last_artist, last_duration):
-                    return False
+                if (
+                    getattr(self, "_last_title", ""),
+                    getattr(self, "_last_artist", ""),
+                    getattr(self, "_last_duration", 0.0),
+                ) != (last_title, last_artist, last_duration):
+                    return None, False, last_title, last_artist, last_duration, True
                 self.current_track_id = res_info[2]
                 self.current_is_liked = res_info[3]
                 if len(res_info) > 4:
@@ -444,6 +449,59 @@ class MediaManager:
                 track_id = self.current_track_id
                 is_liked = self.current_is_liked
 
+        return track_id, is_liked, last_title, last_artist, last_duration, False
+
+    def _apply_like_state_update(
+        self,
+        track_id: str,
+        new_liked_state: bool,
+        last_title: str,
+        last_artist: str,
+        last_duration: float,
+    ) -> Optional[Dict[str, Any]]:
+        """Persist updated like state in memory caches under lock and return state copy if active."""
+        with self._get_lock():
+            if new_liked_state:
+                self.liked_track_ids.add(str(track_id))
+            else:
+                self.liked_track_ids.discard(str(track_id))
+            current_track_matches = (
+                self.current_track_id == track_id
+                and getattr(self, "_last_title", "") == last_title
+                and getattr(self, "_last_artist", "") == last_artist
+            )
+            if current_track_matches:
+                self.current_is_liked = new_liked_state
+
+            if hasattr(self, "_resolve_cache") and last_title:
+                cache_key = (last_title, last_artist, round(last_duration, 0))
+                if cache_key in self._resolve_cache:
+                    cached = self._resolve_cache[cache_key]
+                    self._resolve_cache[cache_key] = (
+                        cached[0],
+                        cached[1],
+                        cached[2],
+                        new_liked_state,
+                        cached[4] if len(cached) > 4 else None,
+                    )
+            last_st = getattr(self, "last_state", None)
+            if isinstance(last_st, dict) and current_track_matches:
+                updated_state = dict(last_st)
+                updated_state["is_liked"] = new_liked_state
+                self.last_state = updated_state
+                return dict(updated_state)
+        return None
+
+    def _toggle_like(self) -> bool:
+        if not getattr(self, "yandex_token", None) or not getattr(self, "yandex_uid", None):
+            LOG.warning("Cannot toggle like: Yandex Music credentials are missing")
+            return False
+
+        track_id, is_liked, last_title, last_artist, last_duration, stale_race = (
+            self._resolve_current_track_for_like()
+        )
+        if stale_race:
+            return False
         if not track_id:
             LOG.warning("Cannot toggle like: track ID could not be resolved for '%s'", last_title)
             return False
@@ -470,40 +528,9 @@ class MediaManager:
                     LOG.warning("Yandex Music toggle_like failed with HTTP %s for track %s", status, track_id)
                 return False
 
-            new_liked_state = not is_liked
-            with lock:
-                if new_liked_state:
-                    self.liked_track_ids.add(str(track_id))
-                else:
-                    self.liked_track_ids.discard(str(track_id))
-                current_track_matches = (
-                    self.current_track_id == track_id
-                    and getattr(self, "_last_title", "") == last_title
-                    and getattr(self, "_last_artist", "") == last_artist
-                )
-                if current_track_matches:
-                    self.current_is_liked = new_liked_state
-
-                if hasattr(self, "_resolve_cache") and last_title:
-                    cache_key = (last_title, last_artist, round(last_duration, 0))
-                    if cache_key in self._resolve_cache:
-                        c = self._resolve_cache[cache_key]
-                        self._resolve_cache[cache_key] = (
-                            c[0],
-                            c[1],
-                            c[2],
-                            new_liked_state,
-                            c[4] if len(c) > 4 else None,
-                        )
-                last_st = getattr(self, "last_state", None)
-                if isinstance(last_st, dict) and current_track_matches:
-                    updated_state = dict(last_st)
-                    updated_state["is_liked"] = new_liked_state
-                    self.last_state = updated_state
-                    state_copy = dict(updated_state)
-                else:
-                    state_copy = None
-
+            state_copy = self._apply_like_state_update(
+                track_id, not is_liked, last_title, last_artist, last_duration,
+            )
             if state_copy and getattr(self, "on_status_change", None):
                 self.on_status_change(state_copy)
 
@@ -544,6 +571,88 @@ class MediaManager:
         except Exception:
             return None
 
+    @staticmethod
+    async def _read_session_snapshot(session: Any) -> Tuple[str, str, str, str, bool, str, float, float]:
+        app_id = session.source_app_user_model_id or ""
+        props = await session.try_get_media_properties_async()
+        title = props.title if props else ""
+        artist = props.artist if props else ""
+        album = props.album_title if props else ""
+
+        info = session.get_playback_info()
+        status_code = info.playback_status if info else 0
+        # PlaybackStatus: 4 = Playing, 5 = Paused, 3 = Stopped, 0 = Closed
+        is_playing = status_code == 4
+        status_str = "playing" if is_playing else ("paused" if status_code == 5 else "stopped")
+
+        timeline = session.get_timeline_properties()
+        position = round(timeline.position.total_seconds(), 1) if timeline and timeline.position else 0.0
+        duration = round(timeline.end_time.total_seconds(), 1) if timeline and timeline.end_time else 0.0
+        return app_id, title, artist, album, is_playing, status_str, position, duration
+
+    async def _sync_track_metadata_and_clock(
+        self,
+        title: str,
+        artist: str,
+        duration: float,
+        position: float,
+        is_playing: bool,
+    ) -> Tuple[str, str, float, Optional[str], bool]:
+        now = time.time()
+        with self._get_lock():
+            track_changed = title != self._last_title or artist != getattr(self, "_last_artist", "")
+
+        if track_changed:
+            resolved_title, resolved_artist, tid, is_liked, cover_url = await asyncio.to_thread(
+                self._resolve_track, title, artist, duration
+            )
+            with self._get_lock():
+                self._last_title = title
+                self._last_artist = artist
+                self._last_duration = duration
+                self._anchor_time = time.time()
+                self._anchor_pos = position
+                self._last_playing = is_playing
+                self._last_raw_position = position
+                self.current_track_id = tid
+                self.current_is_liked = is_liked
+                self.current_cover_url = cover_url
+                if resolved_title and ("\ufffd" not in resolved_title or "\ufffd" in title):
+                    title = resolved_title
+                if resolved_artist and ("\ufffd" not in resolved_artist or "\ufffd" in artist):
+                    artist = resolved_artist
+                self._resolved_title = title
+                self._resolved_artist = artist
+            now = time.time()
+        else:
+            with self._get_lock():
+                title = getattr(self, "_resolved_title", title)
+                artist = getattr(self, "_resolved_artist", artist)
+                if getattr(self, "current_track_id", None):
+                    self.current_is_liked = str(self.current_track_id) in self.liked_track_ids
+                if is_playing != self._last_playing:
+                    self._last_playing = is_playing
+                    self._anchor_time = now
+                    self._anchor_pos = position
+                    self._last_raw_position = position
+                elif position != getattr(self, "_last_raw_position", -1.0):
+                    self._last_raw_position = position
+                    self._anchor_time = now
+                    self._anchor_pos = position
+
+        with self._get_lock():
+            if is_playing:
+                calculated_pos = self._anchor_pos + (now - self._anchor_time)
+                if duration > 0:
+                    calculated_pos = min(duration, max(0.0, calculated_pos))
+            else:
+                calculated_pos = position
+                self._anchor_time = now
+                self._anchor_pos = position
+            cover_snapshot = getattr(self, "current_cover_url", None)
+            liked_snapshot = bool(self.current_is_liked)
+        return title, artist, calculated_pos, cover_snapshot, liked_snapshot
+
     async def get_current_state(self) -> Dict[str, Any]:
         try:
             manager = await self._get_manager()
@@ -551,80 +660,13 @@ class MediaManager:
             if not session:
                 return {"active": False, "updated_at": time.time()}
 
-            app_id = session.source_app_user_model_id or ""
-            props = await session.try_get_media_properties_async()
-            title = props.title if props else ""
-            artist = props.artist if props else ""
-            album = props.album_title if props else ""
-
-            info = session.get_playback_info()
-            status_code = info.playback_status if info else 0
-            # PlaybackStatus: 4 = Playing, 5 = Paused, 3 = Stopped, 0 = Closed
-            is_playing = (status_code == 4)
-            status_str = "playing" if is_playing else ("paused" if status_code == 5 else "stopped")
-
-            timeline = session.get_timeline_properties()
-            position = round(timeline.position.total_seconds(), 1) if timeline and timeline.position else 0.0
-            duration = round(timeline.end_time.total_seconds(), 1) if timeline and timeline.end_time else 0.0
-
-            emoji_ids: list[str] = []
-            artist_avatar_id = None
-
-            # Local playback clock anchor for continuous smooth ticking
-            now = time.time()
-            with self._get_lock():
-                track_changed = (title != self._last_title or artist != getattr(self, "_last_artist", ""))
-            if track_changed:
-                resolved_title, resolved_artist, tid, is_liked, cover_url = await asyncio.to_thread(
-                    self._resolve_track, title, artist, duration
-                )
-                with self._get_lock():
-                    self._last_title = title
-                    self._last_artist = artist
-                    self._last_duration = duration
-                    self._anchor_time = time.time()
-                    self._anchor_pos = position
-                    self._last_playing = is_playing
-                    self._last_raw_position = position
-                    self.current_track_id = tid
-                    self.current_is_liked = is_liked
-                    self.current_cover_url = cover_url
-                    if resolved_title and ("\ufffd" not in resolved_title or "\ufffd" in title):
-                        title = resolved_title
-                    if resolved_artist and ("\ufffd" not in resolved_artist or "\ufffd" in artist):
-                        artist = resolved_artist
-                    self._resolved_title = title
-                    self._resolved_artist = artist
-                now = time.time()
-            else:
-                with self._get_lock():
-                    title = getattr(self, "_resolved_title", title)
-                    artist = getattr(self, "_resolved_artist", artist)
-                    if getattr(self, "current_track_id", None):
-                        self.current_is_liked = (str(self.current_track_id) in self.liked_track_ids)
-                    if is_playing != self._last_playing:
-                        self._last_playing = is_playing
-                        self._anchor_time = now
-                        self._anchor_pos = position
-                        self._last_raw_position = position
-                    elif position != getattr(self, "_last_raw_position", -1.0):
-                        self._last_raw_position = position
-                        self._anchor_time = now
-                        self._anchor_pos = position
-
-            with self._get_lock():
-                if is_playing:
-                    calculated_pos = self._anchor_pos + (now - self._anchor_time)
-                    if duration > 0:
-                        calculated_pos = min(duration, max(0.0, calculated_pos))
-                else:
-                    calculated_pos = position
-                    self._anchor_time = now
-                    self._anchor_pos = position
-                cover_snapshot = getattr(self, "current_cover_url", None)
-                liked_snapshot = bool(self.current_is_liked)
-
-            state = {
+            app_id, title, artist, album, is_playing, status_str, position, duration = (
+                await self._read_session_snapshot(session)
+            )
+            title, artist, calculated_pos, cover_snapshot, liked_snapshot = (
+                await self._sync_track_metadata_and_clock(title, artist, duration, position, is_playing)
+            )
+            return {
                 "active": True,
                 "app": app_id,
                 "title": title,
@@ -635,13 +677,12 @@ class MediaManager:
                 "position": round(calculated_pos, 1),
                 "duration": duration,
                 "cover_url": cover_snapshot,
-                "emoji_ids": emoji_ids,
-                "artist_avatar_id": artist_avatar_id,
+                "emoji_ids": [],
+                "artist_avatar_id": None,
                 "is_liked": liked_snapshot,
                 "ui_icons": get_ui_icons(),
                 "updated_at": time.time(),
             }
-            return state
         except Exception as e:
             LOG.exception("Error getting current media state: %s", e)
             self._session_manager = None

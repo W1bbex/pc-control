@@ -172,8 +172,7 @@ class PCControlAgent(
 ):
     """Main Windows desktop agent coordinator."""
 
-    def __init__(self):
-        self.config = load_agent_config(CONFIG_PATH)
+    def _validate_runtime_config(self):
         try:
             validate_hmac_configuration()
         except RuntimeError as err:
@@ -192,9 +191,6 @@ class PCControlAgent(
             LOG.error("Invalid 'mqtt.port' configuration: %r", mqtt_cfg.get("port") if isinstance(mqtt_cfg, dict) else None)
             sys.exit(1)
 
-        self.stop_event = threading.Event()
-        self.boot_id = AGENT_BOOT_ID
-
         tg_conf = self.config.get("telegram", {})
         telegram_token = os.getenv("TELEGRAM_BOT_TOKEN") or tg_conf.get("token") or tg_conf.get("bot_token") or ""
         raw_tg_uid = os.getenv("TELEGRAM_USER_ID") or tg_conf.get("user_id") or 0
@@ -203,22 +199,12 @@ class PCControlAgent(
         except (TypeError, ValueError):
             LOG.error("Invalid TELEGRAM_USER_ID / telegram.user_id")
             sys.exit(1)
+        return telegram_token, telegram_user_id
 
-        self.emoji_manager = AppEmojiManager(
-            token=telegram_token,
-            user_id=telegram_user_id,
-        )
+    def _init_runtime_state(self):
+        self.stop_event = threading.Event()
+        self.boot_id = AGENT_BOOT_ID
         self.fast_watcher_thread = None
-
-        activity_config = self.config.get("activity_logging", {})
-        self.activity_tracker = None
-        if activity_config.get("enabled", True):
-            self.activity_tracker = ActivityTracker(
-                activity_config,
-                LOG_DIR,
-                self.stop_event,
-                on_foreground_change=self._on_foreground_change,
-            )
         self.command_queue = queue.Queue(maxsize=100)
         self.state_lock = threading.Lock()
         self._incy_lock = threading.RLock()
@@ -231,11 +217,34 @@ class PCControlAgent(
         self.previous_net_time = time.time()
         self.workspace_cancellations = {}
         self.workspace_lock = threading.Lock()
-        self.stealth_mgr = StealthManager(self.config)
         self._prev_mute_state = None
         self._stealth_offline_since = None
         self._stealth_is_active = False
         self._shutdown_detected = False
+        self._last_reconnect_attempt = 0.0
+        self.current_session_app = None
+        self.current_session_title = None
+        self.current_session_exe = None
+        self.current_session_start = None
+        self.current_session_emoji_id = None
+        self.in_pc_control_chat = False
+        self._last_activity_prune_at = 0.0
+
+    def _init_subsystems(self, telegram_token, telegram_user_id):
+        self.emoji_manager = AppEmojiManager(
+            token=telegram_token,
+            user_id=telegram_user_id,
+        )
+        activity_config = self.config.get("activity_logging", {})
+        self.activity_tracker = None
+        if activity_config.get("enabled", True):
+            self.activity_tracker = ActivityTracker(
+                activity_config,
+                LOG_DIR,
+                self.stop_event,
+                on_foreground_change=self._on_foreground_change,
+            )
+        self.stealth_mgr = StealthManager(self.config)
         self.antigravity_manager = AntigravityAccountManager()
 
         self.load_state()
@@ -246,15 +255,6 @@ class PCControlAgent(
         ]
         helper_path = next((p for p in helper_candidates if p.exists()), helper_candidates[0])
         self.sensor_helper = SensorHelper(helper_path)
-
-        self._last_reconnect_attempt = 0.0
-        self.current_session_app = None
-        self.current_session_title = None
-        self.current_session_exe = None
-        self.current_session_start = None
-        self.current_session_emoji_id = None
-        self.in_pc_control_chat = False
-        self._last_activity_prune_at = 0.0
 
         from core.media_manager import MediaManager
 
@@ -269,6 +269,12 @@ class PCControlAgent(
             sys.exit(1)
 
         self.setup_mqtt_client()
+
+    def __init__(self):
+        self.config = load_agent_config(CONFIG_PATH)
+        telegram_token, telegram_user_id = self._validate_runtime_config()
+        self._init_runtime_state()
+        self._init_subsystems(telegram_token, telegram_user_id)
 
     def setup_mqtt_client(self):
         mqtt_cfg = self.config.get("mqtt", {})
@@ -742,7 +748,7 @@ class PCControlAgent(
 
         start_shutdown_watcher(_on_shutdown)
 
-    def run(self):
+    def _start_background_services(self):
         self.sensor_helper.start()
         self.media_manager.start()
         self._prune_activity_db_if_due(force=True)
@@ -758,16 +764,140 @@ class PCControlAgent(
             self.fast_watcher_thread.start()
 
         self._start_shutdown_watcher()
-
         psutil.cpu_percent(interval=None)
 
+    def _stop_pre_connect_services(self):
+        self.sensor_helper.stop()
+        self.media_manager.stop()
+        self._shutdown_action_executor()
+        self._shutdown_aux_executor()
+        if self.activity_tracker:
+            self.activity_tracker.stop()
+
+    def _run_main_loop_iteration(self, interval, next_telemetry):
+        self.ensure_mqtt_connection()
+        self.check_stealth_offline_watchdog()
+        self.check_stealth_process_exit()
+
+        try:
+            command = self.command_queue.get(timeout=0.5)
+            self.process_command(command)
+        except queue.Empty:
+            pass
+
+        with self.state_lock:
+            in_pc_control_chat = getattr(self, "in_pc_control_chat", False)
+        current_interval = 5 if in_pc_control_chat else interval
+        if getattr(self, "mqtt_online", False) and time.time() >= next_telemetry:
+            try:
+                self.publish_telemetry()
+            except Exception:
+                LOG.exception("Telemetry collection failed")
+            next_telemetry = time.time() + current_interval
+        try:
+            self.publish_status()
+        except Exception:
+            LOG.exception("Status publication failed")
+        self._prune_activity_db_if_due()
+        return next_telemetry
+
+    def _flush_active_activity_session(self):
+        with self.state_lock:
+            app_name = self.current_session_app
+            start_time = self.current_session_start
+            win_title = self.current_session_title
+            exe_p = self.current_session_exe
+            emoji_id = self.current_session_emoji_id
+            self.current_session_app = None
+            self.current_session_start = None
+            self.current_session_title = ""
+            self.current_session_exe = None
+            self.current_session_emoji_id = None
+
+        if app_name and start_time:
+            try:
+                from core.activity_db import get_activity_db
+
+                get_activity_db().record_session(
+                    app_name=app_name,
+                    window_title=win_title,
+                    exe_path=exe_p,
+                    started_at=start_time,
+                    ended_at=time.time(),
+                    emoji_id=emoji_id,
+                )
+            except Exception:
+                pass
+
+    def _publish_exit_notifications(self):
+        try:
+            now_ts = int(time.time())
+            self.mqtt.publish(
+                "pc/main/command",
+                f"LED_OFF|agent-exit-{now_ts}|{now_ts+30}",
+                qos=1,
+            )
+        except Exception:
+            pass
+
+        try:
+            status_payload = {
+                "state": "offline",
+                "agent": "desktop",
+                "ts": time.time(),
+                "boot_id": AGENT_BOOT_ID,
+            }
+            if getattr(self, "_shutdown_detected", False):
+                status_payload["event"] = "graceful_shutdown"
+                status_payload["reason"] = "windows_shutdown"
+
+            pub_info = self.mqtt.publish(
+                TOPIC_STATUS,
+                json.dumps(status_payload, ensure_ascii=False),
+                qos=1,
+                retain=True,
+            )
+            try:
+                pub_info.wait_for_publish(timeout=1.5)
+            except Exception:
+                pass
+            time.sleep(0.2)
+        except Exception:
+            pass
+
+    def _stop_background_services(self):
+        self.media_manager.stop()
+        try:
+            self.mqtt.loop_stop()
+        except Exception:
+            pass
+        try:
+            self.mqtt.disconnect()
+        except Exception:
+            pass
+        self.sensor_helper.stop()
+        if self.activity_tracker:
+            self.activity_tracker.stop()
+        fast_watcher = getattr(self, "fast_watcher_thread", None)
+        if fast_watcher is not None and hasattr(fast_watcher, "is_alive") and fast_watcher.is_alive():
+            try:
+                fast_watcher.join(timeout=1.0)
+            except Exception:
+                pass
+        self._shutdown_action_executor()
+        self._shutdown_aux_executor(wait=True)
+        try:
+            from core.activity_db import close_activity_db
+
+            close_activity_db()
+        except Exception:
+            pass
+
+    def run(self):
+        self._start_background_services()
+
         if not self.connect_with_retry():
-            self.sensor_helper.stop()
-            self.media_manager.stop()
-            self._shutdown_action_executor()
-            self._shutdown_aux_executor()
-            if self.activity_tracker:
-                self.activity_tracker.stop()
+            self._stop_pre_connect_services()
             return
         self.mqtt.loop_start()
 
@@ -777,121 +907,15 @@ class PCControlAgent(
         try:
             while not self.stop_event.is_set():
                 try:
-                    self.ensure_mqtt_connection()
-                    self.check_stealth_offline_watchdog()
-                    self.check_stealth_process_exit()
-
-                    try:
-                        command = self.command_queue.get(timeout=0.5)
-                        self.process_command(command)
-                    except queue.Empty:
-                        pass
-
-                    with self.state_lock:
-                        in_pc_control_chat = getattr(self, "in_pc_control_chat", False)
-                    current_interval = 5 if in_pc_control_chat else interval
-                    if getattr(self, "mqtt_online", False) and time.time() >= next_telemetry:
-                        try:
-                            self.publish_telemetry()
-                        except Exception:
-                            LOG.exception("Telemetry collection failed")
-                        next_telemetry = time.time() + current_interval
-                    try:
-                        self.publish_status()
-                    except Exception:
-                        LOG.exception("Status publication failed")
-                    self._prune_activity_db_if_due()
+                    next_telemetry = self._run_main_loop_iteration(interval, next_telemetry)
                 except Exception:
                     LOG.exception("Desktop agent loop iteration failed")
                     self.stop_event.wait(2)
         finally:
             self.stop_event.set()
-            with self.state_lock:
-                app_name = self.current_session_app
-                start_time = self.current_session_start
-                win_title = self.current_session_title
-                exe_p = self.current_session_exe
-                emoji_id = self.current_session_emoji_id
-                self.current_session_app = None
-                self.current_session_start = None
-                self.current_session_title = ""
-                self.current_session_exe = None
-                self.current_session_emoji_id = None
-
-            if app_name and start_time:
-                try:
-                    from core.activity_db import get_activity_db
-
-                    get_activity_db().record_session(
-                        app_name=app_name,
-                        window_title=win_title,
-                        exe_path=exe_p,
-                        started_at=start_time,
-                        ended_at=time.time(),
-                        emoji_id=emoji_id,
-                    )
-                except Exception:
-                    pass
-
-            try:
-                now_ts = int(time.time())
-                self.mqtt.publish(
-                    "pc/main/command",
-                    f"LED_OFF|agent-exit-{now_ts}|{now_ts+30}",
-                    qos=1,
-                )
-            except Exception:
-                pass
-
-            try:
-                status_payload = {
-                    "state": "offline",
-                    "agent": "desktop",
-                    "ts": time.time(),
-                    "boot_id": AGENT_BOOT_ID,
-                }
-                if getattr(self, "_shutdown_detected", False):
-                    status_payload["event"] = "graceful_shutdown"
-                    status_payload["reason"] = "windows_shutdown"
-
-                pub_info = self.mqtt.publish(
-                    TOPIC_STATUS,
-                    json.dumps(status_payload, ensure_ascii=False),
-                    qos=1,
-                    retain=True,
-                )
-                try:
-                    pub_info.wait_for_publish(timeout=1.5)
-                except Exception:
-                    pass
-                time.sleep(0.2)
-            except Exception:
-                pass
-            self.media_manager.stop()
-            try:
-                self.mqtt.loop_stop()
-            except Exception:
-                pass
-            try:
-                self.mqtt.disconnect()
-            except Exception:
-                pass
-            self.sensor_helper.stop()
-            if self.activity_tracker:
-                self.activity_tracker.stop()
-            fast_watcher = getattr(self, "fast_watcher_thread", None)
-            if fast_watcher is not None and hasattr(fast_watcher, "is_alive") and fast_watcher.is_alive():
-                try:
-                    fast_watcher.join(timeout=1.0)
-                except Exception:
-                    pass
-            self._shutdown_action_executor()
-            self._shutdown_aux_executor(wait=True)
-            try:
-                from core.activity_db import close_activity_db
-                close_activity_db()
-            except Exception:
-                pass
+            self._flush_active_activity_session()
+            self._publish_exit_notifications()
+            self._stop_background_services()
 
 
 def main():
