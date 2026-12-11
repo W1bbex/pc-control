@@ -20,7 +20,7 @@ import sys
 import tarfile
 import time
 import uuid
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -30,6 +30,7 @@ if hasattr(sys.stderr, "reconfigure"):
 VDS_HOST = os.getenv("VDS_HOST", "vds")
 LOCAL_DIR = Path(__file__).resolve().parent.parent / "vds_bot"
 REMOTE_BASE = "/opt/pc-control-bot"
+REMOTE_CURRENT = f"{REMOTE_BASE}/current"
 SYSTEMD_UNIT_DIR = "/etc/systemd/system"
 SERVICE_NAME = "pc-control-bot.service"
 
@@ -288,15 +289,16 @@ def build_service_restart_command():
         f'RELEASE_LAYOUT=$("$REMOTE_DIR/venv/bin/python" -c {shlex.quote(manifest_reader)} "$RELEASE_DIR/release_manifest.json")',
         'case "$RELEASE_LAYOUT" in',
         '  package) ENTRYPOINT="-m vds_bot.bot" ;;',
-        '  flat) ENTRYPOINT="$REMOTE_DIR/bot.py" ;;',
+        '  flat) ENTRYPOINT="$REMOTE_DIR/current/bot.py" ;;',
         '  *) echo "Release manifest has no bot entry point" >&2; exit 1 ;;',
         'esac',
         f'DROP_IN_DIR={drop_in}',
+        'WORK_DIR="$REMOTE_DIR/current"',
         'EXEC_START="$REMOTE_DIR/venv/bin/python $ENTRYPOINT"',
         'mkdir -p "$DROP_IN_DIR"',
         'UNIT_TMP=$(mktemp "$DROP_IN_DIR/.release.conf.XXXXXX")',
         'trap \'rm -f -- "$UNIT_TMP"\' EXIT',
-        'printf \'%s\\n\' "[Service]" "ExecStart=" "ExecStart=$EXEC_START" > "$UNIT_TMP"',
+        'printf \'%s\\n\' "[Service]" "WorkingDirectory=$WORK_DIR" "ExecStart=" "ExecStart=$EXEC_START" > "$UNIT_TMP"',
         'chmod 0644 "$UNIT_TMP"',
         'mv -fT "$UNIT_TMP" "$DROP_IN_DIR/90-release.conf"',
         'trap - EXIT',
@@ -306,6 +308,10 @@ def build_service_restart_command():
         '  *"argv[]=$EXEC_START ;"*) ;;',
         '  *) echo "Unexpected systemd ExecStart: $LOADED_EXEC_START" >&2; exit 1 ;;',
         'esac',
+        f'LOADED_WORK_DIR=$(systemctl show --property=WorkingDirectory --value {SERVICE_NAME})',
+        'if [ -n "$LOADED_WORK_DIR" ] && [ "$LOADED_WORK_DIR" != "$WORK_DIR" ]; then',
+        '  echo "Unexpected systemd WorkingDirectory: $LOADED_WORK_DIR" >&2; exit 1',
+        'fi',
         f'systemctl restart {SERVICE_NAME}',
     ])
 
@@ -331,12 +337,9 @@ def rollback_to_previous(target_release=None):
         f"REMOTE_DIR={shlex.quote(REMOTE_BASE)}\n"
         f"RELEASE_DIR={shlex.quote(prev_dir)}\n"
         f'"$REMOTE_DIR/venv/bin/python" - "$REMOTE_DIR" {quoted_prev} && '
-        f"(chown -R root:pccontrol {REMOTE_BASE}/*.py {REMOTE_BASE}/requirements.txt {REMOTE_BASE}/vds_bot {REMOTE_BASE}/resources {REMOTE_BASE}/routers {REMOTE_BASE}/core 2>/dev/null || true) && "
-        f"(chmod 0644 {REMOTE_BASE}/*.py {REMOTE_BASE}/requirements.txt 2>/dev/null || true) && "
-        f"if [ -d {REMOTE_BASE}/vds_bot ]; then find {REMOTE_BASE}/vds_bot -type d -exec chmod 0755 {{}} + && find {REMOTE_BASE}/vds_bot -type f -name '*.py' -exec chmod 0644 {{}} +; fi && "
-        f"if [ -d {REMOTE_BASE}/resources ]; then find {REMOTE_BASE}/resources -type d -exec chmod 0755 {{}} + && find {REMOTE_BASE}/resources -type f -exec chmod 0644 {{}} +; fi && "
-        f"if [ -d {REMOTE_BASE}/routers ]; then chmod 0755 {REMOTE_BASE}/routers && find {REMOTE_BASE}/routers -maxdepth 1 -name '*.py' -exec chmod 0644 {{}} +; fi && "
-        f"if [ -d {REMOTE_BASE}/core ]; then chmod 0755 {REMOTE_BASE}/core && chmod 0644 {REMOTE_BASE}/core/*.py; fi && "
+        '(chown -R root:pccontrol "$RELEASE_DIR" 2>/dev/null || true) && '
+        'find "$RELEASE_DIR" -type d -exec chmod 0755 {} + && '
+        'find "$RELEASE_DIR" -type f -exec chmod 0644 {} + && '
         "{\n" + build_service_restart_command() + "\n}"
     )
     run_ssh(restore_cmd, input_bytes=restore_script)
@@ -351,6 +354,14 @@ def rollback_to_previous(target_release=None):
         return False
 
 
+def _resolve_release_link_target(remote_base: str, remote_release_dir: str) -> str:
+    try:
+        rel = PurePosixPath(remote_release_dir).relative_to(PurePosixPath(remote_base)).as_posix()
+        return remote_release_dir if rel == "." else rel
+    except ValueError:
+        return remote_release_dir
+
+
 def build_deploy_command(
     release_tag,
     remote_release_dir,
@@ -360,25 +371,28 @@ def build_deploy_command(
     manifest_files=None,
     restart_cmd=None,
 ):
-    files_list = list(MANIFEST_FILES if manifest_files is None else manifest_files)
-    files_str = " ".join(shlex.quote(f) for f in files_list)
-    stage_dir = f"{remote_base}/.stage_{release_tag}"
+    del manifest_files  # Kept for signature compatibility; activation swaps the full release directory.
+    link_target = _resolve_release_link_target(remote_base, remote_release_dir)
     lines = [
         "set -e",
         f"REMOTE_DIR={shlex.quote(remote_base)}",
         f"RELEASE_DIR={shlex.quote(remote_release_dir)}",
-        f"STAGE_DIR={shlex.quote(stage_dir)}",
-        'rm -rf "$STAGE_DIR"',
-        'mkdir -p "$STAGE_DIR"',
-        f"for f in {files_str}; do",
-        '  mkdir -p "$(dirname "$STAGE_DIR/$f")"',
-        '  cp "$RELEASE_DIR/$f" "$STAGE_DIR/$f"',
-        "done",
-        f"for f in {files_str}; do",
-        '  mkdir -p "$(dirname "$REMOTE_DIR/$f")"',
-        '  mv -fT "$STAGE_DIR/$f" "$REMOTE_DIR/$f"',
-        "done",
-        'rm -rf "$STAGE_DIR"',
+        f"LINK_TARGET={shlex.quote(link_target)}",
+        'if [ ! -f "$RELEASE_DIR/release_manifest.json" ]; then',
+        '  echo "Missing release_manifest.json in $RELEASE_DIR" >&2; exit 1',
+        'fi',
+        'if [ -e "$REMOTE_DIR/current" ] && [ ! -L "$REMOTE_DIR/current" ]; then',
+        '  echo "Refusing to overwrite non-symlink $REMOTE_DIR/current" >&2; exit 1',
+        'fi',
+        '(chown -R root:pccontrol "$RELEASE_DIR" 2>/dev/null || true)',
+        'find "$RELEASE_DIR" -type d -exec chmod 0755 {} +',
+        'find "$RELEASE_DIR" -type f -exec chmod 0644 {} +',
+        'LINK_TMP=$(mktemp "$REMOTE_DIR/.current.tmp.XXXXXX")',
+        'rm -f "$LINK_TMP"',
+        'trap \'rm -f -- "$LINK_TMP"\' EXIT',
+        'ln -s "$LINK_TARGET" "$LINK_TMP"',
+        'mv -Tf "$LINK_TMP" "$REMOTE_DIR/current"',
+        'trap - EXIT',
     ]
     if prev_tag:
         lines.extend([
@@ -392,24 +406,6 @@ def build_deploy_command(
         f'printf \'%s\\n\' {shlex.quote(release_tag)} > "$CURR_TMP"',
         'chmod 0644 "$CURR_TMP"',
         'mv -f "$CURR_TMP" "$REMOTE_DIR/current_release"',
-        '(chown -R root:pccontrol "$REMOTE_DIR"/*.py "$REMOTE_DIR"/requirements.txt "$REMOTE_DIR"/vds_bot "$REMOTE_DIR"/resources "$REMOTE_DIR"/routers "$REMOTE_DIR"/core 2>/dev/null || true)',
-        '(chmod 0644 "$REMOTE_DIR"/*.py "$REMOTE_DIR"/requirements.txt 2>/dev/null || true)',
-        'if [ -d "$REMOTE_DIR/vds_bot" ]; then',
-        '  find "$REMOTE_DIR/vds_bot" -type d -exec chmod 0755 {} +',
-        '  find "$REMOTE_DIR/vds_bot" -type f -name \'*.py\' -exec chmod 0644 {} +',
-        "fi",
-        'if [ -d "$REMOTE_DIR/resources" ]; then',
-        '  find "$REMOTE_DIR/resources" -type d -exec chmod 0755 {} +',
-        '  find "$REMOTE_DIR/resources" -type f -exec chmod 0644 {} +',
-        "fi",
-        'if [ -d "$REMOTE_DIR/routers" ]; then',
-        '  chmod 0755 "$REMOTE_DIR/routers"',
-        '  find "$REMOTE_DIR/routers" -maxdepth 1 -name \'*.py\' -exec chmod 0644 {} +',
-        "fi",
-        'if [ -d "$REMOTE_DIR/core" ]; then',
-        '  chmod 0755 "$REMOTE_DIR/core"',
-        '  find "$REMOTE_DIR/core" -maxdepth 1 -name \'*.py\' -exec chmod 0644 {} +',
-        "fi",
         'echo "DEPLOY_START_TS=$(date +%s)"',
         build_service_restart_command() if restart_cmd is None else restart_cmd,
     ])
@@ -423,7 +419,6 @@ def deploy_and_verify(release_tag, remote_release_dir, expected_manifest=None):
     current_tag_res = run_ssh(f"cat {REMOTE_BASE}/current_release 2>/dev/null || echo ''", check=False)
     prev_tag = current_tag_res.stdout.strip()
 
-    stage_dir = f"{REMOTE_BASE}/.stage_{release_tag}"
     deploy_cmd = build_deploy_command(
         release_tag,
         remote_release_dir,
@@ -432,9 +427,9 @@ def deploy_and_verify(release_tag, remote_release_dir, expected_manifest=None):
     try:
         deploy_res = run_ssh(deploy_cmd)
     except Exception as deploy_err:
-        print(f"[!] Deployment failed during file swap/restart: {deploy_err}")
+        print(f"[!] Deployment failed during symlink swap/restart: {deploy_err}")
         try:
-            run_ssh(f"rm -rf {shlex.quote(stage_dir)}", check=False)
+            run_ssh(f"rm -f {shlex.quote(REMOTE_BASE)}/.current.tmp.*", check=False)
         except Exception:
             pass
         if prev_tag:
@@ -442,7 +437,7 @@ def deploy_and_verify(release_tag, remote_release_dir, expected_manifest=None):
                 rollback_to_previous(target_release=prev_tag)
             except Exception as rb_err:
                 print(f"[!] Emergency rollback after swap failure also failed: {rb_err}")
-        raise RuntimeError(f"Deployment failed during file swap/restart: {deploy_err}") from deploy_err
+        raise RuntimeError(f"Deployment failed during symlink swap/restart: {deploy_err}") from deploy_err
     since_ts = ""
     for line in deploy_res.stdout.splitlines():
         if line.startswith("DEPLOY_START_TS="):
@@ -450,7 +445,7 @@ def deploy_and_verify(release_tag, remote_release_dir, expected_manifest=None):
             break
     if expected_manifest is not None:
         try:
-            verify_remote_hashes(REMOTE_BASE, expected_manifest, check_manifest_file=False)
+            verify_remote_hashes(f"{REMOTE_BASE}/current", expected_manifest, check_manifest_file=False)
         except Exception as verify_err:
             print(f"[!] Post-swap production hash check FAILED: {verify_err}")
             if prev_tag:
@@ -501,20 +496,20 @@ def diff_remote():
         local_bytes = local_path.read_bytes() if local_path.exists() else b""
         local_hash = hashlib.sha256(local_bytes).hexdigest()
 
-        res_hash = run_ssh(f"sha256sum {REMOTE_BASE}/{filename} 2>/dev/null || echo ''", check=False)
+        res_hash = run_ssh(f"sha256sum {REMOTE_CURRENT}/{filename} 2>/dev/null || echo ''", check=False)
         parts = res_hash.stdout.strip().split()
         remote_hash = parts[0] if parts else ""
 
         if local_hash != remote_hash:
             has_diff = True
             print(f"\n[DIFF] Differences detected in {filename} (local: {local_hash[:8]}, remote: {remote_hash[:8] or 'missing'}):")
-            res_content = run_ssh(f"cat {REMOTE_BASE}/{filename} 2>/dev/null || echo ''", check=False)
+            res_content = run_ssh(f"cat {REMOTE_CURRENT}/{filename} 2>/dev/null || echo ''", check=False)
             remote_text = res_content.stdout.replace("\r\n", "\n")
             local_text = local_path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
             diff = list(difflib.unified_diff(
                 remote_text.splitlines(keepends=True),
                 local_text.splitlines(keepends=True),
-                fromfile=f"remote:{REMOTE_BASE}/{filename}",
+                fromfile=f"remote:{REMOTE_CURRENT}/{filename}",
                 tofile=f"local:{filename}",
                 n=3,
             ))
@@ -527,7 +522,7 @@ def pull_remote():
     print("[*] Pulling latest code from VDS production into local vds_bot/...")
     failed = []
     for filename in MANIFEST_FILES:
-        res = run_ssh(f"cat {shlex.quote(f'{REMOTE_BASE}/{filename}')}", check=False)
+        res = run_ssh(f"cat {shlex.quote(f'{REMOTE_CURRENT}/{filename}')}", check=False)
         if res.returncode == 0 and res.stdout is not None:
             local_path = release_source(filename)
             local_path.parent.mkdir(parents=True, exist_ok=True)

@@ -43,7 +43,7 @@ LOGS_DIR = BASE_DIR / "logs"
 LOG_FILE = LOGS_DIR / "auto_backup.log"
 
 VDS_HOST = os.getenv("VDS_HOST", "vds")
-REMOTE_VDS_DIR = "/opt/pc-control-bot"
+REMOTE_VDS_DIR = "/opt/pc-control-bot/current"
 
 # Extensions considered "source code"
 CODE_EXTENSIONS = {

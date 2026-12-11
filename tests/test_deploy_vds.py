@@ -71,9 +71,12 @@ def test_rollback_to_previous_uses_explicit_target_release():
 
     assert not any("previous_release" in c for c in commands)
     assert any("20261206-050000" in c for c in commands)
-    assert any("chown" in c and "/core" in c for c in commands)
+    assert any("chown" in c and "RELEASE_DIR" in c for c in commands)
     cmd_str = deploy_vds.build_deploy_command("r2", "/opt/pc-control-bot/releases/r2", prev_tag="r1")
     assert "mktemp" in cmd_str
+    assert "ln -s" in cmd_str
+    assert "mv -Tf" in cmd_str
+    assert "STAGE_DIR" not in cmd_str
     assert '.previous_release.tmp"' not in cmd_str
     assert '.current_release.tmp"' not in cmd_str
 
@@ -85,17 +88,17 @@ def test_deploy_and_verify_rolls_back_and_cleans_stage_on_mid_deploy_error():
         commands.append(cmd)
         if "current_release" in cmd and "set -e" not in cmd:
             return MagicMock(stdout="20261206-050000\n", stderr="")
-        if "mv -fT" in cmd:
+        if "mv -Tf" in cmd:
             raise RuntimeError("SSH connection reset mid-swap")
         return MagicMock(stdout="", stderr="")
 
     with patch.object(deploy_vds, "run_ssh", side_effect=fake_ssh), \
          patch.object(deploy_vds, "rollback_to_previous", return_value=True) as mock_rollback:
-        with pytest.raises(RuntimeError, match="file swap/restart"):
+        with pytest.raises(RuntimeError, match="symlink swap/restart"):
             deploy_vds.deploy_and_verify("20261207-030000", "/opt/pc-control-bot/releases/20261207-030000")
 
     mock_rollback.assert_called_once_with(target_release="20261206-050000")
-    assert any("rm -rf" in c and ".stage_20261207-030000" in c for c in commands)
+    assert any("rm -f" in c and ".current.tmp.*" in c for c in commands)
 
 
 def _find_working_posix_shell():
@@ -121,6 +124,26 @@ def _find_working_posix_shell():
     return None
 
 
+def _shell_supports_posix_symlinks(sh_bin, probe_dir):
+    probe = subprocess.run(
+        [
+            sh_bin,
+            "-c",
+            (
+                f"d={shlex.quote(probe_dir.as_posix())}; "
+                'mkdir -p "$d/r1" "$d/r2"; '
+                'ln -s "r1" "$d/t1" && [ -L "$d/t1" ] && '
+                'mv -Tf "$d/t1" "$d/cur" && '
+                'ln -s "r2" "$d/t2" && mv -Tf "$d/t2" "$d/cur" && '
+                '[ "$(readlink "$d/cur")" = "r2" ]'
+            ),
+        ],
+        capture_output=True,
+        timeout=5,
+    )
+    return probe.returncode == 0
+
+
 @pytest.fixture
 def release_service(tmp_path, monkeypatch):
     sh_bin = _find_working_posix_shell()
@@ -130,7 +153,9 @@ def release_service(tmp_path, monkeypatch):
     base = tmp_path / "prod"
     unit_dir = tmp_path / "systemd"
     loaded = tmp_path / "loaded"
+    loaded_wd = tmp_path / "loaded_wd"
     started = tmp_path / "started"
+    started_wd = tmp_path / "started_wd"
     python_wrapper = base / "venv" / "bin" / "python"
     python_wrapper.parent.mkdir(parents=True)
     python_wrapper.write_text(
@@ -140,19 +165,33 @@ def release_service(tmp_path, monkeypatch):
     drop_in = unit_dir / "pc-control-bot.service.d" / "90-release.conf"
     fake_systemctl = f"""
 LOADED={shlex.quote(loaded.as_posix())}
+LOADED_WD={shlex.quote(loaded_wd.as_posix())}
 STARTED={shlex.quote(started.as_posix())}
+STARTED_WD={shlex.quote(started_wd.as_posix())}
 DROP_IN={shlex.quote(drop_in.as_posix())}
 systemctl() {{
     case "$1" in
-        daemon-reload) if [ -z "$KEEP_OLD_UNIT" ]; then sed -n 's/^ExecStart=\\(..*\\)$/\\1/p' "$DROP_IN" > "$LOADED"; fi ;;
-        show) printf '{{ path={python_wrapper.as_posix()} ; argv[]=%s ; ignore_errors=no }}\\n' "$(cat "$LOADED")" ;;
-        restart) cp "$LOADED" "$STARTED" ;;
+        daemon-reload)
+            if [ -z "$KEEP_OLD_UNIT" ]; then
+                sed -n 's/^ExecStart=\\(..*\\)$/\\1/p' "$DROP_IN" > "$LOADED"
+                sed -n 's/^WorkingDirectory=\\(..*\\)$/\\1/p' "$DROP_IN" > "$LOADED_WD"
+            fi
+            ;;
+        show)
+            if [ "$2" = "--property=WorkingDirectory" ]; then
+                [ -f "$LOADED_WD" ] && cat "$LOADED_WD" || true
+            else
+                printf '{{ path={python_wrapper.as_posix()} ; argv[]=%s ; ignore_errors=no }}\\n' "$(cat "$LOADED")"
+            fi
+            ;;
+        restart) cp "$LOADED" "$STARTED"; [ -f "$LOADED_WD" ] && cp "$LOADED_WD" "$STARTED_WD" || true ;;
         is-active) if [ -f "$STARTED" ]; then printf 'active\\n'; else printf 'inactive\\n'; return 3; fi ;;
         *) return 2 ;;
     esac
 }}
 """
     monkeypatch.setattr(deploy_vds, "REMOTE_BASE", base.as_posix())
+    monkeypatch.setattr(deploy_vds, "REMOTE_CURRENT", f"{base.as_posix()}/current")
     monkeypatch.setattr(deploy_vds, "SYSTEMD_UNIT_DIR", unit_dir.as_posix())
     monkeypatch.setattr(deploy_vds.time, "sleep", lambda _seconds: None)
 
@@ -168,7 +207,7 @@ systemctl() {{
         return subprocess.CompletedProcess(command, started_command.returncode, stdout, stderr)
 
     monkeypatch.setattr(deploy_vds, "run_ssh", fake_ssh)
-    return base, python_wrapper, loaded, started
+    return base, python_wrapper, loaded, started, started_wd, sh_bin
 
 
 def _write_bot_release(base, name, entry_point):
@@ -183,69 +222,89 @@ def _write_bot_release(base, name, entry_point):
 
 
 def test_deploy_reloads_systemd_with_package_entry_point(release_service):
-    base, python_wrapper, loaded, started = release_service
-    old = f"{python_wrapper.as_posix()} {base.as_posix()}/bot.py"
+    base, python_wrapper, loaded, started, started_wd, _sh_bin = release_service
+    old = f"{python_wrapper.as_posix()} {base.as_posix()}/current/bot.py"
     new = f"{python_wrapper.as_posix()} -m vds_bot.bot"
     loaded.write_text(old + "\n", encoding="utf-8")
     entry = "vds_bot/bot.py"
     release = _write_bot_release(base, "package", entry)
 
-    command = deploy_vds.build_deploy_command(
-        "package", release.as_posix(), remote_base=base.as_posix(), manifest_files=[entry],
-    )
+    command = "\n".join([
+        "set -e",
+        f"REMOTE_DIR={shlex.quote(base.as_posix())}",
+        f"RELEASE_DIR={shlex.quote(release.as_posix())}",
+        deploy_vds.build_service_restart_command(),
+    ])
     deploy_vds.run_ssh(command)
 
     assert started.read_text(encoding="utf-8").strip() == new
+    assert started_wd.read_text(encoding="utf-8").strip() == f"{base.as_posix()}/current"
 
 
-def test_rollback_reloads_systemd_with_flat_entry_point(release_service):
-    base, python_wrapper, loaded, started = release_service
+def test_rollback_reloads_systemd_with_flat_entry_point(tmp_path, release_service):
+    base, python_wrapper, loaded, started, started_wd, sh_bin = release_service
+    if not _shell_supports_posix_symlinks(sh_bin, tmp_path / "sym_probe"):
+        pytest.skip("POSIX symlinks unavailable on host")
+    try:
+        probe = tmp_path / "py_sym"
+        probe.symlink_to("releases/flat")
+    except OSError:
+        pytest.skip("Python symlink privilege unavailable on host")
+
     loaded.write_text(f"{python_wrapper.as_posix()} -m vds_bot.bot\n", encoding="utf-8")
     _write_bot_release(base, "flat", "bot.py")
-    (base / "vds_bot").mkdir()
-    (base / "vds_bot" / "bot.py").write_text("print('package')\n", encoding="utf-8")
+    (base / "releases" / "package" / "vds_bot").mkdir(parents=True)
+    (base / "releases" / "package" / "vds_bot" / "bot.py").write_text("print('package')\n", encoding="utf-8")
+    (base / "current").symlink_to("releases/package")
 
     assert deploy_vds.rollback_to_previous(target_release="flat") is True
-    assert started.read_text(encoding="utf-8").strip() == f"{python_wrapper.as_posix()} {base.as_posix()}/bot.py"
+    assert started.read_text(encoding="utf-8").strip() == f"{python_wrapper.as_posix()} {base.as_posix()}/current/bot.py"
+    assert started_wd.read_text(encoding="utf-8").strip() == f"{base.as_posix()}/current"
 
 
 def test_deploy_rejects_an_overridden_systemd_entry_point(release_service):
-    base, python_wrapper, loaded, started = release_service
-    loaded.write_text(f"{python_wrapper.as_posix()} {base.as_posix()}/bot.py\n", encoding="utf-8")
+    base, python_wrapper, loaded, started, _started_wd, _sh_bin = release_service
+    loaded.write_text(f"{python_wrapper.as_posix()} {base.as_posix()}/current/bot.py\n", encoding="utf-8")
     entry = "vds_bot/bot.py"
     release = _write_bot_release(base, "package", entry)
 
-    command = deploy_vds.build_deploy_command(
-        "package", release.as_posix(), remote_base=base.as_posix(), manifest_files=[entry],
-    )
+    command = "\n".join([
+        "set -e",
+        f"REMOTE_DIR={shlex.quote(base.as_posix())}",
+        f"RELEASE_DIR={shlex.quote(release.as_posix())}",
+        deploy_vds.build_service_restart_command(),
+    ])
     with pytest.raises(RuntimeError, match="Unexpected systemd ExecStart"):
         deploy_vds.run_ssh("KEEP_OLD_UNIT=1\n" + command)
     assert not started.exists()
 
 
-def test_build_deploy_command_aborts_on_mid_swap_failure_in_real_shell(tmp_path):
+def test_build_deploy_command_aborts_when_current_is_non_symlink_and_swaps_atomically(tmp_path):
     sh_bin = _find_working_posix_shell()
     if sh_bin is None:
         pytest.skip("Working POSIX shell unavailable")
+    if not _shell_supports_posix_symlinks(sh_bin, tmp_path / "sym_probe"):
+        pytest.skip("POSIX symlinks unavailable on host")
 
     remote_base = tmp_path / "prod"
-    release_dir = tmp_path / "release"
-    remote_base.mkdir()
-    release_dir.mkdir()
-    (release_dir / "a.py").write_text("print('new a')\n", encoding="utf-8")
-    (release_dir / "b.py").write_text("print('new b')\n", encoding="utf-8")
+    release_r1 = remote_base / "releases" / "20261206-050000"
+    release_r2 = remote_base / "releases" / "20261207-040000"
+    release_r1.mkdir(parents=True)
+    release_r2.mkdir(parents=True)
+    (release_r1 / "release_manifest.json").write_text('{"files":{}}', encoding="utf-8")
+    (release_r2 / "a.py").write_text("print('new a')\n", encoding="utf-8")
+    (release_r2 / "b.py").write_text("print('new b')\n", encoding="utf-8")
+    (release_r2 / "release_manifest.json").write_text('{"files":{"a.py":{},"b.py":{}}}', encoding="utf-8")
     (remote_base / "current_release").write_text("20261206-050000\n", encoding="utf-8")
-    # Place a non-empty directory where b.py should move so mv -fT fails mid-swap.
-    (remote_base / "b.py").mkdir()
-    (remote_base / "b.py" / "blocker").write_text("x", encoding="utf-8")
+    # Place a regular directory at current so pre-swap guard aborts without touching markers or restart.
+    (remote_base / "current").mkdir()
 
     marker = tmp_path / "restarted.flag"
     cmd_fail = deploy_vds.build_deploy_command(
         "20261207-040000",
-        release_dir.as_posix(),
+        release_r2.as_posix(),
         prev_tag="20261206-050000",
         remote_base=remote_base.as_posix(),
-        manifest_files=["a.py", "b.py"],
         restart_cmd=f"printf restarted > {shlex.quote(marker.as_posix())}",
     )
     res_fail = subprocess.run([sh_bin, "-c", cmd_fail], capture_output=True, text=True, timeout=15)
@@ -253,16 +312,32 @@ def test_build_deploy_command_aborts_on_mid_swap_failure_in_real_shell(tmp_path)
     assert (remote_base / "current_release").read_text(encoding="utf-8").strip() == "20261206-050000"
     assert not marker.exists()
 
-    # Clear the blocker and verify clean swap + release metadata + restart execution.
-    shutil.rmtree(remote_base / "b.py")
+    # Replace blocking dir with prior symlink, then verify atomic single-op symlink switch.
+    (remote_base / "current").rmdir()
+    subprocess.run([sh_bin, "-c", f'ln -s "releases/20261206-050000" {shlex.quote((remote_base / "current").as_posix())}'], check=True)
     res_ok = subprocess.run([sh_bin, "-c", cmd_fail], capture_output=True, text=True, timeout=15)
     assert res_ok.returncode == 0, res_ok.stderr
     assert "DEPLOY_START_TS=" in res_ok.stdout
-    assert (remote_base / "a.py").read_text(encoding="utf-8") == "print('new a')\n"
-    assert (remote_base / "b.py").read_text(encoding="utf-8") == "print('new b')\n"
+    assert (remote_base / "current").is_symlink()
+    assert (remote_base / "current" / "a.py").read_text(encoding="utf-8") == "print('new a')\n"
+    assert (remote_base / "current" / "b.py").read_text(encoding="utf-8") == "print('new b')\n"
     assert (remote_base / "current_release").read_text(encoding="utf-8").strip() == "20261207-040000"
     assert (remote_base / "previous_release").read_text(encoding="utf-8").strip() == "20261206-050000"
     assert marker.read_text(encoding="utf-8") == "restarted"
+
+
+def test_build_deploy_command_uses_single_symlink_swap_without_per_file_moves():
+    cmd_str = deploy_vds.build_deploy_command(
+        "20261211-210000",
+        "/opt/pc-control-bot/releases/20261211-210000",
+        prev_tag="20261210-165955",
+    )
+    assert "LINK_TARGET='releases/20261211-210000'" in cmd_str or "LINK_TARGET=releases/20261211-210000" in cmd_str
+    assert 'ln -s "$LINK_TARGET" "$LINK_TMP"' in cmd_str
+    assert 'mv -Tf "$LINK_TMP" "$REMOTE_DIR/current"' in cmd_str
+    assert "WorkingDirectory=$WORK_DIR" in cmd_str
+    assert 'WORK_DIR="$REMOTE_DIR/current"' in cmd_str
+    assert "for f in " not in cmd_str
 
 
 def test_verify_remote_hashes_without_manifest_file_checks_production_files():
@@ -312,5 +387,5 @@ def test_deploy_and_verify_verifies_production_hashes_and_rolls_back_on_mismatch
                 expected_manifest=manifest,
             )
 
-    mock_verify.assert_called_once_with(deploy_vds.REMOTE_BASE, manifest, check_manifest_file=False)
+    mock_verify.assert_called_once_with(f"{deploy_vds.REMOTE_BASE}/current", manifest, check_manifest_file=False)
     mock_rollback.assert_called_once_with(target_release="20261206-050000")

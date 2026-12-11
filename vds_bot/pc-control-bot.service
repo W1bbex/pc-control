@@ -8,7 +8,8 @@ Type=simple
 User=pccontrol
 Group=pccontrol
 EnvironmentFile=/etc/pc-control-bot.env
-WorkingDirectory=/opt/pc-control-bot
+Environment=PYTHONUNBUFFERED=1
+WorkingDirectory=/opt/pc-control-bot/current
 ExecStart=/opt/pc-control-bot/venv/bin/python -m vds_bot.bot
 Restart=on-failure
 RestartSec=3
