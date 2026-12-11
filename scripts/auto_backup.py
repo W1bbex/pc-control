@@ -47,7 +47,7 @@ REMOTE_VDS_DIR = "/opt/pc-control-bot"
 
 # Extensions considered "source code"
 CODE_EXTENSIONS = {
-    ".py", ".json", ".example", ".txt", ".ini", ".cfg",
+    ".py", ".json", ".example", ".txt", ".ini", ".cfg", ".toml",
     ".cs", ".csproj", ".sln", ".config",
     ".ino", ".h", ".hpp", ".c", ".cpp",
     ".bat", ".ps1", ".sh", ".service", ".yaml", ".yml", ".md"
@@ -154,9 +154,21 @@ def is_excluded_file(path: Path) -> bool:
     return False
 
 
-def collect_local_code_files(base_path: Path) -> list[Path]:
+def collect_local_code_files(
+    base_path: Path,
+    *,
+    walk_errors: list[str] | None = None,
+    logger: logging.Logger | None = None,
+) -> list[Path]:
+    def _on_walk_error(exc: OSError) -> None:
+        detail = f"{exc.filename or base_path}: {exc}"
+        if walk_errors is not None:
+            walk_errors.append(detail)
+        if logger is not None:
+            logger.warning("Failed traversing directory during backup scan: %s", detail)
+
     code_files: list[Path] = []
-    for root, dirs, files in os.walk(base_path):
+    for root, dirs, files in os.walk(base_path, onerror=_on_walk_error):
         dirs[:] = [d for d in dirs if d not in EXCLUDE_DIRS]
         root_path = Path(root)
         for f in files:
@@ -439,16 +451,18 @@ def run_backup(force: bool = False, dry_run: bool = False, skip_vds: bool = Fals
     BACKUPS_DIR.mkdir(parents=True, exist_ok=True)
 
     # 1. Collect local files
-    local_files = collect_local_code_files(BASE_DIR)
+    local_walk_errors: list[str] = []
+    local_files = collect_local_code_files(BASE_DIR, walk_errors=local_walk_errors, logger=logger)
     local_read_failures: list[str] = []
     local_blobs = read_local_code_files(local_files, BASE_DIR, logger, failed_files=local_read_failures)
-    local_fetch_failed = bool(local_read_failures)
+    local_failures = [*local_walk_errors, *local_read_failures]
+    local_fetch_failed = bool(local_failures)
     logger.info("Indexed %d local source code files.", len(local_blobs))
     if local_fetch_failed and not force:
         logger.error(
-            "Refusing to generate partial backup with %d unreadable local files (%s).",
-            len(local_read_failures),
-            ", ".join(local_read_failures[:10]),
+            "Refusing to generate partial backup due to %d local scan/read failures (%s).",
+            len(local_failures),
+            ", ".join(local_failures[:10]),
         )
         return 1
 

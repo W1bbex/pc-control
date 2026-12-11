@@ -224,3 +224,45 @@ def test_run_backup_rebuilds_when_recorded_archive_is_missing_or_corrupt(tmp_pat
         healed_arc = backups / state_after_corrupt["archive_name"]
         with ZipFile(healed_arc) as zf:
             assert zf.testzip() is None
+
+
+def test_auto_backup_includes_toml_and_blocks_rotation_on_walk_error(tmp_path, monkeypatch):
+    backups = tmp_path / "backups"
+    backups.mkdir(parents=True, exist_ok=True)
+    state_file = backups / ".backup_state.json"
+    prev_state = {"combined_sha256": "prev", "files": {"local:agent.py": {"size": 1, "sha256": "prev"}}}
+    state_file.write_text(json.dumps(prev_state), encoding="utf-8")
+
+    (tmp_path / "agent.py").write_text("value = 1\n", encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text("[tool.pytest.ini_options]\ntestpaths = ['tests']\n", encoding="utf-8")
+    locked_dir = tmp_path / "locked_sub"
+    locked_dir.mkdir()
+
+    monkeypatch.setattr(auto_backup, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(auto_backup, "BACKUPS_DIR", backups)
+    monkeypatch.setattr(auto_backup, "STATE_FILE", state_file)
+    monkeypatch.setattr(auto_backup, "setup_logger", lambda _scheduled=False: logging.getLogger(__name__))
+
+    collected = auto_backup.collect_local_code_files(tmp_path)
+    assert (tmp_path / "pyproject.toml") in collected
+
+    real_walk = auto_backup.os.walk
+
+    def walk_with_perm_error(top, *args, **kwargs):
+        onerror = kwargs.get("onerror")
+        if callable(onerror):
+            onerror(PermissionError(13, "Access is denied", str(locked_dir)))
+        yield from real_walk(top, *args, **kwargs)
+
+    with patch.object(auto_backup.os, "walk", side_effect=walk_with_perm_error), \
+         patch.object(auto_backup, "rotate_backups") as mock_rotate:
+        assert auto_backup.run_backup(force=False, skip_vds=True) == 1
+        mock_rotate.assert_not_called()
+
+        assert auto_backup.run_backup(force=True, skip_vds=True) == 0
+        mock_rotate.assert_not_called()
+        assert json.loads(state_file.read_text(encoding="utf-8")) == prev_state
+
+    archive_path, = backups.glob("pc_control_backup_*.zip")
+    with ZipFile(archive_path) as archive:
+        assert "local/pyproject.toml" in archive.namelist()
