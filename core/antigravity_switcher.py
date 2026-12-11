@@ -23,7 +23,6 @@ import sys
 import time
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -33,6 +32,12 @@ from core.antigravity_process import (
     is_ide_running,
     kill_ide,
     launch_ide,
+)
+from core.antigravity_quota import (
+    empty_quota_summary,
+    parse_iso_timestamp,
+    parse_quota_payload,
+    select_best_account,
 )
 from core.atomic_files import write_json_atomic, write_text_atomic
 from core.private_files import write_private_json
@@ -130,120 +135,12 @@ class AntigravityAccountManager:
 
     @staticmethod
     def _parse_iso_ts(value: Any) -> Optional[float]:
-        if not isinstance(value, str) or not value.strip():
-            return None
-        try:
-            raw = value.strip()
-            if raw.endswith("Z"):
-                raw = raw[:-1] + "+00:00"
-            dt = datetime.fromisoformat(raw)
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
-            return dt.timestamp()
-        except Exception:
-            return None
+        return parse_iso_timestamp(value)
 
     @classmethod
     def _parse_quota_payload(cls, quota_dict: Dict[str, Any]) -> Dict[str, Any]:
         """Parse both nested AntigravityManager quota_json and legacy flat model maps."""
-        if not isinstance(quota_dict, dict):
-            return {
-                "models_quota": {},
-                "quota_groups": [],
-                "min_quota": 0,
-                "has_quota_data": False,
-                "reset_time": None,
-                "subscription_tier": None,
-                "is_forbidden": False,
-            }
-
-        models_source = quota_dict.get("models")
-        if not isinstance(models_source, dict):
-            # Legacy flat format: {model_id: {"percentage": ...}}
-            models_source = quota_dict
-
-        quotas: Dict[str, Dict[str, Any]] = {}
-        all_pcts: List[int] = []
-        reset_candidates: List[Tuple[float, str]] = []
-        fallback_reset: Optional[str] = None
-
-        def _record_reset(rt: Any) -> None:
-            nonlocal fallback_reset
-            if not isinstance(rt, str) or not rt.strip():
-                return
-            if fallback_reset is None:
-                fallback_reset = rt
-            ts = cls._parse_iso_ts(rt)
-            if ts is not None:
-                reset_candidates.append((ts, rt))
-
-        for m_key, m_val in models_source.items():
-            if not isinstance(m_val, dict) or "percentage" not in m_val:
-                continue
-            try:
-                pct = max(0, min(100, round(float(m_val["percentage"]))))
-            except (TypeError, ValueError):
-                continue
-            m_reset = m_val.get("resetTime") or m_val.get("reset_time")
-            quotas[m_key] = {
-                "percentage": pct,
-                "reset_time": m_reset,
-                "name": m_val.get("display_name") or m_key,
-            }
-            all_pcts.append(pct)
-            _record_reset(m_reset)
-
-        quota_groups: List[Dict[str, Any]] = []
-        raw_groups = quota_dict.get("quota_groups")
-        if isinstance(raw_groups, list):
-            for grp in raw_groups:
-                if not isinstance(grp, dict):
-                    continue
-                buckets_out: List[Dict[str, Any]] = []
-                for b in grp.get("buckets") or []:
-                    if not isinstance(b, dict):
-                        continue
-                    bucket_pct: Optional[int] = None
-                    if b.get("remaining_fraction") is not None:
-                        try:
-                            bucket_pct = max(0, min(100, round(float(b["remaining_fraction"]) * 100)))
-                        except (TypeError, ValueError):
-                            bucket_pct = None
-                    elif b.get("percentage") is not None:
-                        try:
-                            bucket_pct = max(0, min(100, round(float(b["percentage"]))))
-                        except (TypeError, ValueError):
-                            bucket_pct = None
-                    if bucket_pct is not None:
-                        all_pcts.append(bucket_pct)
-                    b_reset = b.get("reset_time") or b.get("resetTime")
-                    _record_reset(b_reset)
-                    buckets_out.append({
-                        "bucket_id": b.get("bucket_id") or "",
-                        "window": b.get("window") or "",
-                        "percentage": bucket_pct,
-                        "reset_time": b_reset,
-                        "display_name": b.get("display_name") or "",
-                    })
-                if buckets_out:
-                    quota_groups.append({
-                        "display_name": grp.get("display_name") or "",
-                        "buckets": buckets_out,
-                    })
-
-        has_quota_data = bool(all_pcts)
-        min_quota = min(all_pcts) if all_pcts else 0
-        reset_time = min(reset_candidates, key=lambda item: item[0])[1] if reset_candidates else fallback_reset
-
-        return {
-            "models_quota": quotas,
-            "quota_groups": quota_groups,
-            "min_quota": min_quota,
-            "has_quota_data": has_quota_data,
-            "reset_time": reset_time,
-            "subscription_tier": quota_dict.get("subscription_tier"),
-            "is_forbidden": bool(quota_dict.get("is_forbidden", False)),
-        }
+        return parse_quota_payload(quota_dict)
 
     def list_accounts(self) -> List[Dict[str, Any]]:
         """List all accounts with decrypted quotas and metadata."""
@@ -269,15 +166,7 @@ class AntigravityAccountManager:
 
                 # Decrypt quota
                 quota_raw = item.get("quota_json")
-                parsed_quota = {
-                    "models_quota": {},
-                    "quota_groups": [],
-                    "min_quota": 0,
-                    "has_quota_data": False,
-                    "reset_time": None,
-                    "subscription_tier": None,
-                    "is_forbidden": False,
-                }
+                parsed_quota = empty_quota_summary()
                 if quota_raw:
                     try:
                         quota_dict = self.crypto.decrypt_payload(quota_raw) or {}
@@ -327,78 +216,35 @@ class AntigravityAccountManager:
                 return a
         return accounts[0] if accounts else None
 
+    @staticmethod
+    def get_visible_models() -> Optional[List[str]]:
+        """Read user-enabled models from local Antigravity gui_config.json when present."""
+        cfg_path = Path.home() / ".antigravity-agent" / "gui_config.json"
+        if not cfg_path.is_file():
+            return None
+        try:
+            data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        except Exception:
+            return None
+        if not isinstance(data, dict):
+            return None
+        visibility = data.get("model_visibility")
+        if not isinstance(visibility, dict):
+            return None
+        enabled = [str(model_id) for model_id, flag in visibility.items() if flag is True]
+        return enabled or None
+
     def find_best_account(self, preferred_model: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Finds the account with the highest available quota to switch to.
 
         Useful for auto-switching when current account reaches rate limit.
         """
-        accounts = self.list_accounts()
-        if not accounts:
-            return None
-
-        # Filter out accounts with disabled/forbidden status
-        candidates = [
-            a for a in accounts
-            if a["status"] == "active" and a["has_valid_token"] and not a.get("is_forbidden", False)
-        ]
-        if not candidates:
-            return None
-
-        primary_models = (
-            "gemini-4-hydrogen-xhigh",
-            "gemini-4-hydrogen-high",
-            "claude-opus-5-5-high",
-            "claude-sonnet-5-5-high",
-            "gemini-4-argon-high",
-            "gemini-3.8-flash-high",
-            "gemini-3.1-pro-high",
-            "gemini-3.7-flash-high",
+        visible_models = self.get_visible_models()
+        return select_best_account(
+            self.list_accounts(),
+            preferred_model=preferred_model,
+            visible_models=visible_models,
         )
-
-        def score_account(acc: Dict[str, Any]) -> float:
-            score = 0.0
-            quotas = acc.get("models_quota", {})
-            eff_min = acc.get("min_quota", 0) if acc.get("has_quota_data", True) else -100.0
-            if preferred_model and preferred_model in quotas:
-                score += quotas[preferred_model]["percentage"] * 2.0 + max(0.0, eff_min) * 0.5
-            else:
-                model_pct = None
-                for key in primary_models:
-                    if key in quotas:
-                        model_pct = quotas[key]["percentage"]
-                        break
-                if model_pct is not None and acc.get("has_quota_data", True):
-                    # Combine flagship model quota with effective lower bound (weekly/group limits)
-                    score += min(model_pct, eff_min) * 1.5 + model_pct * 0.2
-                else:
-                    score += eff_min * 1.5
-
-            # Prefer switching away from current active if looking for best fallback
-            if acc["is_active"]:
-                score -= 500.0
-
-            # Slightly prioritize accounts not used recently
-            now = time.time()
-            elapsed_hours = (now - acc.get("last_used", 0)) / 3600.0
-            score += min(elapsed_hours * 2.0, 20.0)
-            return score
-
-        # Candidates must have remaining quota to be eligible fallback
-        def is_viable(acc: Dict[str, Any]) -> bool:
-            if not acc.get("has_quota_data", True):
-                return bool(acc.get("has_valid_token", True))
-            quotas = acc.get("models_quota", {})
-            if preferred_model and preferred_model in quotas:
-                return quotas[preferred_model].get("percentage", 0) > 0
-            if acc.get("min_quota", 0) > 0:
-                return True
-            return any(m.get("percentage", 0) > 0 for m in quotas.values())
-
-        viable = [acc for acc in candidates if is_viable(acc)]
-        if not viable:
-            return None
-        viable.sort(key=lambda acc: (bool(acc.get("has_quota_data", True)), score_account(acc)), reverse=True)
-        return viable[0]
 
     # --- Token Refresh ---
 
@@ -502,26 +348,209 @@ class AntigravityAccountManager:
 
     # --- Switch Execution ---
 
+    @staticmethod
+    def _load_account_row(db_path: Path, account_id_or_email: str) -> Dict[str, Any]:
+        conn = sqlite3.connect(str(db_path))
+        conn.row_factory = sqlite3.Row
+        try:
+            target = conn.execute(
+                "SELECT * FROM accounts WHERE id = ? OR email = ?",
+                (account_id_or_email, account_id_or_email),
+            ).fetchone()
+            if not target:
+                raise ValueError(f"Account '{account_id_or_email}' not found")
+            return dict(target)
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _extract_device_profile(account_row: Dict[str, Any]) -> Dict[str, Any]:
+        raw_json = account_row.get("device_profile_json")
+        if not raw_json:
+            return {}
+        try:
+            parsed_dev = json.loads(raw_json)
+            if isinstance(parsed_dev, dict):
+                raw_profile = parsed_dev.get("profile")
+                if isinstance(raw_profile, dict):
+                    return raw_profile
+        except Exception:
+            pass
+        return {}
+
+    @staticmethod
+    def _apply_device_profile_to_storage(
+        storage_path: Optional[Path],
+        dev_profile: Dict[str, Any],
+    ) -> Tuple[Optional[Path], bool]:
+        if not (storage_path and storage_path.exists()):
+            return None, False
+
+        storage_backup = storage_path.with_suffix(".json.backup")
+        shutil.copy2(storage_path, storage_backup)
+        try:
+            parsed_storage = json.loads(storage_path.read_text(encoding="utf-8"))
+            storage_data = parsed_storage if isinstance(parsed_storage, dict) else {}
+        except json.JSONDecodeError as err:
+            LOG.warning("Corrupt storage.json at %s (%s); resetting to empty dict", storage_path, err)
+            storage_data = {}
+
+        if dev_profile.get("machineId"):
+            storage_data["telemetry.machineId"] = dev_profile["machineId"]
+        if dev_profile.get("macMachineId"):
+            storage_data["telemetry.macMachineId"] = dev_profile["macMachineId"]
+        if dev_profile.get("devDeviceId"):
+            storage_data["telemetry.devDeviceId"] = dev_profile["devDeviceId"]
+            storage_data["storage.serviceMachineId"] = dev_profile["devDeviceId"]
+        if dev_profile.get("sqmId"):
+            storage_data["telemetry.sqmId"] = dev_profile["sqmId"]
+
+        write_json_atomic(storage_path, storage_data, indent=2)
+        LOG.info("Updated device fingerprint in %s", storage_path)
+        return storage_backup, True
+
+    def _inject_credentials_into_vscdb(
+        self,
+        vscdb_path: Path,
+        account_row: Dict[str, Any],
+        dev_profile: Dict[str, Any],
+        access_token: str,
+        refresh_token: Optional[str],
+        expiry: int,
+        id_token: Optional[str],
+    ) -> Tuple[Optional[Path], bool]:
+        if not vscdb_path.exists():
+            return None, False
+
+        email = account_row["email"]
+        vscdb_backup = vscdb_path.with_suffix(".vscdb.backup")
+        src_bk = sqlite3.connect(str(vscdb_path), timeout=5.0)
+        try:
+            dst_bk = sqlite3.connect(str(vscdb_backup))
+            try:
+                src_bk.backup(dst_bk)
+            finally:
+                dst_bk.close()
+        finally:
+            src_bk.close()
+
+        state_conn = sqlite3.connect(str(vscdb_path), timeout=5.0)
+        try:
+            s_cur = state_conn.cursor()
+            auth_status = json.dumps({
+                "name": account_row.get("name") or email.split("@")[0],
+                "email": email,
+                "apiKey": access_token,
+            })
+            s_cur.execute(
+                "INSERT INTO ItemTable (key, value) VALUES ('antigravityAuthStatus', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (auth_status,),
+            )
+            s_cur.execute(
+                "INSERT INTO ItemTable (key, value) VALUES ('antigravityOnboarding', 'true') "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+            )
+            if dev_profile.get("devDeviceId"):
+                s_cur.execute(
+                    "INSERT INTO ItemTable (key, value) VALUES ('storage.serviceMachineId', ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (dev_profile["devDeviceId"],),
+                )
+
+            user_status_payload = self.proto.create_minimal_user_status_payload(email)
+            user_status_entry = self.proto.create_unified_state_entry("userStatusSentinelKey", user_status_payload)
+            s_cur.execute(
+                "INSERT INTO ItemTable (key, value) VALUES ('antigravityUnifiedStateSync.userStatus', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (user_status_entry,),
+            )
+
+            oauth_payload = self.proto.create_oauth_info(
+                access_token=access_token,
+                refresh_token=refresh_token,
+                expiry_timestamp=expiry,
+                is_gcp_tos=False,
+                id_token=id_token,
+                email=email,
+            )
+            existing_oauth_row = s_cur.execute(
+                "SELECT value FROM ItemTable WHERE key = 'antigravityUnifiedStateSync.oauthToken'"
+            ).fetchone()
+            if existing_oauth_row and existing_oauth_row[0]:
+                try:
+                    existing_bytes = base64.b64decode(existing_oauth_row[0])
+                    merged = self.proto.replace_unified_topic_entry(
+                        existing_bytes, "oauthTokenInfoSentinelKey", oauth_payload
+                    )
+                    oauth_val = base64.b64encode(merged).decode("ascii")
+                except Exception as e:
+                    LOG.warning("Failed to merge unified oauth state; creating new: %s", e)
+                    oauth_val = self.proto.create_unified_state_entry("oauthTokenInfoSentinelKey", oauth_payload)
+            else:
+                oauth_val = self.proto.create_unified_state_entry("oauthTokenInfoSentinelKey", oauth_payload)
+
+            s_cur.execute(
+                "INSERT INTO ItemTable (key, value) VALUES ('antigravityUnifiedStateSync.oauthToken', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (oauth_val,),
+            )
+            s_cur.execute("DELETE FROM ItemTable WHERE key = 'jetskiStateSync.agentManagerInitState'")
+            state_conn.commit()
+            LOG.info("Successfully injected OAuth tokens and auth status into state.vscdb")
+            return vscdb_backup, True
+        finally:
+            state_conn.close()
+
+    @staticmethod
+    def _mark_cloud_account_active(db_path: Path, account_id: str) -> None:
+        now_ts = int(time.time())
+        db_conn = sqlite3.connect(str(db_path))
+        try:
+            db_conn.execute("UPDATE accounts SET is_active = 0")
+            db_conn.execute(
+                "UPDATE accounts SET is_active = 1, last_used = ? WHERE id = ?",
+                (now_ts, account_id),
+            )
+            db_conn.execute(
+                "INSERT INTO settings (key, value) VALUES ('active_cloud_account.classic', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (json.dumps(account_id),),
+            )
+            db_conn.commit()
+            LOG.info("Updated cloud_accounts.db active state")
+        finally:
+            db_conn.close()
+
+    @staticmethod
+    def _rollback_ide_state(
+        vscdb_path: Optional[Path],
+        vscdb_backup: Optional[Path],
+        vscdb_modified: bool,
+        storage_path: Optional[Path],
+        storage_backup: Optional[Path],
+        storage_modified: bool,
+    ) -> None:
+        if vscdb_modified and vscdb_backup and vscdb_backup.exists() and vscdb_path:
+            try:
+                for sidecar in (Path(f"{vscdb_path}-wal"), Path(f"{vscdb_path}-shm")):
+                    sidecar.unlink(missing_ok=True)
+                shutil.copy2(vscdb_backup, vscdb_path)
+            except Exception:
+                LOG.exception("Failed restoring state.vscdb backup during rollback")
+        if storage_modified and storage_backup and storage_backup.exists() and storage_path:
+            try:
+                shutil.copy2(storage_backup, storage_path)
+            except Exception:
+                LOG.exception("Failed restoring storage.json backup during rollback")
+
     def switch_account(self, account_id_or_email: str, restart_ide: bool = True) -> Dict[str, Any]:
         """Switches the active Antigravity account, applying tokens and device profiles."""
         db_path = self.get_cloud_db_path()
         if not db_path.exists():
             raise FileNotFoundError(f"Accounts DB not found at {db_path}")
 
-        conn = sqlite3.connect(str(db_path))
-        conn.row_factory = sqlite3.Row
-        try:
-            cur = conn.cursor()
-            target = cur.execute(
-                "SELECT * FROM accounts WHERE id = ? OR email = ?",
-                (account_id_or_email, account_id_or_email),
-            ).fetchone()
-            if not target:
-                raise ValueError(f"Account '{account_id_or_email}' not found")
-            account_row = dict(target)
-        finally:
-            conn.close()
-
+        account_row = self._load_account_row(db_path, account_id_or_email)
         email = account_row["email"]
         account_id = account_row["id"]
         vscdb_path, storage_path = self.get_ide_state_paths()
@@ -529,7 +558,6 @@ class AntigravityAccountManager:
             raise FileNotFoundError("Antigravity IDE state database (state.vscdb) not found")
         LOG.info("Switching Antigravity account to %s (%s)...", email, account_id)
 
-        # 1. Refresh OAuth token if necessary
         token_obj = self.refresh_token_if_needed(account_row)
         access_token = token_obj.get("access_token")
         refresh_token = token_obj.get("refresh_token")
@@ -538,183 +566,27 @@ class AntigravityAccountManager:
         if not access_token or not isinstance(access_token, str):
             raise ValueError(f"Refreshed OAuth payload missing valid access_token for {account_row.get('email')}")
 
-        # 2. Check if IDE was running
         was_running = self.is_ide_running()
         if was_running:
             self.kill_ide()
 
-        # 4. Apply device profile (fingerprint) to storage.json
-        dev_profile: Dict[str, Any] = {}
-        if account_row.get("device_profile_json"):
-            try:
-                parsed_dev = json.loads(account_row["device_profile_json"])
-                if isinstance(parsed_dev, dict):
-                    raw_profile = parsed_dev.get("profile")
-                    if isinstance(raw_profile, dict):
-                        dev_profile = raw_profile
-            except Exception:
-                pass
-
-        storage_backup = None
-        vscdb_backup = None
-        storage_modified = False
+        dev_profile = self._extract_device_profile(account_row)
+        storage_backup, storage_modified = self._apply_device_profile_to_storage(storage_path, dev_profile)
+        vscdb_backup: Optional[Path] = None
         vscdb_modified = False
 
-        if storage_path and storage_path.exists():
-            # Backup
-            storage_backup = storage_path.with_suffix(".json.backup")
-            shutil.copy2(storage_path, storage_backup)
-            try:
-                parsed_storage = json.loads(storage_path.read_text(encoding="utf-8"))
-                storage_data = parsed_storage if isinstance(parsed_storage, dict) else {}
-            except json.JSONDecodeError as err:
-                LOG.warning("Corrupt storage.json at %s (%s); resetting to empty dict", storage_path, err)
-                storage_data = {}
-
-            if dev_profile.get("machineId"):
-                storage_data["telemetry.machineId"] = dev_profile["machineId"]
-            if dev_profile.get("macMachineId"):
-                storage_data["telemetry.macMachineId"] = dev_profile["macMachineId"]
-            if dev_profile.get("devDeviceId"):
-                storage_data["telemetry.devDeviceId"] = dev_profile["devDeviceId"]
-                storage_data["storage.serviceMachineId"] = dev_profile["devDeviceId"]
-            if dev_profile.get("sqmId"):
-                storage_data["telemetry.sqmId"] = dev_profile["sqmId"]
-
-            write_json_atomic(storage_path, storage_data, indent=2)
-            storage_modified = True
-            LOG.info("Updated device fingerprint in %s", storage_path)
-
         try:
-            # 5. Inject tokens and auth into state.vscdb
-            if vscdb_path and vscdb_path.exists():
-                # Backup (includes committed WAL frames via sqlite3.backup)
-                vscdb_backup = vscdb_path.with_suffix(".vscdb.backup")
-                src_bk = sqlite3.connect(str(vscdb_path), timeout=5.0)
-                try:
-                    dst_bk = sqlite3.connect(str(vscdb_backup))
-                    try:
-                        src_bk.backup(dst_bk)
-                    finally:
-                        dst_bk.close()
-                finally:
-                    src_bk.close()
-                state_conn = sqlite3.connect(str(vscdb_path), timeout=5.0)
-                try:
-                    s_cur = state_conn.cursor()
-
-                    # A. antigravityAuthStatus
-                    auth_status = json.dumps({
-                        "name": account_row.get("name") or email.split("@")[0],
-                        "email": email,
-                        "apiKey": access_token,
-                    })
-                    s_cur.execute(
-                        "INSERT INTO ItemTable (key, value) VALUES ('antigravityAuthStatus', ?) "
-                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                        (auth_status,),
-                    )
-                    s_cur.execute(
-                        "INSERT INTO ItemTable (key, value) VALUES ('antigravityOnboarding', 'true') "
-                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-                    )
-
-                    # B. storage.serviceMachineId
-                    if dev_profile.get("devDeviceId"):
-                        s_cur.execute(
-                            "INSERT INTO ItemTable (key, value) VALUES ('storage.serviceMachineId', ?) "
-                            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                            (dev_profile["devDeviceId"],),
-                        )
-
-                    # C. antigravityUnifiedStateSync.userStatus
-                    user_status_payload = self.proto.create_minimal_user_status_payload(email)
-                    user_status_entry = self.proto.create_unified_state_entry("userStatusSentinelKey", user_status_payload)
-                    s_cur.execute(
-                        "INSERT INTO ItemTable (key, value) VALUES ('antigravityUnifiedStateSync.userStatus', ?) "
-                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                        (user_status_entry,),
-                    )
-
-                    # D. antigravityUnifiedStateSync.oauthToken
-                    oauth_payload = self.proto.create_oauth_info(
-                        access_token=access_token,
-                        refresh_token=refresh_token,
-                        expiry_timestamp=expiry,
-                        is_gcp_tos=False,
-                        id_token=id_token,
-                        email=email,
-                    )
-                    existing_oauth_row = s_cur.execute(
-                        "SELECT value FROM ItemTable WHERE key = 'antigravityUnifiedStateSync.oauthToken'"
-                    ).fetchone()
-
-                    if existing_oauth_row and existing_oauth_row[0]:
-                        try:
-                            existing_bytes = base64.b64decode(existing_oauth_row[0])
-                            merged = self.proto.replace_unified_topic_entry(
-                                existing_bytes, "oauthTokenInfoSentinelKey", oauth_payload
-                            )
-                            oauth_val = base64.b64encode(merged).decode("ascii")
-                        except Exception as e:
-                            LOG.warning("Failed to merge unified oauth state; creating new: %s", e)
-                            oauth_val = self.proto.create_unified_state_entry("oauthTokenInfoSentinelKey", oauth_payload)
-                    else:
-                        oauth_val = self.proto.create_unified_state_entry("oauthTokenInfoSentinelKey", oauth_payload)
-
-                    s_cur.execute(
-                        "INSERT INTO ItemTable (key, value) VALUES ('antigravityUnifiedStateSync.oauthToken', ?) "
-                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                        (oauth_val,),
-                    )
-
-                    # E. Cleanup old key
-                    s_cur.execute("DELETE FROM ItemTable WHERE key = 'jetskiStateSync.agentManagerInitState'")
-
-                    state_conn.commit()
-                    vscdb_modified = True
-                    LOG.info("Successfully injected OAuth tokens and auth status into state.vscdb")
-                finally:
-                    state_conn.close()
-
-            # 6. Update cloud_accounts.db (mark active)
-            now_ts = int(time.time())
-            db_conn = sqlite3.connect(str(db_path))
-            try:
-                db_conn.execute("UPDATE accounts SET is_active = 0")
-                db_conn.execute(
-                    "UPDATE accounts SET is_active = 1, last_used = ? WHERE id = ?",
-                    (now_ts, account_id),
-                )
-                # Update settings table
-                db_conn.execute(
-                    "INSERT INTO settings (key, value) VALUES ('active_cloud_account.classic', ?) "
-                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    (json.dumps(account_id),),
-                )
-                db_conn.commit()
-                LOG.info("Updated cloud_accounts.db active state")
-            finally:
-                db_conn.close()
+            vscdb_backup, vscdb_modified = self._inject_credentials_into_vscdb(
+                vscdb_path, account_row, dev_profile, access_token, refresh_token, expiry, id_token,
+            )
+            self._mark_cloud_account_active(db_path, account_id)
         except Exception:
-            if vscdb_modified and vscdb_backup and vscdb_backup.exists() and vscdb_path:
-                try:
-                    for sidecar in (
-                        Path(f"{vscdb_path}-wal"),
-                        Path(f"{vscdb_path}-shm"),
-                    ):
-                        sidecar.unlink(missing_ok=True)
-                    shutil.copy2(vscdb_backup, vscdb_path)
-                except Exception:
-                    LOG.exception("Failed restoring state.vscdb backup during rollback")
-            if storage_modified and storage_backup and storage_backup.exists() and storage_path:
-                try:
-                    shutil.copy2(storage_backup, storage_path)
-                except Exception:
-                    LOG.exception("Failed restoring storage.json backup during rollback")
+            self._rollback_ide_state(
+                vscdb_path, vscdb_backup, vscdb_modified,
+                storage_path, storage_backup, storage_modified,
+            )
             raise
 
-        # 7. Relaunch IDE only if requested and it was already running
         restarted = False
         launch_error = None
         if restart_ide and was_running:
@@ -787,6 +659,149 @@ class AntigravityAccountManager:
 
         return bundle
 
+    @staticmethod
+    def _ensure_cloud_tables(conn: sqlite3.Connection) -> None:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS accounts (
+                id TEXT PRIMARY KEY,
+                provider TEXT NOT NULL,
+                email TEXT NOT NULL,
+                name TEXT,
+                avatar_url TEXT,
+                token_json TEXT,
+                quota_json TEXT,
+                device_profile_json TEXT,
+                device_history_json TEXT,
+                created_at INTEGER NOT NULL,
+                last_used INTEGER,
+                status TEXT NOT NULL,
+                status_reason TEXT,
+                is_active INTEGER DEFAULT 0,
+                proxy_url TEXT
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            )
+        """)
+
+    def _reencrypt_existing_linux_accounts(
+        self,
+        conn: sqlite3.Connection,
+        accounts: List[Dict[str, Any]],
+        target_crypto: AntigravityCrypto,
+    ) -> None:
+        imported_ids = {a["id"] for a in accounts if "id" in a}
+        existing_rows = conn.execute("SELECT id, token_json, quota_json FROM accounts").fetchall()
+        for row_id, ex_tok, ex_quota in existing_rows:
+            if row_id in imported_ids:
+                continue
+            new_tok = ex_tok
+            new_quota = ex_quota
+            for attr_val, is_quota in ((ex_tok, False), (ex_quota, True)):
+                if not attr_val:
+                    continue
+                try:
+                    decrypted = self.crypto.decrypt_payload(attr_val)
+                    if decrypted is not None:
+                        reencrypted = target_crypto.encrypt_payload(decrypted)
+                        if is_quota:
+                            new_quota = reencrypted
+                        else:
+                            new_tok = reencrypted
+                except Exception:
+                    pass
+            if new_tok != ex_tok or new_quota != ex_quota:
+                conn.execute(
+                    "UPDATE accounts SET token_json = ?, quota_json = ? WHERE id = ?",
+                    (new_tok, new_quota, row_id),
+                )
+
+    @staticmethod
+    def _resolve_imported_account_payloads(
+        account: Dict[str, Any],
+        source_crypto: AntigravityCrypto,
+        target_crypto: AntigravityCrypto,
+    ) -> Tuple[Any, Any]:
+        token_json = account.get("token_json")
+        quota_json = account.get("quota_json")
+        for field, raw in (("token", token_json), ("quota", quota_json)):
+            decrypted = account.get(f"{field}_decrypted")
+            if decrypted is None and raw and sys.platform == "win32":
+                decrypted = source_crypto.decrypt_payload(raw)
+                if decrypted is None:
+                    raise ValueError(f"Cannot decrypt imported {field} for account {account.get('id')}")
+            if decrypted is not None:
+                encrypted = target_crypto.encrypt_payload(decrypted)
+                if field == "token":
+                    token_json = encrypted
+                else:
+                    quota_json = encrypted
+        return token_json, quota_json
+
+    @staticmethod
+    def _upsert_account_row(
+        conn: sqlite3.Connection,
+        account: Dict[str, Any],
+        token_json: Any,
+        quota_json: Any,
+        is_active_flag: int,
+    ) -> None:
+        conn.execute("""
+            INSERT INTO accounts (
+                id, provider, email, name, avatar_url, token_json, quota_json,
+                device_profile_json, device_history_json, created_at, last_used,
+                status, status_reason, is_active, proxy_url
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                email = excluded.email,
+                token_json = excluded.token_json,
+                quota_json = excluded.quota_json,
+                name = excluded.name,
+                device_profile_json = excluded.device_profile_json,
+                status = excluded.status,
+                last_used = excluded.last_used,
+                is_active = excluded.is_active
+        """, (
+            account["id"], account.get("provider", "google"), account["email"], account.get("name"),
+            account.get("avatar_url"), token_json, quota_json, account.get("device_profile_json"),
+            account.get("device_history_json"), account.get("created_at", int(time.time())),
+            account.get("last_used"), account.get("status", "active"), account.get("status_reason"),
+            is_active_flag, account.get("proxy_url")
+        ))
+
+    @staticmethod
+    def _commit_import_with_master_key_rollback(
+        conn: sqlite3.Connection,
+        master_key_hex: Optional[str],
+    ) -> bool:
+        p_key = Path.home() / ".antigravity-agent" / "master_key.hex"
+        wrote_key = False
+        had_old_key = False
+        old_key_text = ""
+        if master_key_hex and sys.platform != "win32":
+            if p_key.exists():
+                had_old_key = True
+                old_key_text = p_key.read_text(encoding="utf-8")
+            write_text_atomic(p_key, master_key_hex, mode=0o600)
+            wrote_key = True
+
+        try:
+            conn.commit()
+        except Exception:
+            if wrote_key:
+                try:
+                    if had_old_key:
+                        write_text_atomic(p_key, old_key_text, mode=0o600)
+                    else:
+                        p_key.unlink(missing_ok=True)
+                except Exception:
+                    LOG.exception("Failed rolling back master_key.hex after DB commit error")
+            raise
+        return wrote_key
+
     def import_accounts(self, source_path_or_bundle: Any) -> int:
         """Imports accounts from a portable bundle into cloud_accounts.db."""
         if isinstance(source_path_or_bundle, (str, Path)):
@@ -807,135 +822,26 @@ class AntigravityAccountManager:
         conn = sqlite3.connect(str(db_path))
         imported_count = 0
         try:
-            # Ensure tables exist
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS accounts (
-                    id TEXT PRIMARY KEY,
-                    provider TEXT NOT NULL,
-                    email TEXT NOT NULL,
-                    name TEXT,
-                    avatar_url TEXT,
-                    token_json TEXT,
-                    quota_json TEXT,
-                    device_profile_json TEXT,
-                    device_history_json TEXT,
-                    created_at INTEGER NOT NULL,
-                    last_used INTEGER,
-                    status TEXT NOT NULL,
-                    status_reason TEXT,
-                    is_active INTEGER DEFAULT 0,
-                    proxy_url TEXT
-                )
-            """)
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS settings (
-                    key TEXT PRIMARY KEY,
-                    value TEXT NOT NULL
-                )
-            """)
-
+            self._ensure_cloud_tables(conn)
             if master_key_hex and sys.platform != "win32" and target_crypto is not self.crypto:
-                imported_ids = {a["id"] for a in accounts if "id" in a}
-                existing_rows = conn.execute("SELECT id, token_json, quota_json FROM accounts").fetchall()
-                for row_id, ex_tok, ex_quota in existing_rows:
-                    if row_id in imported_ids:
-                        continue
-                    new_tok = ex_tok
-                    new_quota = ex_quota
-                    if ex_tok:
-                        try:
-                            dec_tok = self.crypto.decrypt_payload(ex_tok)
-                            if dec_tok is not None:
-                                new_tok = target_crypto.encrypt_payload(dec_tok)
-                        except Exception:
-                            pass
-                    if ex_quota:
-                        try:
-                            dec_q = self.crypto.decrypt_payload(ex_quota)
-                            if dec_q is not None:
-                                new_quota = target_crypto.encrypt_payload(dec_q)
-                        except Exception:
-                            pass
-                    if new_tok != ex_tok or new_quota != ex_quota:
-                        conn.execute(
-                            "UPDATE accounts SET token_json = ?, quota_json = ? WHERE id = ?",
-                            (new_tok, new_quota, row_id),
-                        )
+                self._reencrypt_existing_linux_accounts(conn, accounts, target_crypto)
 
-            has_active_import = any(bool(a.get("is_active")) for a in accounts)
-            if has_active_import:
+            if any(bool(a.get("is_active")) for a in accounts):
                 conn.execute("UPDATE accounts SET is_active = 0")
 
             seen_active = False
-            for a in accounts:
-                # Re-encrypt tokens with target key before updating instance state
-                token_json = a.get("token_json")
-                quota_json = a.get("quota_json")
-                for field, raw in (("token", token_json), ("quota", quota_json)):
-                    decrypted = a.get(f"{field}_decrypted")
-                    if decrypted is None and raw and sys.platform == "win32":
-                        decrypted = source_crypto.decrypt_payload(raw)
-                        if decrypted is None:
-                            raise ValueError(f"Cannot decrypt imported {field} for account {a.get('id')}")
-                    if decrypted is not None:
-                        encrypted = target_crypto.encrypt_payload(decrypted)
-                        if field == "token":
-                            token_json = encrypted
-                        else:
-                            quota_json = encrypted
-
-                is_active_flag = 1 if (a.get("is_active") and not seen_active) else 0
+            for acc in accounts:
+                token_json, quota_json = self._resolve_imported_account_payloads(
+                    acc, source_crypto, target_crypto,
+                )
+                is_active_flag = 1 if (acc.get("is_active") and not seen_active) else 0
                 if is_active_flag:
                     seen_active = True
 
-                conn.execute("""
-                    INSERT INTO accounts (
-                        id, provider, email, name, avatar_url, token_json, quota_json,
-                        device_profile_json, device_history_json, created_at, last_used,
-                        status, status_reason, is_active, proxy_url
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(id) DO UPDATE SET
-                        email = excluded.email,
-                        token_json = excluded.token_json,
-                        quota_json = excluded.quota_json,
-                        name = excluded.name,
-                        device_profile_json = excluded.device_profile_json,
-                        status = excluded.status,
-                        last_used = excluded.last_used,
-                        is_active = excluded.is_active
-                """, (
-                    a["id"], a.get("provider", "google"), a["email"], a.get("name"),
-                    a.get("avatar_url"), token_json, quota_json, a.get("device_profile_json"),
-                    a.get("device_history_json"), a.get("created_at", int(time.time())),
-                    a.get("last_used"), a.get("status", "active"), a.get("status_reason"),
-                    is_active_flag, a.get("proxy_url")
-                ))
+                self._upsert_account_row(conn, acc, token_json, quota_json, is_active_flag)
                 imported_count += 1
 
-            p_key = Path.home() / ".antigravity-agent" / "master_key.hex"
-            wrote_key = False
-            had_old_key = False
-            old_key_text = ""
-            if master_key_hex and sys.platform != "win32":
-                if p_key.exists():
-                    had_old_key = True
-                    old_key_text = p_key.read_text(encoding="utf-8")
-                write_text_atomic(p_key, master_key_hex, mode=0o600)
-                wrote_key = True
-
-            try:
-                conn.commit()
-            except Exception:
-                if wrote_key:
-                    try:
-                        if had_old_key:
-                            write_text_atomic(p_key, old_key_text, mode=0o600)
-                        else:
-                            p_key.unlink(missing_ok=True)
-                    except Exception:
-                        LOG.exception("Failed rolling back master_key.hex after DB commit error")
-                raise
-
+            wrote_key = self._commit_import_with_master_key_rollback(conn, master_key_hex)
             if wrote_key:
                 self.crypto = target_crypto
         finally:

@@ -694,3 +694,67 @@ def test_switch_account_rollback_cleans_wal_sidecars_and_import_rolls_back_key_o
                 "accounts": [{"id": "a1", "email": "a1@test.com", "token_decrypted": {"access_token": "x"}}],
             })
     assert key_file.read_text(encoding="utf-8") == "00" * 32
+
+
+def test_select_best_account_scores_dynamic_models_and_visible_config(tmp_path, monkeypatch):
+    from core.antigravity_quota import select_best_account
+
+    accounts = [
+        {
+            "id": "acc_future_low",
+            "status": "active",
+            "has_valid_token": True,
+            "has_quota_data": True,
+            "is_forbidden": False,
+            "is_active": False,
+            "last_used": 100,
+            "min_quota": 25,
+            "models_quota": {
+                "gemini-5-nova-xhigh": {"percentage": 25},
+                "gemini-5-nova-lite": {"percentage": 90},
+            },
+        },
+        {
+            "id": "acc_future_high",
+            "status": "active",
+            "has_valid_token": True,
+            "has_quota_data": True,
+            "is_forbidden": False,
+            "is_active": False,
+            "last_used": 100,
+            "min_quota": 80,
+            "models_quota": {
+                "gemini-5-nova-xhigh": {"percentage": 85},
+                "gemini-5-nova-lite": {"percentage": 80},
+            },
+        },
+    ]
+    best = select_best_account(accounts)
+    assert best is not None
+    assert best["id"] == "acc_future_high"
+
+    ag_dir = tmp_path / ".antigravity-agent"
+    ag_dir.mkdir(parents=True, exist_ok=True)
+    (ag_dir / "gui_config.json").write_text(
+        json.dumps({"model_visibility": {"gemini-5-nova-xhigh": True, "gemini-5-nova-lite": False}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("core.antigravity_switcher.Path.home", lambda: tmp_path)
+    mgr = AntigravityAccountManager.__new__(AntigravityAccountManager)
+    assert mgr.get_visible_models() == ["gemini-5-nova-xhigh"]
+
+    mgr.list_accounts = MagicMock(return_value=[
+        {
+            **accounts[0],
+            "min_quota": 50,
+            "models_quota": {"gemini-5-nova-xhigh": {"percentage": 50}, "gemini-5-nova-lite": {"percentage": 100}},
+        },
+        {
+            **accounts[1],
+            "min_quota": 70,
+            "models_quota": {"gemini-5-nova-xhigh": {"percentage": 95}, "gemini-5-nova-lite": {"percentage": 70}},
+        },
+    ])
+    best_mgr = mgr.find_best_account()
+    assert best_mgr is not None
+    assert best_mgr["id"] == "acc_future_high"

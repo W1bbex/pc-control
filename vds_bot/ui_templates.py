@@ -4,6 +4,7 @@
 import html
 import logging
 import math
+import re
 
 from .ui_icons import DEFAULT_PLAYER_ICONS, ICONS
 from .ui_markups import UiMarkupsMixin
@@ -23,6 +24,84 @@ def _safe_finite_float(val, default=0.0):
 
 def _safe_emoji_attr(val):
     return html.escape(str(val), quote=True)
+
+
+def _format_model_family_label(model_id, entry):
+    """Derive readable family label from model display_name or model slug."""
+    raw_name = entry.get("name")
+    if raw_name:
+        cleaned = re.sub(
+            r"\s*\((?:XHigh|High|Medium|Low|Extra Low|Thinking|Tiered)\)\s*$",
+            "",
+            str(raw_name).strip(),
+            flags=re.IGNORECASE,
+        ).strip()
+        return cleaned or str(model_id)
+
+    slug = str(model_id).strip()
+    stripped = re.sub(
+        r"-(?:xhigh|high|medium|low|extra-low|tiered|thinking)$",
+        "",
+        slug,
+        flags=re.IGNORECASE,
+    )
+    if "-" in stripped:
+        tokens = [
+            tok.upper() if tok in ("ai", "gpt", "oss") else (tok if any(c.isdigit() for c in tok) else tok.capitalize())
+            for tok in stripped.split("-")
+            if tok
+        ]
+        if tokens:
+            return " ".join(tokens)
+    return slug
+
+
+def _summarize_model_quotas(quotas, limit=4):
+    """Group per-tier model entries into deduplicated family summaries without hardcoded names."""
+    if not isinstance(quotas, dict) or not quotas:
+        return []
+
+    families = {}
+    for model_id, entry in quotas.items():
+        if not isinstance(entry, dict):
+            continue
+        family = _format_model_family_label(model_id, entry)
+        raw_pct = entry.get("percentage")
+        pct = 0 if raw_pct is None else raw_pct
+        pct_num = _safe_finite_float(pct, 0.0)
+
+        # Keep the original first-seen entry order for stable custom/synthetic tests,
+        # while aggregating lowest percentage per family.
+        if family not in families:
+            lower_fam = f"{family} {model_id}".lower()
+            is_secondary = any(tag in lower_fam for tag in ("lite", "image", "banana", "sonar", "agent"))
+            version_nums = tuple(int(n) for n in re.findall(r"\d+", family)[:3])
+            has_explicit_name = bool(entry.get("name"))
+            families[family] = {
+                "label": family,
+                "pct": pct,
+                "pct_num": pct_num,
+                "is_secondary": is_secondary,
+                "has_explicit_name": has_explicit_name,
+                "version_nums": version_nums,
+            }
+        else:
+            if pct_num < families[family]["pct_num"]:
+                families[family]["pct"] = pct
+                families[family]["pct_num"] = pct_num
+
+    entries = list(families.values())
+    if any(item["version_nums"] for item in entries) and len(entries) > limit:
+        entries.sort(
+            key=lambda item: (
+                not item["is_secondary"],
+                item["has_explicit_name"],
+                item["version_nums"],
+                item["label"],
+            ),
+            reverse=True,
+        )
+    return [(item["label"], item["pct"]) for item in entries[:limit]]
 
 
 class UiTemplatesMixin(UiMarkupsMixin):
@@ -488,32 +567,7 @@ class UiTemplatesMixin(UiMarkupsMixin):
         quotas = active.get("models_quota", {})
         if quotas:
             lines.append("<b>Остаток квот активного аккаунта:</b>")
-            # Highlight key models (modern Antigravity families + legacy fallbacks)
-            model_groups = [
-                (("gemini-4-hydrogen-xhigh", "gemini-4-hydrogen-high", "gemini-4-hydrogen-medium"), "Gemini 4 Hydrogen"),
-                (("gemini-4-argon-high", "gemini-4-argon-medium", "gemini-4-argon-low"), "Gemini 4 Argon"),
-                (("claude-opus-5-5-high", "claude-opus-5-5-medium", "claude-opus-4-6-thinking"), "Claude Opus"),
-                (("claude-sonnet-5-5-high", "claude-sonnet-5-5-medium", "claude-sonnet-4-6"), "Claude Sonnet"),
-                (("gemini-3.8-flash-high", "gemini-3.8-flash-medium"), "Gemini 3.8 Flash"),
-                (("gemini-3.1-pro-high",), "Gemini 3.1 Pro"),
-                (("gemini-3.7-flash-high",), "Gemini 3.7 Flash"),
-                (("gemini-3.5-flash-low",), "Gemini 3.5 Flash"),
-                (("gemini-3.1-flash-lite",), "Flash Lite"),
-            ]
-            items = []
-            for keys, label in model_groups:
-                matched_key = next((k for k in keys if k in quotas), None)
-                if matched_key is not None:
-                    raw_pct = quotas[matched_key].get("percentage")
-                    pct = 0 if raw_pct is None else raw_pct
-                    items.append((label, pct))
-                if len(items) >= 4:
-                    break
-            if not items:
-                # Fallback to any models
-                for k, v in list(quotas.items())[:4]:
-                    raw_pct = v.get("percentage")
-                    items.append((v.get("name", k), 0 if raw_pct is None else raw_pct))
+            items = _summarize_model_quotas(quotas, limit=4)
 
             for i, (m_label, pct) in enumerate(items):
                 prefix = "└" if i == len(items) - 1 else "├"

@@ -551,3 +551,29 @@ def test_chart_render_state_initializes_real_lock_for_magicmock_app():
     lock, slots = _get_chart_render_state(mock_app)
     assert isinstance(lock, _LOCK_TYPES)
     assert isinstance(slots, dict)
+
+
+def test_antigravity_card_summarizes_dynamic_model_families():
+    from vds_bot.ui_templates import UiTemplatesMixin
+
+    tmpl = UiTemplatesMixin()
+    text = tmpl.antigravity_card_text({
+        "accounts": [{"id": "a1", "email": "u@example.com", "is_active": True}],
+        "active": {
+            "name": "User",
+            "email": "u@example.com",
+            "models_quota": {
+                "gemini-4-neon-xhigh": {"name": "Gemini 4 Neon (XHigh)", "percentage": 90},
+                "gemini-4-neon-high": {"name": "Gemini 4 Neon (High)", "percentage": 75},
+                "gemini-4-carbon-high": {"name": "Gemini 4 Carbon (High)", "percentage": 88},
+                "claude-opus-5-5-high": {"name": "Claude Opus 5.5 (High)", "percentage": 60},
+                "gemini-3.1-flash-lite": {"name": "Gemini 3.1 Flash Lite", "percentage": 100},
+                "gemini-nano-banana-3": {"name": "Nano Banana 3", "percentage": 100},
+            },
+        },
+        "is_running": True,
+    })
+    assert "Gemini 4 Neon: <b>75%</b>" in text
+    assert "Gemini 4 Carbon: <b>88%</b>" in text
+    assert "Claude Opus 5.5: <b>60%</b>" in text
+    assert "(XHigh)" not in text
