@@ -172,7 +172,9 @@ def test_system_agent_exits_when_mqtt_config_invalid(tmp_path, monkeypatch):
 
     bad_port_cfg = tmp_path / "bad_port.json"
     bad_port_cfg.write_text(json.dumps({"mqtt": {"host": "127.0.0.1", "port": 70000}}), encoding="utf-8")
-    with patch.object(boot_agent, "CONFIG_PATH", bad_port_cfg):
+    with monkeypatch.context() as env:
+        env.delenv("MQTT_PORT", raising=False)
+        env.setattr(boot_agent, "CONFIG_PATH", bad_port_cfg)
         with pytest.raises(SystemExit) as exc_info2:
             boot_agent.SystemAgent()
         assert exc_info2.value.code == 1

@@ -19,6 +19,14 @@ ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
+# Prevent module-level ensure_env_loaded() calls during pytest collection from leaking host .env into os.environ.
+try:
+    import core.runtime_config as _preloaded_runtime_cfg
+
+    _preloaded_runtime_cfg._ENV_LOADED = True
+except Exception:
+    pass
+
 # Pytest 9.x cleanup_dead_symlinks() stats Windows junctions like pytest-current, which raises WinError 5 here.
 if sys.platform == "win32":
     try:
@@ -47,8 +55,19 @@ if sys.platform == "win32":
 
 @pytest.fixture(autouse=True)
 def _isolate_vds_runtime_state(tmp_path, monkeypatch):
-    monkeypatch.delenv("MQTT_HMAC_SECRET", raising=False)
-    monkeypatch.delenv("MQTT_REQUIRE_HMAC", raising=False)
+    for var in (
+        "MQTT_HMAC_SECRET",
+        "MQTT_REQUIRE_HMAC",
+        "MQTT_HOST",
+        "MQTT_PORT",
+        "MQTT_FALLBACK_IP",
+        "MQTT_USERNAME",
+        "MQTT_PASSWORD",
+        "WINDOWS_PASSWORD",
+        "API_HOSTS_IP",
+        "API_HOSTS_DOMAIN",
+    ):
+        monkeypatch.delenv(var, raising=False)
 
     runtime_cfg = sys.modules.get("core.runtime_config")
     if runtime_cfg is None:
@@ -68,6 +87,8 @@ def _isolate_vds_runtime_state(tmp_path, monkeypatch):
     monkeypatch.setenv("STATE_PATH", str(bot_state))
     monkeypatch.setenv("BOT_LOCK_PATH", str(bot_lock))
     monkeypatch.setenv("TELEMETRY_HISTORY_DB_PATH", str(history_db))
+    monkeypatch.setenv("PROGRAMDATA", str(tmp_path / "ProgramData"))
+    monkeypatch.setenv("ALLUSERSPROFILE", str(tmp_path / "ProgramData"))
 
     for mod_name in ("vds_bot.power_flow", "power_flow"):
         mod = sys.modules.get(mod_name)
