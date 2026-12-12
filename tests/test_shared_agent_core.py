@@ -719,3 +719,27 @@ def test_system_and_desktop_agents_enforce_hmac_when_configured(monkeypatch):
     d._aux_executor = None
     err_payload = json.loads(d.mqtt.publish.call_args.kwargs["payload"])
     assert err_payload["error"] == "missing_signature"
+
+
+def test_windows_agents_read_mqtt_port_from_env_and_reject_invalid(tmp_path, monkeypatch):
+    import json
+
+    import agent as desktop_agent_mod
+
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(json.dumps({"mqtt": {"host": "broker.test", "port": 8883}}), encoding="utf-8")
+
+    monkeypatch.setattr(desktop_agent_mod, "ensure_env_loaded", lambda: None)
+    monkeypatch.setenv("MQTT_PORT", "18883")
+    desktop_cfg = desktop_agent_mod.load_agent_config(cfg_path)
+    assert desktop_cfg["mqtt"]["port"] == 18883
+
+    monkeypatch.setattr(boot_agent, "ensure_env_loaded", lambda: None)
+    monkeypatch.setattr(boot_agent, "validate_hmac_configuration", lambda: None)
+    monkeypatch.setattr(boot_agent, "CONFIG_PATH", cfg_path)
+    sa = boot_agent.SystemAgent()
+    assert sa.config["mqtt"]["port"] == 18883
+
+    monkeypatch.setenv("MQTT_PORT", "not-a-port")
+    with pytest.raises(SystemExit):
+        boot_agent.SystemAgent()

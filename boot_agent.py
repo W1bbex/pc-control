@@ -88,6 +88,11 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
         mqtt_host = os.getenv("MQTT_HOST")
         if mqtt_host:
             _ensure_section("mqtt")["host"] = mqtt_host
+        mqtt_port_env = os.getenv("MQTT_PORT")
+        if mqtt_port_env is not None and mqtt_port_env.strip():
+            raw_port = mqtt_port_env.strip()
+            parsed_port = int(raw_port) if (raw_port.isascii() and raw_port.isdigit() and 1 <= int(raw_port) <= 65535) else raw_port
+            _ensure_section("mqtt")["port"] = parsed_port
         mqtt_fallback_ip = os.getenv("MQTT_FALLBACK_IP")
         if mqtt_fallback_ip:
             _ensure_section("mqtt")["fallback_ip"] = mqtt_fallback_ip
