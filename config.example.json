@@ -41,6 +41,7 @@
     ],
     "Happ": "C:\\Program Files\\FlyFrogLLC\\Happ\\Happ.exe",
     "INCY": "C:\\Program Files\\INCY\\incy.exe",
+    "Яндекс Музыка": "%LOCALAPPDATA%\\Programs\\YandexMusic\\Яндекс Музыка.exe",
     "Antigravity": "%LOCALAPPDATA%\\Programs\\antigravity\\Antigravity.exe",
     "Cursor": "%LOCALAPPDATA%\\Programs\\cursor\\Cursor.exe",
     "ChatGPT": "%LOCALAPPDATA%\\Microsoft\\WindowsApps\\chatgpt-desktop.exe",
@@ -54,6 +55,25 @@
           "verification": {
             "type": "process_name",
             "targets": ["telegram.exe"]
+          }
+        },
+        {
+          "id": "yandex_music",
+          "label": "🎵 Яндекс Музыка",
+          "command": ["%LOCALAPPDATA%\\Programs\\YandexMusic\\Яндекс Музыка.exe"],
+          "required": false,
+          "verification": {
+            "type": "process_name",
+            "targets": ["яндекс музыка.exe", "yandexmusic.exe"]
+          }
+        },
+        {
+          "id": "vpn",
+          "label": "🛡️ VPN",
+          "command": ["C:\\Program Files\\INCY\\incy.exe"],
+          "required": true,
+          "verification": {
+            "type": "vpn"
           }
         },
         {
