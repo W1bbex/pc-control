@@ -14,13 +14,23 @@ from scripts.restore_release import restore_release
 
 
 def _require_symlinks(tmp_path):
-    probe = tmp_path / ".symlink_probe"
+    target = tmp_path / ".symlink_probe_target"
+    probe_a = tmp_path / ".symlink_probe_a"
+    probe_b = tmp_path / ".symlink_probe_b"
+    target.mkdir(exist_ok=True)
     try:
-        probe.symlink_to("releases")
+        probe_a.symlink_to(target.name)
+        probe_b.symlink_to(target.name)
+        os.replace(probe_b, probe_a)
     except OSError:
-        pytest.skip("OS symlink privilege unavailable on host")
+        pytest.skip("Atomic POSIX symlink replacement unavailable on host")
     finally:
-        probe.unlink(missing_ok=True)
+        probe_a.unlink(missing_ok=True)
+        probe_b.unlink(missing_ok=True)
+        try:
+            target.rmdir()
+        except OSError:
+            pass
 
 
 def make_release(base, name="old", files=None):
