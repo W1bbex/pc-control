@@ -743,3 +743,24 @@ def test_windows_agents_read_mqtt_port_from_env_and_reject_invalid(tmp_path, mon
     monkeypatch.setenv("MQTT_PORT", "not-a-port")
     with pytest.raises(SystemExit):
         boot_agent.SystemAgent()
+
+
+def test_hosts_update_preserves_sibling_hostnames_and_comments(tmp_path, monkeypatch):
+    from system.process_manager import ProcessManagerMixin
+
+    hosts_dir = tmp_path / "System32" / "drivers" / "etc"
+    hosts_dir.mkdir(parents=True)
+    hosts_file = hosts_dir / "hosts"
+    hosts_file.write_text("10.0.0.1 sibling.local mqtt.example.test # keep comment\n", encoding="utf-8")
+
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    monkeypatch.setenv("API_HOSTS_IP", "203.0.113.10")
+    monkeypatch.setenv("API_HOSTS_DOMAIN", "mqtt.example.test")
+
+    pm = ProcessManagerMixin()
+    pm.config = {}
+    pm._ensure_hosts_mapping()
+
+    lines = hosts_file.read_text(encoding="utf-8").splitlines()
+    assert lines[0] == "10.0.0.1 sibling.local # keep comment"
+    assert lines[1] == "203.0.113.10 mqtt.example.test # pc-control direct"

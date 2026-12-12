@@ -87,7 +87,8 @@ class ProcessManagerMixin:
             found = False
             updated = False
             for i, line in enumerate(lines):
-                code_part = line.split("#", 1)[0].strip()
+                raw_code, has_comment, comment_body = line.partition("#")
+                code_part = raw_code.strip()
                 if not code_part:
                     continue
                 parts = code_part.split()
@@ -97,10 +98,13 @@ class ProcessManagerMixin:
                 if target_domain_l in aliases:
                     found = True
                     if parts[0] != target_ip:
+                        comment_suffix = f" # {comment_body.strip()}" if has_comment and comment_body.strip() else ""
                         if len(parts) == 2:
-                            lines[i] = f"{target_ip} {target_domain} # pc-control direct"
+                            lines[i] = f"{target_ip} {target_domain}{comment_suffix or ' # pc-control direct'}"
                         else:
-                            lines[i] = f"{target_ip} {' '.join(parts[1:])} # pc-control direct"
+                            remaining_aliases = [alias for alias in parts[1:] if alias.lower() != target_domain_l]
+                            lines[i] = f"{parts[0]} {' '.join(remaining_aliases)}{comment_suffix}"
+                            lines.append(f"{target_ip} {target_domain} # pc-control direct")
                         updated = True
                     break
 
