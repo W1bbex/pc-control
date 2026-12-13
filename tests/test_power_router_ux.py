@@ -321,7 +321,7 @@ def test_power_router_emergency_sets_selecting_mode_and_schedule_error_edits_mes
     assert ui.send_message.call_args.kwargs.get("message_id") == 777
 
 
-def test_unreachable_power_on_requires_explicit_confirmation_across_ui_and_router():
+def test_unreachable_power_on_shows_standard_power_on_and_startup_options():
     from vds_bot.ui_markups import UiMarkupsMixin
 
     ui = DummyUi()
@@ -334,13 +334,12 @@ def test_unreachable_power_on_requires_explicit_confirmation_across_ui_and_route
     )
 
     main_kb = markups.main_menu_markup(pc_state=unreach_state)["inline_keyboard"]
-    assert main_kb[-1][0]["callback_data"] == "power_menu"
-    assert "power_on" not in [b["callback_data"] for row in main_kb for b in row]
+    assert main_kb[-1][0]["callback_data"] == "power_on"
+    assert main_kb[-1][0]["text"] == "Включить ПК"
 
     power_kb = markups.power_menu_markup(pc_state=unreach_state)["inline_keyboard"]
     power_cbs = [b["callback_data"] for row in power_kb for b in row]
-    assert "power_on" not in power_cbs
-    assert "power_on_force" in power_cbs
+    assert "power_on" in power_cbs
     assert "emergency_power_off" in power_cbs
 
     app = DummySchedulerApp(ui)
@@ -350,26 +349,14 @@ def test_unreachable_power_on_requires_explicit_confirmation_across_ui_and_route
     app.mqtt.esp_status = "online"
     app.mqtt.health.evaluate_pc_state = lambda _age=None: unreach_state
 
-    for cb, expected_confirm in (
-        ("power_on", "power_force_confirm:plain"),
-        ("power_on_force", "power_force_confirm:plain"),
-        ("power_start:happ", "power_force_confirm:happ"),
-        ("power_start_game:minecraft:happ", "power_force_game:minecraft:happ"),
-    ):
-        assert route_power_callback(app, cb, chat_id=101, message_id=77, callback_id=f"cb-{cb}") is True
-        app.power_flow.start_power_on.assert_not_called()
-        sent_text, sent_markup, sent_mid = ui.sent[-1][1], ui.sent[-1][2], ui.sent[-1][3]
-        assert sent_mid == 77
-        assert "Состояние ПК неизвестно" in sent_text
-        assert expected_confirm in [b["callback_data"] for row in sent_markup["inline_keyboard"] for b in row]
+    assert route_power_callback(app, "power_on", chat_id=101, message_id=77, callback_id="cb-on") is True
+    assert ui.sent[-1][3] == 77
+    assert "Включение ПК" in ui.sent[-1][1]
+    assert ui.sent[-1][2] == ui.startup_options_markup(power_on=True)
 
-    assert route_power_callback(app, "power_force_confirm:happ", chat_id=101, message_id=77, callback_id="cb-ok1") is True
-    app.power_flow.start_power_on.assert_called_once_with(
-        101, message_id=77, allow_unreachable=True, vpn="happ", game=None,
-    )
+    assert route_power_callback(app, "power_start:happ", chat_id=101, message_id=77, callback_id="cb-happ") is True
+    app.power_flow.start_power_on.assert_called_once_with(101, message_id=77, vpn="happ", game=None)
 
     app.power_flow.start_power_on.reset_mock()
-    assert route_power_callback(app, "power_force_game:minecraft:happ", chat_id=101, message_id=78, callback_id="cb-ok2") is True
-    app.power_flow.start_power_on.assert_called_once_with(
-        101, message_id=78, allow_unreachable=True, vpn="happ", game="minecraft",
-    )
+    assert route_power_callback(app, "power_start_game:minecraft:happ", chat_id=101, message_id=78, callback_id="cb-game") is True
+    app.power_flow.start_power_on.assert_called_once_with(101, message_id=78, vpn="happ", game="minecraft")

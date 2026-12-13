@@ -482,7 +482,7 @@ def test_retained_and_stale_graceful_shutdown_do_not_reset_newer_flows(tmp_path,
     assert "Перезагрузка отклонена" in ui.send_message.call_args[0][1]
 
 
-def test_start_power_on_rejects_unreachable_without_explicit_override(tmp_path, monkeypatch):
+def test_start_power_on_allows_unreachable_when_esp_online(tmp_path, monkeypatch):
     import vds_bot.power_flow as pf_mod
 
     monkeypatch.setattr(pf_mod, "FLOW_STATE_PATH", tmp_path / "flow_state.json")
@@ -500,11 +500,5 @@ def test_start_power_on_rejects_unreachable_without_explicit_override(tmp_path, 
     flow = PowerFlowManager(ui, mqtt)
     flow.start_power_on(12345, message_id=55)
 
-    assert flow.stage == PowerFlowStage.IDLE
-    mqtt.publish_esp_action.assert_not_called()
-    assert "Состояние ПК неизвестно" in ui.send_message.call_args[0][1]
-    assert ui.send_message.call_args.kwargs.get("message_id") == 55
-
-    flow.start_power_on(12345, message_id=55, allow_unreachable=True)
     assert flow.stage == PowerFlowStage.POWERING_ON
     assert mqtt.publish_esp_action.call_args_list[0].args == ("PRESS",)
