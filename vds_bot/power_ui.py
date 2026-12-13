@@ -233,3 +233,46 @@ def get_ag_timeout_card(action_kind: str, has_message_id: bool, back_button_fn) 
 def get_activity_timeout_card(back_button_fn) -> Tuple[str, Dict[str, Any]]:
     text = "⏱ <b>Desktop-агент не прислал статистику активности вовремя.</b>"
     return text, back_markup(back_button_fn, "menu")
+
+
+def render_launch_card(
+    ui: Any,
+    *,
+    stage: str,
+    elapsed: int,
+    session_status: str,
+    system_status: str,
+    target_mode: Optional[str],
+    target_detail: Optional[str],
+    target_label: Optional[str],
+    unlock_attempts: int,
+    win_elapsed: Optional[int],
+    logon_elapsed: Optional[int],
+    unlocked_elapsed: Optional[int],
+    is_delayed: bool,
+    auto_game: bool,
+    auto_workspace: bool,
+) -> Tuple[str, Dict[str, Any]]:
+    """Build text and inline markup for the active power/unlock progress card."""
+    if hasattr(ui, "launch_card_text") and hasattr(ui, "launch_card_markup"):
+        text = ui.launch_card_text(
+            stage=stage,
+            elapsed_seconds=elapsed,
+            session_status=session_status,
+            system_status=system_status,
+            target_mode=target_mode,
+            target_detail=target_detail,
+            unlock_attempts=unlock_attempts,
+            win_online_elapsed=win_elapsed,
+            logon_ready_elapsed=logon_elapsed,
+            unlocked_elapsed=unlocked_elapsed,
+            is_delayed=is_delayed,
+        )
+        markup = ui.launch_card_markup(
+            stage=stage,
+            target_mode=target_mode,
+            target_label=target_label,
+            show_emergency=is_delayed,
+        )
+        return text, markup
+    return "<b>ПК запускается...</b>", get_unlocking_markup(auto_game=auto_game, auto_workspace=auto_workspace)

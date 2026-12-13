@@ -3,6 +3,7 @@
 
 Provides:
 - PowerFlowStage state enumeration.
+- PowerFlowState typed dataclass with dict serialization.
 - Atomic file-based state serialization to flow_state.json.
 - TTL expiration checking and state validation.
 """
@@ -13,6 +14,7 @@ import json
 import logging
 import os
 import threading
+from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -39,6 +41,69 @@ def coerce_optional_int_id(value: Any) -> Optional[int]:
     if isinstance(value, str) and value.isdigit():
         return int(value)
     return None
+
+
+@dataclass
+class PowerFlowState:
+    """Typed runtime state for PowerFlowManager flows."""
+
+    flow_id: Optional[str] = None
+    chat_id: Optional[int] = None
+    stage: str = PowerFlowStage.IDLE
+    message_id: Optional[int] = None
+    created_at: float = 0.0
+    expires_at: float = 0.0
+    unlock_attempts: int = 0
+    pending_unlock_command_id: Optional[str] = None
+    pending_unlock_sent_at: float = 0.0
+    active_workspace_id: Optional[str] = None
+    workspace_card_msg_id: Optional[int] = None
+    workspace_cancelled: bool = False
+    auto_launch_workspace: bool = False
+    auto_launch_game: bool = False
+    target_game: Optional[str] = None
+    target_game_vpn: Optional[str] = None
+    target_workspace_vpn: Optional[str] = None
+    reboot_with_unlock: bool = False
+    reboot_started_at: float = 0.0
+    reboot_offline_detected: bool = False
+    reboot_cmd_id: Optional[str] = None
+    reboot_initial_boot_id: Optional[str] = None
+    last_card_update_at: float = 0.0
+    win_online_at: Optional[float] = None
+    logon_ready_at: Optional[float] = None
+    unlocked_at: Optional[float] = None
+    selecting_mode: bool = False
+
+    def to_dict(self) -> Dict[str, Any]:
+        return build_flow_snapshot(self)
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> PowerFlowState:
+        raw_boot_id = data.get("reboot_initial_boot_id")
+        return cls(
+            flow_id=data.get("flow_id"),
+            chat_id=data.get("chat_id"),
+            stage=data.get("stage", PowerFlowStage.IDLE),
+            message_id=data.get("message_id"),
+            created_at=float(data.get("created_at", 0) or 0.0),
+            expires_at=float(data.get("expires_at", 0) or 0.0),
+            unlock_attempts=int(data.get("unlock_attempts", 0) or 0),
+            active_workspace_id=data.get("active_workspace_id"),
+            auto_launch_workspace=bool(data.get("auto_launch_workspace", False)),
+            auto_launch_game=bool(data.get("auto_launch_game", False)),
+            target_game=data.get("target_game"),
+            target_game_vpn=data.get("target_game_vpn"),
+            target_workspace_vpn=data.get("target_workspace_vpn"),
+            reboot_with_unlock=bool(data.get("reboot_with_unlock", False)),
+            reboot_started_at=float(data.get("reboot_started_at", 0.0) or 0.0),
+            reboot_offline_detected=bool(data.get("reboot_offline_detected", False)),
+            reboot_cmd_id=data.get("reboot_cmd_id"),
+            reboot_initial_boot_id=raw_boot_id if isinstance(raw_boot_id, str) and raw_boot_id else None,
+        )
+
+
+FLOW_STATE_FIELD_NAMES = tuple(f.name for f in fields(PowerFlowState))
 
 
 def build_flow_snapshot(flow: Any) -> Dict[str, Any]:
