@@ -201,6 +201,147 @@ def log(msg):
     except Exception:
         pass
 
+def _send_vk(vk, delay=0.08):
+    scan = user32.MapVirtualKeyW(vk, 0)
+    user32.keybd_event(vk, scan, 0, 0)
+    time.sleep(delay)
+    user32.keybd_event(vk, scan, 2, 0)
+    time.sleep(delay)
+
+
+def _get_desktop_name(hdesk):
+    if not hdesk:
+        return "unknown"
+    name_buf = ctypes.create_unicode_buffer(256)
+    needed = wintypes.DWORD()
+    if user32.GetUserObjectInformationW(hdesk, 2, name_buf, ctypes.sizeof(name_buf), ctypes.byref(needed)):
+        return name_buf.value
+    return "unknown"
+
+
+def _open_input_desktop():
+    return user32.OpenInputDesktop(0, False, 0x01FF) or user32.OpenInputDesktop(0, False, 0x0100)
+
+
+def _get_input_desktop_name():
+    hdesk = user32.OpenInputDesktop(0, False, 0x0100) or user32.OpenInputDesktop(0, False, 0x01FF)
+    if not hdesk:
+        return "unknown"
+    try:
+        return _get_desktop_name(hdesk)
+    finally:
+        user32.CloseDesktop(hdesk)
+
+
+def _wake_display_and_dismiss_curtain():
+    user32.mouse_event(0x0001, 2, 2, 0, 0)
+    time.sleep(0.03)
+    user32.mouse_event(0x0001, -2, -2, 0, 0)
+    time.sleep(0.05)
+    _send_vk(0x20, 0.08)
+    time.sleep(0.05)
+    user32.mouse_event(0x0002, 0, 0, 0, 0)
+    time.sleep(0.03)
+    user32.mouse_event(0x0004, 0, 0, 0, 0)
+
+
+def _wait_for_winlogon_desktop(initial_name: str) -> str:
+    if initial_name == "Winlogon":
+        log("Winlogon credential window is already active. Skipping wake-up key.")
+        time.sleep(0.2)
+        return "Winlogon"
+
+    log("Waking screen and dismissing lock curtain via mouse move + click + SPACE...")
+    _wake_display_and_dismiss_curtain()
+    deadline = time.time() + 5.0
+    last_wake = time.time()
+    new_desk = initial_name
+    while time.time() < deadline:
+        time.sleep(0.15)
+        if _get_input_desktop_name() == "Winlogon":
+            new_desk = "Winlogon"
+            break
+        if time.time() - last_wake >= 1.0:
+            last_wake = time.time()
+            _wake_display_and_dismiss_curtain()
+    log(f"Desktop after wait: {new_desk}")
+    return new_desk
+
+
+def _switch_to_winlogon_handle(prev_hdesk):
+    hdesk_win = _open_input_desktop()
+    if not hdesk_win:
+        log("Failed to open Winlogon input desktop before typing password. Aborting!")
+        sys.exit(2)
+    win_desk_name = _get_desktop_name(hdesk_win)
+    if win_desk_name != "Winlogon":
+        log(f"Re-opened input desktop is {win_desk_name} (not Winlogon). Aborting!")
+        user32.CloseDesktop(hdesk_win)
+        sys.exit(2)
+    attached_win = bool(user32.SetThreadDesktop(hdesk_win))
+    log(f"Attached to Winlogon desktop: {attached_win}")
+    if not attached_win:
+        log("SetThreadDesktop(Winlogon) failed before typing password. Aborting!")
+        user32.CloseDesktop(hdesk_win)
+        sys.exit(2)
+    if prev_hdesk and prev_hdesk != hdesk_win:
+        try:
+            user32.CloseDesktop(prev_hdesk)
+        except Exception as exc:
+            log(f"Closing previous desktop skipped: {exc}")
+    return hdesk_win
+
+
+def _read_unlock_password() -> str:
+    password = os.getenv("WINDOWS_PASSWORD")
+    if not password and CONFIG_PATH.exists():
+        try:
+            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+                password = json.load(f).get("unlock", {}).get("password")
+        except Exception as e:
+            log(f"Failed to read config.json: {e}")
+    if not password:
+        raise RuntimeError("Unlock password is not configured")
+    return str(password)
+
+
+def _clear_and_type_password(password: str) -> None:
+    log("Clearing input field via Ctrl+A and Backspace...")
+    ctrl_scan = user32.MapVirtualKeyW(0x11, 0)
+    user32.keybd_event(0x11, ctrl_scan, 0, 0)
+    time.sleep(0.02)
+    _send_vk(0x41, 0.04)
+    user32.keybd_event(0x11, ctrl_scan, 2, 0)
+    time.sleep(0.04)
+    for _ in range(15):
+        _send_vk(0x08, 0.02)
+
+    hkl = None
+    try:
+        hkl = _switch_layout_us_english()
+    except Exception as exc:
+        log(f"Layout switch skipped: {exc}")
+
+    if user32.GetKeyState(0x14) & 1:
+        log("CapsLock is active! Disabling CapsLock to prevent password case inversion...")
+        _send_vk(0x14, 0.04)
+        time.sleep(0.05)
+
+    time.sleep(0.1)
+    log("Typing password...")
+    for ch in password:
+        try:
+            type_character(ch, hkl=hkl)
+        except ValueError as err:
+            log(f"{err}. Aborting typing to prevent lockout!")
+            sys.exit(1)
+
+    time.sleep(0.2)
+    log("Pressing ENTER")
+    _send_vk(0x0D, 0.06)
+    log("Finished typing successfully")
+
+
 def run_unlock():
     hdesk_in = None
     hdesk_orig = None
@@ -209,190 +350,33 @@ def run_unlock():
         try:
             hdesk_orig = user32.GetThreadDesktop(kernel32.GetCurrentThreadId())
         except Exception:
-            pass
+            hdesk_orig = None
 
         pid = kernel32.GetCurrentProcessId()
         session_id = ctypes.c_uint32()
         kernel32.ProcessIdToSessionId(pid, ctypes.byref(session_id))
 
-        # OS-level global mutex to prevent concurrent type_password execution
         mutex = kernel32.CreateMutexW(None, True, "Global\\W1bbexPCControlTypePasswordMutex")
         mutex_err = ctypes.get_last_error()
-        if not mutex or mutex_err == 183:  # NULL handle (e.g. ERROR_ACCESS_DENIED) or ERROR_ALREADY_EXISTS
+        if not mutex or mutex_err == 183:
             log(f"Mutex unavailable or another type_password process is active (handle={bool(mutex)}, err={mutex_err}). PID {pid} exiting.")
             if mutex:
                 kernel32.CloseHandle(mutex)
                 mutex = None
             return
 
-        def send_key(vk, delay=0.08):
-            scan = user32.MapVirtualKeyW(vk, 0)
-            user32.keybd_event(vk, scan, 0, 0)
-            time.sleep(delay)
-            user32.keybd_event(vk, scan, 2, 0)
-            time.sleep(delay)
-
-        def get_desktop_name(hdesk):
-            desk_name = "unknown"
-            if hdesk:
-                name_buf = ctypes.create_unicode_buffer(256)
-                needed = wintypes.DWORD()
-                if user32.GetUserObjectInformationW(hdesk, 2, name_buf, ctypes.sizeof(name_buf), ctypes.byref(needed)):
-                    desk_name = name_buf.value
-            return desk_name
-
-        def get_input_desktop_name():
-            hdesk = user32.OpenInputDesktop(0, False, 0x0100)  # DESKTOP_READOBJECTS
-            if not hdesk:
-                hdesk = user32.OpenInputDesktop(0, False, 0x01FF)
-            if not hdesk:
-                return "unknown"
-            try:
-                return get_desktop_name(hdesk)
-            finally:
-                user32.CloseDesktop(hdesk)
-
-        # Attach thread to current active input desktop immediately
-        hdesk_in = user32.OpenInputDesktop(0, False, 0x01FF)
-        if not hdesk_in:
-            hdesk_in = user32.OpenInputDesktop(0, False, 0x0100)
-        attached = False
-        if hdesk_in:
-            attached = bool(user32.SetThreadDesktop(hdesk_in))
-
-        desk_name = get_input_desktop_name()
+        hdesk_in = _open_input_desktop()
+        attached = bool(user32.SetThreadDesktop(hdesk_in)) if hdesk_in else False
+        desk_name = _get_input_desktop_name()
         log(f"Started typing password. PID: {pid}, Session ID: {session_id.value}, Input Desktop: {desk_name}, Attached: {attached}")
 
-        password = os.getenv("WINDOWS_PASSWORD")
-        if not password and CONFIG_PATH.exists():
-            try:
-                with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-                    cfg = json.load(f)
-                password = cfg.get("unlock", {}).get("password")
-            except Exception as e:
-                log(f"Failed to read config.json: {e}")
-
-        if not password:
-            raise RuntimeError("Unlock password is not configured")
-
-        def wake_display_and_dismiss_curtain():
-            # Mouse jitter to wake physical monitor from DPMS sleep
-            user32.mouse_event(0x0001, 2, 2, 0, 0)
-            time.sleep(0.03)
-            user32.mouse_event(0x0001, -2, -2, 0, 0)
-            time.sleep(0.05)
-            # Dismiss lock screen curtain (space / click)
-            send_key(0x20, 0.08)  # SPACE
-            time.sleep(0.05)
-            user32.mouse_event(0x0002, 0, 0, 0, 0)  # LEFTDOWN
-            time.sleep(0.03)
-            user32.mouse_event(0x0004, 0, 0, 0, 0)  # LEFTUP
-
-        new_desk = desk_name
-        if desk_name == "Winlogon":
-            # Unlock window is ALREADY OPEN on Winlogon!
-            log("Winlogon credential window is already active. Skipping wake-up key.")
-            time.sleep(0.2)
-            new_desk = "Winlogon"
-        else:
-            log("Waking screen and dismissing lock curtain via mouse move + click + SPACE...")
-            wake_display_and_dismiss_curtain()
-
-            # Fast poll for Winlogon desktop to appear as soon as LogonUI opens (up to 5s)
-            deadline = time.time() + 5.0
-            last_wake_action = time.time()
-            while time.time() < deadline:
-                time.sleep(0.15)
-                cur_desk = get_input_desktop_name()
-                if cur_desk == "Winlogon":
-                    new_desk = "Winlogon"
-                    break
-                # If still on lock curtain after 1s, retry wake-up
-                if time.time() - last_wake_action >= 1.0:
-                    last_wake_action = time.time()
-                    wake_display_and_dismiss_curtain()
-
-            log(f"Desktop after wait: {new_desk}")
-
-        if new_desk != "Winlogon":
-            log(f"Active desktop is {new_desk} (not Winlogon). Failed to reach LogonUI window. Aborting to prevent typing into active user window!")
+        password = _read_unlock_password()
+        if _wait_for_winlogon_desktop(desk_name) != "Winlogon":
+            log("Active desktop is not Winlogon. Failed to reach LogonUI window. Aborting to prevent typing into active user window!")
             sys.exit(2)
 
-        # Switch thread to Winlogon desktop for credential entry
-        hdesk_win = user32.OpenInputDesktop(0, False, 0x01FF)
-        if not hdesk_win:
-            hdesk_win = user32.OpenInputDesktop(0, False, 0x0100)
-        if not hdesk_win:
-            log("Failed to open Winlogon input desktop before typing password. Aborting!")
-            sys.exit(2)
-
-        win_desk_name = get_desktop_name(hdesk_win)
-        if win_desk_name != "Winlogon":
-            log(f"Re-opened input desktop is {win_desk_name} (not Winlogon). Aborting!")
-            try:
-                user32.CloseDesktop(hdesk_win)
-            except Exception:
-                pass
-            sys.exit(2)
-
-        attached_win = bool(user32.SetThreadDesktop(hdesk_win))
-        log(f"Attached to Winlogon desktop: {attached_win}")
-        if not attached_win:
-            log("SetThreadDesktop(Winlogon) failed before typing password. Aborting!")
-            try:
-                user32.CloseDesktop(hdesk_win)
-            except Exception:
-                pass
-            sys.exit(2)
-
-        if hdesk_in and hdesk_in != hdesk_win:
-            try:
-                user32.CloseDesktop(hdesk_in)
-            except Exception:
-                pass
-        hdesk_in = hdesk_win
-
-        # Clear any leftover characters in the PIN/password box cleanly
-        log("Clearing input field via Ctrl+A and Backspace...")
-        VK_CONTROL = 0x11
-        ctrl_scan = user32.MapVirtualKeyW(VK_CONTROL, 0)
-        user32.keybd_event(VK_CONTROL, ctrl_scan, 0, 0)
-        time.sleep(0.02)
-        send_key(0x41, 0.04)  # 'A'
-        user32.keybd_event(VK_CONTROL, ctrl_scan, 2, 0)
-        time.sleep(0.04)
-        for _ in range(15):
-            send_key(0x08, 0.02)
-
-        # Ensure English layout for reliable key mapping on LogonUI / active window
-        hkl = None
-        try:
-            hkl = _switch_layout_us_english()
-        except Exception:
-            pass
-
-        # Ensure CapsLock is off to avoid password case inversion and account lockout
-        VK_CAPITAL = 0x14
-        if user32.GetKeyState(VK_CAPITAL) & 1:
-            log("CapsLock is active! Disabling CapsLock to prevent password case inversion...")
-            send_key(VK_CAPITAL, 0.04)
-            time.sleep(0.05)
-
-        time.sleep(0.1)
-        log("Typing password...")
-
-        for ch in str(password):
-            try:
-                type_character(ch, hkl=hkl)
-            except ValueError as err:
-                log(f"{err}. Aborting typing to prevent lockout!")
-                sys.exit(1)
-
-        time.sleep(0.2)
-        log("Pressing ENTER")
-        send_key(0x0D, 0.06)  # VK_RETURN
-        log("Finished typing successfully")
-
+        hdesk_in = _switch_to_winlogon_handle(hdesk_in)
+        _clear_and_type_password(password)
     except SystemExit:
         raise
     except Exception as e:
