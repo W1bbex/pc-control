@@ -791,3 +791,57 @@ def test_antigravity_short_hash_persists_across_bot_restart(tmp_path, monkeypatc
     assert restarted.latest_antigravity_data is None
     assert _resolve_account_id(restarted, token) == long_id
 
+
+def test_business_message_and_callback_logs_do_not_leak_raw_secrets(caplog):
+    import logging
+
+    from vds_bot.physical_button import PhysicalButtonManager
+
+    ui = MagicMock()
+    mqtt = MagicMock()
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        physical_btn=PhysicalButtonManager(ui, mqtt),
+        allowed_user_id=123,
+    )
+    with caplog.at_level(logging.INFO):
+        app.handle_business_message({
+            "chat": {"id": 999},
+            "from": {"id": 999},
+            "business_connection_id": "conn-1",
+            "text": "Private third-party DM secret phrase",
+        })
+        app.handle_callback({
+            "id": "cb-sec",
+            "data": "physical_add:CHCH",
+            "from": {"id": 123},
+            "message": {"chat": {"id": 123}, "message_id": 10},
+        })
+
+    assert "Private third-party DM secret phrase" not in caplog.text
+    assert "CHCH" not in caplog.text
+    assert "physical_add:<redacted>" in caplog.text
+
+
+def test_business_connection_reads_rights_can_reply_without_false_warning():
+    ui = MagicMock()
+    app = PcControlBotApp.create_for_tests(ui=ui, mqtt=MagicMock(), allowed_user_id=123)
+
+    app.handle_business_connection({
+        "id": "bc-1",
+        "user": {"id": 123},
+        "is_enabled": True,
+        "rights": {"can_reply": True},
+    })
+    ui.send_message.assert_not_called()
+
+    app.handle_business_connection({
+        "id": "bc-2",
+        "user": {"id": 123},
+        "is_enabled": True,
+        "rights": {"can_reply": False},
+    })
+    ui.send_message.assert_called_once()
+    assert "can_reply=false" in ui.send_message.call_args.args[1]
+

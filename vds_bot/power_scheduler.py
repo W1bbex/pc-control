@@ -524,6 +524,7 @@ class PowerScheduler:
             pending_telem = getattr(app, "pending_telemetry_cmd_ids", {})
             pending_ag = getattr(app, "pending_antigravity_cmd_ids", {})
             cmd_timestamps = getattr(app, "pending_cmd_timestamps", {})
+            cmd_deadlines = getattr(app, "pending_cmd_deadlines", {})
 
             if None in pending_telem:
                 pending_telem.pop(None, None)
@@ -531,8 +532,15 @@ class PowerScheduler:
                 pending_ag.pop(None, None)
 
             for cmd_id, ts in list(cmd_timestamps.items()):
-                if now - float(ts) >= 60.0:
+                custom_deadline = cmd_deadlines.get(cmd_id)
+                is_expired = (
+                    now >= float(custom_deadline)
+                    if custom_deadline is not None
+                    else (now - float(ts) >= 60.0)
+                )
+                if is_expired:
                     cmd_timestamps.pop(cmd_id, None)
+                    cmd_deadlines.pop(cmd_id, None)
                     pending_telem.pop(cmd_id, None)
                     ag_pending = pending_ag.pop(cmd_id, None)
                     if ag_pending:

@@ -527,15 +527,27 @@ def test_activity_routers_pass_request_id_and_moscow_day_bounds():
 
     observed = []
 
+    order = []
+
+    def capture_send(*args, **kwargs):
+        order.append(("send_message", args[1]))
+        return {"message_id": 88}
+
     def capture_query(*args, **kwargs):
+        order.append(("query_activity", kwargs["request_id"]))
         observed.append((args, kwargs, app.pending_activity_req_id))
         return True
 
-    app.ui.send_message.return_value = {"message_id": 88}
+    app.ui.send_message.side_effect = capture_send
     app.mqtt.query_activity.side_effect = capture_query
 
     route_message(app, {"chat": {"id": 123, "type": "private"}, "from": {"id": 123}, "text": "/activity"})
     route_monitoring_callback(app, "menu_activity", chat_id=123, message_id=99, callback_id="cb-act")
+
+    # Menu callback must also send the waiting placeholder BEFORE publishing query_activity
+    assert order[2][0] == "send_message"
+    assert "Запрашиваю статистику" in order[2][1]
+    assert order[3][0] == "query_activity"
 
     assert len(observed) == 2
     for _args, kwargs, pre_req_id in observed:
@@ -674,4 +686,28 @@ def test_antigravity_router_resolves_non_dict_safely_and_sends_slash_waiting_car
     assert ui.send_message.called
     sent_cmd_id = mqtt.publish_desktop_action.call_args.kwargs["command_id"]
     assert app.pending_antigravity_cmd_ids[sent_cmd_id] == (123, 88, "switch")
+
+
+def test_heal_antigravity_uses_120s_timeout_and_survives_60s_scheduler_sweep(monkeypatch):
+    from vds_bot.power_scheduler import PowerScheduler
+    from vds_bot.routers.antigravity_router import heal_antigravity
+
+    clock = [1000.0]
+    monkeypatch.setattr("vds_bot.routers.antigravity_router.time.time", lambda: clock[0])
+    monkeypatch.setattr("vds_bot.power_scheduler.time.time", lambda: clock[0])
+    ui = MagicMock()
+    ui.back_button.side_effect = lambda target: [{"text": "Назад", "callback_data": target}]
+    mqtt = MagicMock(desktop_status="online", system_status="online", esp_status="online")
+    mqtt.publish_desktop_action.side_effect = lambda _a, _args=None, timeout=30, command_id=None: command_id or "desk-heal-1"
+    app = PcControlBotApp.create_for_tests(ui=ui, mqtt=mqtt, allowed_user_id=123)
+
+    heal_antigravity(app, 123, message_id=42)
+    assert mqtt.publish_desktop_action.call_args.kwargs["timeout"] == 120
+    cmd_id = mqtt.publish_desktop_action.call_args.kwargs["command_id"]
+
+    # After 70s, heal command must NOT be dropped by the default 60s cleanup
+    clock[0] = 1070.0
+    PowerScheduler(app).scheduler_tick()
+    assert cmd_id in app.pending_antigravity_cmd_ids
+    assert cmd_id in app.pending_cmd_timestamps
 

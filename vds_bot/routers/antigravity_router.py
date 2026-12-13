@@ -11,25 +11,36 @@ from vds_bot.power_scheduler import get_app_state_lock
 
 LOG = logging.getLogger("pc-control-bot.routers.antigravity")
 
+ANTIGRAVITY_HEAL_TIMEOUT_SECONDS = 120
 
-def _register_ag_cmd(app, cmd_id: str, item: tuple) -> None:
+
+def _register_ag_cmd(app, cmd_id: str, item: tuple, *, ttl: float = 60.0) -> None:
+    now = time.time()
     with get_app_state_lock(app):
         if not hasattr(app, "pending_antigravity_cmd_ids"):
             app.pending_antigravity_cmd_ids = {}
         if not hasattr(app, "pending_cmd_timestamps"):
             app.pending_cmd_timestamps = {}
+        if not hasattr(app, "pending_cmd_deadlines"):
+            app.pending_cmd_deadlines = {}
         app.pending_antigravity_cmd_ids[cmd_id] = item
-        app.pending_cmd_timestamps[cmd_id] = time.time()
+        app.pending_cmd_timestamps[cmd_id] = now
+        app.pending_cmd_deadlines[cmd_id] = now + float(ttl)
 
 
-def _publish_ag_cmd(app, action, args, item):
+def _publish_ag_cmd(app, action, args, item, *, timeout: Optional[int] = None):
     cmd_id = f"desk-{uuid.uuid4().hex}"
-    _register_ag_cmd(app, cmd_id, item)
-    sent_id = app.mqtt.publish_desktop_action(action, args, command_id=cmd_id)
+    ttl = max(60.0, float(timeout) + 15.0) if timeout is not None else 60.0
+    _register_ag_cmd(app, cmd_id, item, ttl=ttl)
+    if timeout is not None:
+        sent_id = app.mqtt.publish_desktop_action(action, args, timeout=timeout, command_id=cmd_id)
+    else:
+        sent_id = app.mqtt.publish_desktop_action(action, args, command_id=cmd_id)
     if not sent_id:
         with get_app_state_lock(app):
             app.pending_antigravity_cmd_ids.pop(cmd_id, None)
             app.pending_cmd_timestamps.pop(cmd_id, None)
+            app.pending_cmd_deadlines.pop(cmd_id, None)
     return sent_id
 
 
@@ -246,7 +257,13 @@ def heal_antigravity(app, chat_id: int, message_id: Optional[int] = None) -> Non
         app.ui.send_message(chat_id, "❌ Desktop-агент не в сети. Лечение недоступно при выключенном ПК.", reply_markup=back_markup, message_id=message_id)
         return
 
-    cmd_id = _publish_ag_cmd(app, "heal_antigravity", {"attempts": 3}, (chat_id, message_id, "heal"))
+    cmd_id = _publish_ag_cmd(
+        app,
+        "heal_antigravity",
+        {"attempts": 3},
+        (chat_id, message_id, "heal"),
+        timeout=ANTIGRAVITY_HEAL_TIMEOUT_SECONDS,
+    )
     if not cmd_id:
         app.ui.send_message(chat_id, "❌ Не удалось запустить лечение: MQTT недоступен.", reply_markup=back_markup, message_id=message_id)
         return

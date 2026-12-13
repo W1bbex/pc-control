@@ -557,6 +557,7 @@ class MqttDispatcher:
             target = pending_ag.pop(cmd_id, None)
             if target is not None:
                 getattr(app, "pending_cmd_timestamps", {}).pop(cmd_id, None)
+                getattr(app, "pending_cmd_deadlines", {}).pop(cmd_id, None)
         if target is None:
             return
         req_chat_id, req_msg_id, action_kind = target

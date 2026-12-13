@@ -43,6 +43,20 @@ from .routers import (
 from .routers.antigravity_router import open_antigravity_menu
 from .telegram_delivery import get_delivery, send_message_with_callback
 from .telegram_ui import TelegramBotApi
+
+_SENSITIVE_CALLBACK_PREFIXES = (
+    "physical_record_save:",
+    "physical_add:",
+    "physical_unlock_add:",
+)
+
+
+def _sanitize_callback_for_log(data: str) -> str:
+    """Redact button pattern payloads before writing callback_data to logs."""
+    for prefix in _SENSITIVE_CALLBACK_PREFIXES:
+        if data.startswith(prefix):
+            return f"{prefix}<redacted>"
+    return data
 from .workspace_runner import WORKSPACE_STEPS, WorkspaceRunner
 
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
@@ -544,7 +558,7 @@ class PcControlBotApp:
             self.ui.answer_callback(callback_id, "Доступ запрещён", alert=True)
             return
 
-        LOG.info("Callback received: %s", data)
+        LOG.info("Callback received: %s", _sanitize_callback_for_log(data))
 
         new_view = resolve_menu_view(data)
         if new_view is not None:
@@ -621,7 +635,13 @@ class PcControlBotApp:
         conn_id = message.get("business_connection_id")
         from_id = (message.get("from") or {}).get("id") if isinstance(message, dict) else None
 
-        LOG.info("Business message received: chat_id=%s conn_id=%s from_id=%s text=%r", chat_id, conn_id, from_id, text)
+        LOG.info(
+            "Business message received: chat_id=%s conn_id=%s from_id=%s text_len=%d",
+            chat_id,
+            conn_id,
+            from_id,
+            len(text),
+        )
 
         if not text or not chat_id or not conn_id:
             return
@@ -649,7 +669,11 @@ class PcControlBotApp:
         conn_id = connection.get("id")
         user_id = connection.get("user", {}).get("id")
         is_enabled = connection.get("is_enabled", False)
-        can_reply = connection.get("can_reply", False)
+        rights = connection.get("rights")
+        if isinstance(rights, dict) and "can_reply" in rights:
+            can_reply = bool(rights.get("can_reply", False))
+        else:
+            can_reply = bool(connection.get("can_reply", False))
         LOG.info("Telegram Business Connection update: id=%s user=%s enabled=%s can_reply=%s", conn_id, user_id, is_enabled, can_reply)
         if not can_reply and user_id == self.allowed_user_id and is_enabled:
             self.ui.send_message(

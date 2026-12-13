@@ -109,6 +109,12 @@ def route_monitoring_callback(app, data: str, chat_id: int, message_id: int, cal
         day_start = moscow_now.replace(hour=0, minute=0, second=0, microsecond=0)
         day_end = day_start + timedelta(days=1)
         today_str = day_start.strftime("%Y-%m-%d")
+        app.ui.send_message(
+            chat_id,
+            f"📊 Запрашиваю статистику за {today_str}...",
+            reply_markup={"inline_keyboard": [app.ui.back_button("menu")]},
+            message_id=message_id,
+        )
         req_id = f"act-{uuid.uuid4().hex[:12]}"
         app_lock = get_app_state_lock(app)
         with app_lock:
@@ -139,12 +145,6 @@ def route_monitoring_callback(app, data: str, chat_id: int, message_id: int, cal
             )
             return True
         app.ui.answer_callback(callback_id, "Запрашиваю активность...")
-        app.ui.send_message(
-            chat_id,
-            f"📊 Запрашиваю статистику за {today_str}...",
-            reply_markup={"inline_keyboard": [app.ui.back_button("menu")]},
-            message_id=message_id,
-        )
         return True
 
     # 5. Screenshot
