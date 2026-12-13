@@ -397,76 +397,61 @@ class MonitoringManager:
             eid = ICONS.get("pc") or EMOJI_HEADER_PC
             return f'<tg-emoji emoji-id="{eid}">💻</tg-emoji>'
 
-    def dashboard_text(self, media_state=None):
-        """Build the full dashboard from the nested schema emitted by agent.py."""
-        pc_state = self.mqtt.health.evaluate_pc_state(telemetry_age=self.telemetry_age())
+    def _format_offline_dashboard(self, pc_state) -> str:
+        header = "⚪" if pc_state.state == "UNREACHABLE" else f'<tg-emoji emoji-id="{EMOJI_STATUS_INACTIVE}">🔴</tg-emoji>'
+        last_telem_info = ""
+        if self.latest_telemetry:
+            ts = self.latest_telemetry.get("ts") or self.latest_telemetry.get("timestamp")
+            if ts is not None and not isinstance(ts, bool):
+                try:
+                    ts_val = float(ts)
+                    if math.isfinite(ts_val) and 0 <= ts_val <= 4_102_444_800:
+                        diff = max(0, int(time.time() - ts_val))
+                        last_telem_info = f"\n\n<i>Последняя телеметрия получена {format_duration(diff)} назад.</i>"
+                except (TypeError, ValueError, OverflowError):
+                    pass
 
-        if pc_state.state in ("UNREACHABLE", "SHUTDOWN_OBSERVED"):
-            header = "⚪" if pc_state.state == "UNREACHABLE" else f'<tg-emoji emoji-id="{EMOJI_STATUS_INACTIVE}">🔴</tg-emoji>'
-            last_telem_info = ""
-            if self.latest_telemetry:
-                ts = self.latest_telemetry.get("ts") or self.latest_telemetry.get("timestamp")
-                if ts is not None and not isinstance(ts, bool):
-                    try:
-                        ts_val = float(ts)
-                        if math.isfinite(ts_val) and 0 <= ts_val <= 4_102_444_800:
-                            diff = max(0, int(time.time() - ts_val))
-                            last_telem_info = f"\n\n<i>Последняя телеметрия получена {format_duration(diff)} назад.</i>"
-                    except (TypeError, ValueError, OverflowError):
-                        pass
+        os_tag = self.header_os_tag()
+        os_type = self.get_os_type()
+        os_label = "Windows" if os_type == "windows" else ("Linux" if os_type == "linux" else "Система")
+        return (
+            f'{os_tag} <b>PC Control</b> — {header}\n'
+            f"{os_label}: {html.escape(str(pc_state.label or ''))}\n\n"
+            f"<i>{html.escape(str(pc_state.reason or ''))}</i>{last_telem_info}\n\n"
+            f"<i>Агенты: System {html.escape(str(pc_state.system_status))} | "
+            f"Desktop {html.escape(str(pc_state.desktop_status))} | "
+            f"ESP {html.escape(str(pc_state.esp_status))}</i>"
+        )
 
-            os_tag = self.header_os_tag()
-            os_type = self.get_os_type()
-            os_label = "Windows" if os_type == "windows" else ("Linux" if os_type == "linux" else "Система")
-            return (
-                f'{os_tag} <b>PC Control</b> — {header}\n'
-                f"{os_label}: {html.escape(str(pc_state.label or ''))}\n\n"
-                f"<i>{html.escape(str(pc_state.reason or ''))}</i>{last_telem_info}\n\n"
-                f"<i>Агенты: System {html.escape(str(pc_state.system_status))} | "
-                f"Desktop {html.escape(str(pc_state.desktop_status))} | "
-                f"ESP {html.escape(str(pc_state.esp_status))}</i>"
-            )
-
-        telemetry = self.latest_telemetry or {}
-        cpu = telemetry.get("cpu") if isinstance(telemetry.get("cpu"), dict) else {}
-        gpu = telemetry.get("gpu") if isinstance(telemetry.get("gpu"), dict) else {}
-        memory = telemetry.get("memory") if isinstance(telemetry.get("memory"), dict) else {}
-        disks = telemetry.get("disks") if isinstance(telemetry.get("disks"), list) else []
-        status_icon, session_duration = self._session_lines(telemetry)
+    @staticmethod
+    def _format_active_app_label(telemetry) -> tuple[str, bool]:
         active_app_raw = telemetry.get("active_application")
         active_title = telemetry.get("active_window_title")
         telegram_clients = ("telegram", "ayugram", "kotatogram", "64gram", "unigram")
         is_telegram_app = any(client in str(active_app_raw).lower() for client in telegram_clients)
         if not active_app_raw:
-            active_application = "Рабочий стол"
-        else:
-            if is_telegram_app and active_title:
-                import re
-                clean = active_title.strip()
-                if "@" in clean or re.match(r"^\(\d+\)", clean):
-                    clean = re.sub(r"^\(\d+\)\s*", "", clean)
-                    clean = re.sub(r"\s+@\s+[^!]+!\s*\(\d+\)$", "", clean)
-                    clean = re.sub(r"\s+@\s+[^!]+!$", "", clean)
-                    raw_app_label = f"Telegram — {clean}" if clean else str(active_app_raw)
-                elif clean.lower() in ("telegram", "ayugram"):
-                    raw_app_label = "Telegram"
-                else:
-                    raw_app_label = str(active_app_raw)
+            return "Рабочий стол", is_telegram_app
+        if is_telegram_app and active_title:
+            import re
+
+            clean = active_title.strip()
+            if "@" in clean or re.match(r"^\(\d+\)", clean):
+                clean = re.sub(r"^\(\d+\)\s*", "", clean)
+                clean = re.sub(r"\s+@\s+[^!]+!\s*\(\d+\)$", "", clean)
+                clean = re.sub(r"\s+@\s+[^!]+!$", "", clean)
+                raw_app_label = f"Telegram — {clean}" if clean else str(active_app_raw)
+            elif clean.lower() in ("telegram", "ayugram"):
+                raw_app_label = "Telegram"
             else:
                 raw_app_label = str(active_app_raw)
-            if len(raw_app_label) > 80:
-                raw_app_label = raw_app_label[:77] + "..."
-            active_application = html.escape(raw_app_label)
+        else:
+            raw_app_label = str(active_app_raw)
+        if len(raw_app_label) > 80:
+            raw_app_label = raw_app_label[:77] + "..."
+        return html.escape(raw_app_label), is_telegram_app
 
-        cpu_text = f"{format_number(cpu.get('load_percent'), '%')} · {format_number(cpu.get('temp_c'), '°C')}"
-        gpu_parts = [format_number(gpu.get("load_percent"), "%"), format_number(gpu.get("temp_c"), "°C")]
-        if gpu.get("power_w") is not None:
-            gpu_parts.append(format_number(gpu.get("power_w"), " Вт", 1))
-        ram_text = (
-            f"{format_number(memory.get('used_percent'), '%', 1)} · "
-            f"{_format_memory_gib(memory, 'used')} / {_format_memory_gib(memory, 'total')}"
-        )
-
+    @staticmethod
+    def _format_disk_lines(disks) -> list[str]:
         disk_lines = []
         for disk in disks[:12]:
             if not isinstance(disk, dict):
@@ -474,16 +459,16 @@ class MonitoringManager:
             raw_drive = str(disk.get("drive") or "Диск")
             if len(raw_drive) > 24:
                 raw_drive = raw_drive[:21] + "..."
-            drive = html.escape(raw_drive)
             disk_lines.append(
-                f" ├ [{drive}] {format_number(disk.get('used_percent'), '%', 1)}"
+                f" ├ [{html.escape(raw_drive)}] {format_number(disk.get('used_percent'), '%', 1)}"
                 f" · свободно {format_number(disk.get('free_gb'), ' ГБ', 1)}"
             )
         if disk_lines:
             disk_lines[-1] = disk_lines[-1].replace(" ├", " └", 1)
-        else:
-            disk_lines.append(" └ Нет свежих данных")
+            return disk_lines
+        return [" └ Нет свежих данных"]
 
+    def _build_telemetry_notes(self) -> str:
         telemetry_note = ""
         is_shutting_down = getattr(self, "is_shutting_down", None)
         shutting_down = is_shutting_down() if is_shutting_down else False
@@ -494,82 +479,100 @@ class MonitoringManager:
         elif age is None:
             telemetry_note = "\n\n<i>⏳ Ожидаю получение первой телеметрии...</i>"
         elif age > 90:
-            telemetry_note = f"\n\n<i><tg-emoji emoji-id=\"{EMOJI_STATUS_INACTIVE}\">❌</tg-emoji> Телеметрия устарела ({format_duration(age)} назад).</i>"
+            telemetry_note = f'\n\n<i><tg-emoji emoji-id="{EMOJI_STATUS_INACTIVE}">❌</tg-emoji> Телеметрия устарела ({format_duration(age)} назад).</i>'
         elif age > 30:
             telemetry_note = f"\n\n<i>⚠️ Данные задерживаются ({format_duration(age)} назад).</i>"
 
         esp_status = getattr(self.mqtt, "esp_status", None)
         if esp_status is None and hasattr(self.mqtt, "health"):
             esp_status = self.mqtt.health.get_status("esp")
-
         if esp_status in ("offline", "stale"):
             telemetry_note += (
                 f'\n\n<i><tg-emoji emoji-id="{EMOJI_STATUS_WARNING}">🟡</tg-emoji> '
                 f'<b>Модуль ESP8266 недоступен</b> — физическое управление питанием отключено.</i>'
             )
+        return telemetry_note
+
+    @staticmethod
+    def _format_media_line(media_state) -> str:
+        if not (media_state and media_state.get("active") and media_state.get("title")):
+            return ""
+        raw_title = str(media_state.get("title") or "").strip()
+        raw_artist = str(media_state.get("artist") or "").strip()
+        raw_track = f"{raw_title} — {raw_artist}" if raw_artist else raw_title
+        if len(raw_track) > 65:
+            raw_track = raw_track[:62] + "..."
+
+        icons = media_state.get("ui_icons") or {}
+        play_eid = icons.get("tag_status_play") or EMOJI_PLAYER_PLAY
+        pause_eid = icons.get("tag_status_pause") or EMOJI_PLAYER_PAUSE
+        heart_eid = icons.get("tag_heart_liked") or EMOJI_PLAYER_HEART
+        if heart_eid == "5330276670303674347":
+            heart_eid = "5346267379007530615"
+        unliked_eid = icons.get("tag_heart_unliked") or ICONS.get("heart_unliked", "5346165399304055198")
+        if unliked_eid in ("5330276670303674347", "5346066056710498954", "5346025172916807121", "5348530607729190493"):
+            unliked_eid = "5346165399304055198"
+
+        status_symbol = (
+            f'<tg-emoji emoji-id="{html.escape(str(play_eid), quote=True)}">▶️</tg-emoji>'
+            if media_state.get("is_playing", False)
+            else f'<tg-emoji emoji-id="{html.escape(str(pause_eid), quote=True)}">⏸️</tg-emoji>'
+        )
+        liked_icon = (
+            f' <tg-emoji emoji-id="{html.escape(str(heart_eid), quote=True)}">❤️</tg-emoji>'
+            if media_state.get("is_liked", False)
+            else f' <tg-emoji emoji-id="{html.escape(str(unliked_eid), quote=True)}">💔</tg-emoji>'
+        )
+        return f" └ Музыка: {status_symbol} {html.escape(raw_track)}{liked_icon}\n"
+
+    def dashboard_text(self, media_state=None):
+        """Build the full dashboard from the nested schema emitted by agent.py."""
+        pc_state = self.mqtt.health.evaluate_pc_state(telemetry_age=self.telemetry_age())
+        if pc_state.state in ("UNREACHABLE", "SHUTDOWN_OBSERVED"):
+            return self._format_offline_dashboard(pc_state)
+
+        telemetry = self.latest_telemetry or {}
+        cpu = telemetry.get("cpu") if isinstance(telemetry.get("cpu"), dict) else {}
+        gpu = telemetry.get("gpu") if isinstance(telemetry.get("gpu"), dict) else {}
+        memory = telemetry.get("memory") if isinstance(telemetry.get("memory"), dict) else {}
+        disks = telemetry.get("disks") if isinstance(telemetry.get("disks"), list) else []
+
+        status_icon, session_duration = self._session_lines(telemetry)
+        active_application, is_telegram_app = self._format_active_app_label(telemetry)
 
         active_emoji_id = telemetry.get("active_application_emoji_id")
         if not active_emoji_id and is_telegram_app:
             active_emoji_id = ICONS.get("app_telegram") or ICONS.get("telegram")
-        safe_app_eid = html.escape(str(active_emoji_id or EMOJI_DEFAULT_APP), quote=True)
-        app_emoji = f'<tg-emoji emoji-id="{safe_app_eid}">🪟</tg-emoji>'
+        app_emoji = f'<tg-emoji emoji-id="{html.escape(str(active_emoji_id or EMOJI_DEFAULT_APP), quote=True)}">🪟</tg-emoji>'
 
-        # Current media playback line
-        if media_state is None:
-            media_state = getattr(self.mqtt, "last_media_state", None) or {}
-        media_line = ""
-        if media_state and media_state.get("active") and media_state.get("title"):
-            raw_title = str(media_state.get("title") or "").strip()
-            raw_artist = str(media_state.get("artist") or "").strip()
-            raw_track = raw_title
-            if raw_artist:
-                raw_track += f" — {raw_artist}"
-            if len(raw_track) > 65:
-                raw_track = raw_track[:62] + "..."
-            track_info = html.escape(raw_track)
+        resolved_media = getattr(self.mqtt, "last_media_state", None) or {} if media_state is None else media_state
+        media_line = self._format_media_line(resolved_media)
+        app_line = (
+            f" ├ Открыт: {app_emoji} {active_application}\n{media_line}"
+            if media_line
+            else f" └ Открыт: {app_emoji} {active_application}\n"
+        )
 
-            m_playing = media_state.get("is_playing", False)
-            m_liked = media_state.get("is_liked", False)
-            icons = media_state.get("ui_icons") or {}
-            play_eid = icons.get("tag_status_play") or EMOJI_PLAYER_PLAY
-            pause_eid = icons.get("tag_status_pause") or EMOJI_PLAYER_PAUSE
-            heart_eid = icons.get("tag_heart_liked") or EMOJI_PLAYER_HEART
-            if heart_eid == "5330276670303674347":
-                heart_eid = "5346267379007530615"
-            unliked_eid = icons.get("tag_heart_unliked") or ICONS.get("heart_unliked", "5346165399304055198")
-            if unliked_eid in ("5330276670303674347", "5346066056710498954", "5346025172916807121", "5348530607729190493"):
-                unliked_eid = "5346165399304055198"
-
-            if m_playing:
-                status_symbol = f'<tg-emoji emoji-id="{html.escape(str(play_eid), quote=True)}">▶️</tg-emoji>'
-            else:
-                status_symbol = f'<tg-emoji emoji-id="{html.escape(str(pause_eid), quote=True)}">⏸️</tg-emoji>'
-
-            if m_liked:
-                liked_icon = f' <tg-emoji emoji-id="{html.escape(str(heart_eid), quote=True)}">❤️</tg-emoji>'
-            else:
-                liked_icon = f' <tg-emoji emoji-id="{html.escape(str(unliked_eid), quote=True)}">💔</tg-emoji>'
-
-            media_line = f" └ Музыка: {status_symbol} {track_info}{liked_icon}\n"
-
-        if media_line:
-            app_line = f" ├ Открыт: {app_emoji} {active_application}\n" + media_line
-        else:
-            app_line = f" └ Открыт: {app_emoji} {active_application}\n"
+        cpu_text = f"{format_number(cpu.get('load_percent'), '%')} · {format_number(cpu.get('temp_c'), '°C')}"
+        gpu_parts = [format_number(gpu.get("load_percent"), "%"), format_number(gpu.get("temp_c"), "°C")]
+        if gpu.get("power_w") is not None:
+            gpu_parts.append(format_number(gpu.get("power_w"), " Вт", 1))
+        ram_text = (
+            f"{format_number(memory.get('used_percent'), '%', 1)} · "
+            f"{_format_memory_gib(memory, 'used')} / {_format_memory_gib(memory, 'total')}"
+        )
 
         dur_str = f"  ({session_duration})" if session_duration and session_duration != "н/д" else ""
-        os_tag = self.header_os_tag(telemetry)
         return (
-            f'{os_tag} <b>PC Control</b>\n\n'
+            f'{self.header_os_tag(telemetry)} <b>PC Control</b>\n\n'
             f'<b><tg-emoji emoji-id="{EMOJI_SECTION_SESSION}">👤</tg-emoji> Сессия</b>\n'
             f' ├ Статус: {status_icon}{dur_str}\n'
-            + app_line
-            + "\n"
+            f'{app_line}\n'
             f'<b><tg-emoji emoji-id="{EMOJI_SECTION_HARDWARE}">💻</tg-emoji> Железо</b>\n'
             f' ├ CPU: {cpu_text}\n'
             f' ├ GPU: {" · ".join(gpu_parts)}\n'
             f' └ RAM: {ram_text}\n\n'
             f'<b><tg-emoji emoji-id="{EMOJI_SECTION_DISKS}">📁</tg-emoji> Накопители</b>\n'
-            + "\n".join(disk_lines)
-            + telemetry_note
+            + "\n".join(self._format_disk_lines(disks))
+            + self._build_telemetry_notes()
         )

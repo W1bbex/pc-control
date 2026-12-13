@@ -284,6 +284,112 @@ class WorkspaceRunner:
             return False
         return True
 
+    def _prepare_setup_session(self, active_vpn, steps, title, minimize_windows):
+        app = self.app
+        app.chosen_vpn = active_vpn
+        app.current_workspace_steps = steps
+        app.app_statuses = {step["id"]: "⏳ В очереди" for step in steps}
+        app.workspace_cancel_event.clear()
+        for attr in ("vpn_ready_event", "happ_ready_event"):
+            ev = getattr(app, attr, None)
+            if ev:
+                ev.clear()
+        app.workspace_executed_event.clear()
+        if minimize_windows:
+            app.minimize_ack_event.clear()
+            app.minimize_ack_result = None
+        app.workspace_execution_result = None
+        app.workspace_execution_data = {}
+        app.current_scenario_title = f"{title}..."
+
+    def _dispatch_and_wait_vpn(
+        self, chat_id, msg_id, render_checklist, *, launch_app_name, ws_id, active_vpn,
+        retry_label, retry_callback, vpn_fail_note,
+    ) -> bool:
+        app = self.app
+        cmd_id = f"desk-{uuid.uuid4().hex}"
+        app.active_workspace_cmd_id = cmd_id
+        sent_id = app.mqtt.publish_desktop_action(
+            "launch_app",
+            {"app": launch_app_name, "workspace_id": ws_id, "vpn": active_vpn},
+            timeout=120,
+            command_id=cmd_id,
+        )
+        if not sent_id:
+            LOG.error("Failed to publish launch_app action (%s) to MQTT broker", launch_app_name)
+            error_text = render_checklist() + "\n\n<b>Не удалось отправить команду запуска в MQTT.</b>\nПроверь статус соединения с брокером."
+            self._finish_setup_message(chat_id, msg_id, error_text, build_setup_retry_markup(retry_label, retry_callback, cancel_menu=True))
+            return False
+
+        vpn_event = getattr(app, "vpn_ready_event", None) or getattr(app, "happ_ready_event", None)
+        vpn_ready = self.wait_event_or_cancel(vpn_event, 55.0) if vpn_event else True
+        if app.workspace_cancel_event.is_set():
+            LOG.info("Runner thread detected cancellation during VPN wait. Halting.")
+            if not app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id}):
+                LOG.warning("Failed to publish cancel_workspace during VPN wait for %s", ws_id)
+            app.power_flow.reset_flow()
+            return False
+
+        vpn_step_id = "incy_vpn" if active_vpn == "incy" else "happ_vpn"
+        vpn_name = "INCY" if active_vpn == "incy" else "Happ"
+        terminal_failure = app.workspace_execution_result not in (None, "executed")
+        vpn_failed = (not vpn_ready and bool(vpn_event and not vpn_event.is_set())) or app.app_statuses.get(vpn_step_id) in ("❌", "❌ Ошибка VPN")
+        if not terminal_failure and vpn_failed:
+            cancel_sent = app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
+            app.app_statuses[vpn_step_id] = "❌ Ошибка VPN"
+            error_text = render_checklist() + f"\n\n<b>Не удалось подтвердить подключение {vpn_name} (VPN).</b>\n{vpn_fail_note}"
+            if not cancel_sent:
+                LOG.warning("Failed to publish cancel_workspace after VPN failure for %s", ws_id)
+                error_text += "\n⚠️ Команда отмены не доставлена на ПК (сбой MQTT) — агент мог продолжить запуск."
+            self._finish_setup_message(
+                chat_id, msg_id, error_text, build_setup_retry_markup(retry_label, retry_callback, include_screenshot=True),
+            )
+            return False
+        return True
+
+    def _wait_and_verify_setup_execution(
+        self, chat_id, msg_id, render_checklist, *, ws_id, retry_label, retry_callback,
+        cancelled_header, exec_fail_header, incomplete_header,
+    ) -> bool:
+        app = self.app
+        ws_executed = self.wait_event_or_cancel(app.workspace_executed_event, 65.0)
+        if app.workspace_cancel_event.is_set():
+            LOG.info("Runner thread detected cancellation during setup execution wait. Halting.")
+            if not app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id}):
+                LOG.warning("Failed to publish cancel_workspace during setup execution wait for %s", ws_id)
+            app.power_flow.reset_flow()
+            return False
+
+        if getattr(app, "workspace_execution_result", None) == "cancelled":
+            LOG.info("Desktop agent reported setup execution cancelled.")
+            self._finish_setup_message(
+                chat_id, msg_id, render_checklist() + f"\n\n<b>{cancelled_header}</b>", build_setup_retry_markup(retry_label, retry_callback),
+            )
+            return False
+
+        if not ws_executed or app.workspace_execution_result != "executed":
+            cancel_sent = app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
+            error_text = render_checklist() + f"\n\n<b>{exec_fail_header}</b>\nDesktop-агент сообщил о сбое или запуск превысил таймаут."
+            if app.workspace_execution_result:
+                reason = app.workspace_execution_data.get("error") or app.workspace_execution_result
+                error_text += f"\nПричина: {html.escape(str(reason))}"
+            if not cancel_sent:
+                LOG.warning("Failed to publish cancel_workspace after execution timeout/failure for %s", ws_id)
+                error_text += "\n⚠️ Команда отмены не доставлена на ПК (сбой MQTT) — агент мог продолжить запуск."
+            self._finish_setup_message(
+                chat_id, msg_id, error_text, build_setup_retry_markup(retry_label, retry_callback, include_screenshot=True),
+            )
+            return False
+
+        unverified = [s["label"] for s in app.current_workspace_steps if app.app_statuses.get(s["id"]) != "✅"]
+        if unverified:
+            notice_text = render_checklist() + f"\n\n<b>{incomplete_header}</b>\nНе подтверждены: {', '.join(unverified)}"
+            self._finish_setup_message(
+                chat_id, msg_id, notice_text, build_setup_retry_markup(retry_label, retry_callback, include_screenshot=True),
+            )
+            return False
+        return True
+
     def _run_setup_flow(
         self,
         chat_id,
@@ -305,35 +411,12 @@ class WorkspaceRunner:
         card_message_id=None,
     ):
         app = self.app
-        app.chosen_vpn = active_vpn
-        app.current_workspace_steps = steps
-        app.app_statuses = {step["id"]: "⏳ В очереди" for step in steps}
-        app.workspace_cancel_event.clear()
-
-        vpn_ev = getattr(app, "vpn_ready_event", None)
-        if vpn_ev:
-            vpn_ev.clear()
-        happ_ev = getattr(app, "happ_ready_event", None)
-        if happ_ev:
-            happ_ev.clear()
-
-        app.workspace_executed_event.clear()
-        if minimize_windows:
-            app.minimize_ack_event.clear()
-            app.minimize_ack_result = None
-        app.workspace_execution_result = None
-        app.workspace_execution_data = {}
-        app.current_scenario_title = f"{title}..."
+        self._prepare_setup_session(active_vpn, steps, title, minimize_windows)
 
         def render_checklist():
             return build_setup_checklist_text(app.current_scenario_title, app.current_workspace_steps, app.app_statuses)
 
-        res = app.ui.send_message(
-            chat_id,
-            render_checklist(),
-            reply_markup=build_setup_cancel_markup(),
-            message_id=card_message_id,
-        )
+        res = app.ui.send_message(chat_id, render_checklist(), reply_markup=build_setup_cancel_markup(), message_id=card_message_id)
         msg_id = res["message_id"] if res and res.get("message_id") else card_message_id
         app.workspace_card_msg_id = msg_id
         app.workspace_card_chat_id = chat_id
@@ -351,128 +434,30 @@ class WorkspaceRunner:
             if online_state != "online":
                 LOG.warning("Desktop agent still not online after 15s wait.")
                 error_text = render_checklist() + "\n\n<b>Desktop-агент не в сети.</b>\nWindows загружается или desktop-агент ещё не подключился к брокеру."
-                self._finish_setup_message(
-                    chat_id,
-                    msg_id,
-                    error_text,
-                    build_setup_retry_markup(retry_label, retry_callback, cancel_menu=True),
-                )
+                self._finish_setup_message(chat_id, msg_id, error_text, build_setup_retry_markup(retry_label, retry_callback, cancel_menu=True))
                 return
 
             if self.stop_workspace_if_locked(chat_id, msg_id):
                 return
-
-            cmd_id = f"desk-{uuid.uuid4().hex}"
-            app.active_workspace_cmd_id = cmd_id
-            sent_id = app.mqtt.publish_desktop_action(
-                "launch_app",
-                {"app": launch_app_name, "workspace_id": ws_id, "vpn": active_vpn},
-                timeout=120,
-                command_id=cmd_id,
-            )
-            if not sent_id:
-                LOG.error("Failed to publish launch_app action (%s) to MQTT broker", launch_app_name)
-                error_text = render_checklist() + "\n\n<b>Не удалось отправить команду запуска в MQTT.</b>\nПроверь статус соединения с брокером."
-                self._finish_setup_message(
-                    chat_id,
-                    msg_id,
-                    error_text,
-                    build_setup_retry_markup(retry_label, retry_callback, cancel_menu=True),
-                )
+            if not self._dispatch_and_wait_vpn(
+                chat_id, msg_id, render_checklist, launch_app_name=launch_app_name, ws_id=ws_id,
+                active_vpn=active_vpn, retry_label=retry_label, retry_callback=retry_callback, vpn_fail_note=vpn_fail_note,
+            ):
                 return
-
-            vpn_event = getattr(app, "vpn_ready_event", None) or getattr(app, "happ_ready_event", None)
-            vpn_ready = self.wait_event_or_cancel(vpn_event, 55.0) if vpn_event else True
-
-            if app.workspace_cancel_event.is_set():
-                LOG.info("Runner thread detected cancellation during VPN wait. Halting.")
-                if not app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id}):
-                    LOG.warning("Failed to publish cancel_workspace during VPN wait for %s", ws_id)
-                app.power_flow.reset_flow()
+            if not self._wait_and_verify_setup_execution(
+                chat_id, msg_id, render_checklist, ws_id=ws_id, retry_label=retry_label, retry_callback=retry_callback,
+                cancelled_header=cancelled_header, exec_fail_header=exec_fail_header, incomplete_header=incomplete_header,
+            ):
                 return
-
-            vpn_step_id = "incy_vpn" if active_vpn == "incy" else "happ_vpn"
-            vpn_name = "INCY" if active_vpn == "incy" else "Happ"
-
-            terminal_failure = app.workspace_execution_result not in (None, "executed")
-            if not terminal_failure and ((not vpn_ready and (vpn_event and not vpn_event.is_set())) or app.app_statuses.get(vpn_step_id) in ("❌", "❌ Ошибка VPN")):
-                cancel_sent = app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
-                app.app_statuses[vpn_step_id] = "❌ Ошибка VPN"
-                error_text = render_checklist() + f"\n\n<b>Не удалось подтвердить подключение {vpn_name} (VPN).</b>\n{vpn_fail_note}"
-                if not cancel_sent:
-                    LOG.warning("Failed to publish cancel_workspace after VPN failure for %s", ws_id)
-                    error_text += "\n⚠️ Команда отмены не доставлена на ПК (сбой MQTT) — агент мог продолжить запуск."
-                self._finish_setup_message(
-                    chat_id,
-                    msg_id,
-                    error_text,
-                    build_setup_retry_markup(retry_label, retry_callback, include_screenshot=True),
-                )
-                return
-
-            ws_executed = self.wait_event_or_cancel(app.workspace_executed_event, 65.0)
-
-            if app.workspace_cancel_event.is_set():
-                LOG.info("Runner thread detected cancellation during setup execution wait. Halting.")
-                if not app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id}):
-                    LOG.warning("Failed to publish cancel_workspace during setup execution wait for %s", ws_id)
-                app.power_flow.reset_flow()
-                return
-
-            if getattr(app, "workspace_execution_result", None) == "cancelled":
-                LOG.info("Desktop agent reported setup execution cancelled.")
-                cancel_text = render_checklist() + f"\n\n<b>{cancelled_header}</b>"
-                self._finish_setup_message(
-                    chat_id,
-                    msg_id,
-                    cancel_text,
-                    build_setup_retry_markup(retry_label, retry_callback),
-                )
-                return
-
-            if not ws_executed or app.workspace_execution_result != "executed":
-                cancel_sent = app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
-                error_text = render_checklist() + f"\n\n<b>{exec_fail_header}</b>\nDesktop-агент сообщил о сбое или запуск превысил таймаут."
-                if app.workspace_execution_result:
-                    reason = app.workspace_execution_data.get("error") or app.workspace_execution_result
-                    error_text += f"\nПричина: {html.escape(str(reason))}"
-                if not cancel_sent:
-                    LOG.warning("Failed to publish cancel_workspace after execution timeout/failure for %s", ws_id)
-                    error_text += "\n⚠️ Команда отмены не доставлена на ПК (сбой MQTT) — агент мог продолжить запуск."
-                self._finish_setup_message(
-                    chat_id,
-                    msg_id,
-                    error_text,
-                    build_setup_retry_markup(retry_label, retry_callback, include_screenshot=True),
-                )
-                return
-
-            unverified = [s["label"] for s in app.current_workspace_steps if app.app_statuses.get(s["id"]) != "✅"]
-            if unverified:
-                notice_text = render_checklist() + f"\n\n<b>{incomplete_header}</b>\nНе подтверждены: {', '.join(unverified)}"
-                self._finish_setup_message(
-                    chat_id,
-                    msg_id,
-                    notice_text,
-                    build_setup_retry_markup(retry_label, retry_callback, include_screenshot=True),
-                )
-                return
-
             if self.stop_workspace_if_locked(chat_id, msg_id):
                 return
-
             if minimize_windows and not self._run_minimize_windows_step(chat_id, msg_id, render_checklist):
                 return
-
             if minimize_windows and self.stop_workspace_if_locked(chat_id, msg_id):
                 return
 
-            final_text = render_checklist() + f"\n\n{success_body}"
             self._finish_setup_message(
-                chat_id,
-                msg_id,
-                final_text,
-                build_setup_success_markup(include_esc=include_esc),
+                chat_id, msg_id, render_checklist() + f"\n\n{success_body}", build_setup_success_markup(include_esc=include_esc),
             )
         finally:
             app.active_workspace_cmd_id = None

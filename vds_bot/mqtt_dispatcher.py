@@ -8,7 +8,6 @@ import hashlib
 import html
 import json
 import logging
-import math
 import os
 import threading
 import time
@@ -19,6 +18,7 @@ from .power_scheduler import (
     is_pc_online_for_auto_led,
     sync_auto_led,
 )
+from .power_transitions import is_stale_graceful_shutdown, parse_graceful_shutdown_ts
 from .telegram_delivery import get_delivery
 from .tz import MOSCOW
 
@@ -68,6 +68,29 @@ _CODEX_DIAGNOSTIC_MESSAGES = {
     "process_exited": "Процесс появился, но завершился до появления окна.",
     "not_started": "Окно и процесс за 15 секунд не появились.",
     "error": "Не удалось выполнить проверку запуска.",
+}
+
+_STEALTH_EXIT_REASONS = {
+    "local_hotkey": (
+        "🔓 <b>Режим скрытности отключен локально</b> (хоткей <code>Win+W+1</code>)",
+        "<i>Локальный выход: <code>Win+W+1</code></i>",
+    ),
+    "emergency_escape": (
+        "🔓 <b>Режим скрытности отключен</b> (экстренный выход 5x <code>Escape</code>)",
+        "<i>Экстренный выход: 5x <code>Escape</code></i>",
+    ),
+    "network_offline": (
+        "⚠️ <b>Режим скрытности отключен по таймауту сети</b> (ПК не в сети)",
+        "<i>Аварийный таймер: отсутствие связи</i>",
+    ),
+    "watchdog_timeout": (
+        "⏱ <b>Режим скрытности отключен по таймеру</b> (watchdog)",
+        "<i>Сработал таймер автоотключения</i>",
+    ),
+    "remote_command": (
+        "🔓 <b>Режим скрытности отключен удаленно</b>",
+        "<i>Команда управления</i>",
+    ),
 }
 
 
@@ -145,8 +168,7 @@ class MqttDispatcher:
 
     def _handle_graceful_shutdown(self, _event_type, data, _target_user):
         app = self.app
-        is_retained = isinstance(data, dict) and bool(data.get("_retained"))
-        if is_retained:
+        if isinstance(data, dict) and bool(data.get("_retained")):
             LOG.debug("Ignoring retained graceful_shutdown event: %s", data)
             return
 
@@ -159,34 +181,17 @@ class MqttDispatcher:
         elif pf is not None and hasattr(pf, "reset_flow"):
             pf.reset_flow()
 
-        clear_pending = True
-        parsed_ts = None
-        if event_ts is not None and not isinstance(event_ts, bool):
-            try:
-                val = float(event_ts)
-                if math.isfinite(val):
-                    parsed_ts = val
-            except (ValueError, TypeError):
-                parsed_ts = None
+        parsed_ts = parse_graceful_shutdown_ts(event_ts)
         pending_started_at = getattr(app, "pending_shutdown_started_at", None)
-        if (
-            parsed_ts is not None
-            and parsed_ts > 0.0
-            and isinstance(pending_started_at, (int, float))
-            and not isinstance(pending_started_at, bool)
-            and (parsed_ts + 5.0) < float(pending_started_at)
-        ):
-            clear_pending = False
-        if clear_pending:
+        started_val = (
+            float(pending_started_at)
+            if isinstance(pending_started_at, (int, float)) and not isinstance(pending_started_at, bool)
+            else 0.0
+        )
+        if not is_stale_graceful_shutdown(parsed_ts, started_val):
             app.scheduler.clear_pending_shutdown()
 
-        sync_auto_led(
-            app,
-            False,
-            force_off=True,
-            source="Auto-LED",
-            detail="graceful_shutdown",
-        )
+        sync_auto_led(app, False, force_off=True, source="Auto-LED", detail="graceful_shutdown")
 
     def _handle_physical_input(self, _event_type, data, target_user):
         self.app.physical_btn.handle_event(data, target_user)
@@ -227,8 +232,7 @@ class MqttDispatcher:
             header_data, jpeg_bytes = unpack_screenshot_payload(data)
             cmd_id = header_data.get("id")
             with get_app_state_lock(app):
-                pending_screenshots = getattr(app, "pending_screenshots", {})
-                pending = pending_screenshots.pop(cmd_id, None)
+                pending = getattr(app, "pending_screenshots", {}).pop(cmd_id, None)
             if pending is None and cmd_id == getattr(app, "pending_screenshot_cmd_id", None):
                 pending = {"chat_id": target_user, "requested_at": time.time()}
             if pending is None:
@@ -261,42 +265,43 @@ class MqttDispatcher:
             LOG.exception("Failed to unpack screenshot binary payload")
             app.ui.send_message(target_user, "❌ Ошибка парсинга скриншота от desktop-агента.")
 
-    def _handle_command_timeout(self, _event_type, data, target_user):
+    def _notify_timed_out_ag_and_force_off(self, pending_ag, pending_fo, target_user):
         app = self.app
-        cmd_id = data.get("id")
-        if data.get("action") == "diagnose_codex_launch":
-            app.ui.send_message(target_user, "<b>Проверка Codex</b>\n\nАгент не ответил вовремя. Результат неизвестен.")
-        with get_app_state_lock(app):
-            pending = getattr(app, "pending_screenshots", {}).pop(cmd_id, None)
-            getattr(app, "pending_telemetry_cmd_ids", {}).pop(cmd_id, None)
-            getattr(app, "pending_cmd_timestamps", {}).pop(cmd_id, None)
-            getattr(app, "pending_cmd_deadlines", {}).pop(cmd_id, None)
-            pending_ag = getattr(app, "pending_antigravity_cmd_ids", {}).pop(cmd_id, None)
-            pending_fo = getattr(app, "pending_force_off", {}).pop(cmd_id, None)
-        if pending:
-            app.ui.send_message(pending["chat_id"], "❌ Desktop-агент не прислал скриншот за 35 секунд.")
         if pending_ag:
             if isinstance(pending_ag, (tuple, list)):
                 ag_chat_id = pending_ag[0] if len(pending_ag) > 0 and pending_ag[0] else target_user
                 ag_msg_id = pending_ag[1] if len(pending_ag) > 1 else None
             else:
                 ag_chat_id, ag_msg_id = target_user, None
-            app.ui.send_message(
-                ag_chat_id,
-                "⏱ <b>Таймаут запроса к Antigravity.</b>\nDesktop-агент не ответил вовремя.",
-                message_id=ag_msg_id,
-            )
+            app.ui.send_message(ag_chat_id, "⏱ <b>Таймаут запроса к Antigravity.</b>\nDesktop-агент не ответил вовремя.", message_id=ag_msg_id)
 
         if pending_fo and isinstance(pending_fo, dict):
             fo_chat = pending_fo.get("chat_id") or target_user
             fo_msg = pending_fo.get("message_id")
             app.ui.send_message(
                 fo_chat,
-                "<b>⏱ Таймаут аварийного выключения</b>\n\n"
-                "ESP8266 не подтвердил команду. Питание ПК могло остаться включённым.",
+                "<b>⏱ Таймаут аварийного выключения</b>\n\nESP8266 не подтвердил команду. Питание ПК могло остаться включённым.",
                 reply_markup={"inline_keyboard": [app.ui.back_button("power_menu")]},
                 message_id=fo_msg,
             )
+
+    def _handle_command_timeout(self, _event_type, data, target_user):
+        app = self.app
+        cmd_id = data.get("id")
+        if data.get("action") == "diagnose_codex_launch":
+            app.ui.send_message(target_user, "<b>Проверка Codex</b>\n\nАгент не ответил вовремя. Результат неизвестен.")
+        with get_app_state_lock(app):
+            pending_screenshot = getattr(app, "pending_screenshots", {}).pop(cmd_id, None)
+            getattr(app, "pending_telemetry_cmd_ids", {}).pop(cmd_id, None)
+            getattr(app, "pending_cmd_timestamps", {}).pop(cmd_id, None)
+            getattr(app, "pending_cmd_deadlines", {}).pop(cmd_id, None)
+            pending_ag = getattr(app, "pending_antigravity_cmd_ids", {}).pop(cmd_id, None)
+            pending_fo = getattr(app, "pending_force_off", {}).pop(cmd_id, None)
+            pending_console = app.pending_console_cmds.pop(cmd_id, None) if hasattr(app, "pending_console_cmds") else None
+
+        if pending_screenshot:
+            app.ui.send_message(pending_screenshot["chat_id"], "❌ Desktop-агент не прислал скриншот за 35 секунд.")
+        self._notify_timed_out_ag_and_force_off(pending_ag, pending_fo, target_user)
 
         pending_shutdown = getattr(app, "pending_shutdown_cmd_id", None)
         if cmd_id and pending_shutdown and cmd_id == pending_shutdown:
@@ -319,16 +324,12 @@ class MqttDispatcher:
             app.physical_btn.pending_command_id = None
             app.ui.send_message(target_user, "❌ Таймаут ожидания ответа от ESP.")
 
-        pending_cmd = None
-        if hasattr(app, "pending_console_cmds"):
-            with get_app_state_lock(app):
-                pending_cmd = app.pending_console_cmds.pop(cmd_id, None)
-        if pending_cmd:
-            safe_c = html.escape(pending_cmd["command"])
+        if pending_console:
+            safe_c = html.escape(pending_console["command"])
             app.ui.send_message(
-                pending_cmd["chat_id"],
+                pending_console["chat_id"],
                 f"⏱ <b>Таймаут выполнения команды:</b> <code>{safe_c}</code>\n\n"
-                f"Агент <b>{pending_cmd['target'].upper()}</b> не ответил за отведённое время.",
+                f"Агент <b>{pending_console['target'].upper()}</b> не ответил за отведённое время.",
             )
 
     def _handle_ack_event(self, _event_type, data, target_user):
@@ -458,17 +459,17 @@ class MqttDispatcher:
                 if step_id in {"happ_vpn", "incy_vpn"}:
                     self._wake_vpn_waiters()
             app.workspace.update_workspace_card_ui()
-        elif result == "executed":
+            return
+
+        if result == "executed":
             LOG.info("Workspace setup launch_app executed ACK received.")
             app.workspace_execution_result = "executed"
-            app.workspace_execution_data = ack_data
-            app.workspace_executed_event.set()
         else:
             LOG.warning("Workspace setup %s ACK received: %s", result, ack_data)
             app.workspace_execution_result = result or "failed"
-            app.workspace_execution_data = ack_data
-            app.workspace_executed_event.set()
             self._wake_vpn_waiters()
+        app.workspace_execution_data = ack_data
+        app.workspace_executed_event.set()
 
     def _handle_telemetry_ack(self, cmd_id, result, ack_data, target_user):
         app = self.app
@@ -479,10 +480,7 @@ class MqttDispatcher:
                 getattr(app, "pending_cmd_timestamps", {}).pop(cmd_id, None)
         if target is None:
             return
-        if isinstance(target, tuple):
-            req_chat_id, req_msg_id = target
-        else:
-            req_chat_id, req_msg_id = target, None
+        req_chat_id, req_msg_id = target if isinstance(target, tuple) else (target, None)
         if result == "executed" and isinstance(ack_data, dict):
             alerts = app.monitoring.process_telemetry(ack_data)
             for alert_text in alerts:
@@ -500,8 +498,7 @@ class MqttDispatcher:
         for acc in (ack_data.get("accounts") or []):
             if isinstance(acc, dict) and acc.get("id"):
                 raw_id = str(acc["id"])
-                short_hash = hashlib.sha256(raw_id.encode("utf-8")).hexdigest()[:16]
-                new_hashes[short_hash] = raw_id
+                new_hashes[hashlib.sha256(raw_id.encode("utf-8")).hexdigest()[:16]] = raw_id
         if not new_hashes:
             return
         with get_app_state_lock(app):
@@ -550,6 +547,82 @@ class MqttDispatcher:
             message_id=fo_msg,
         )
 
+    @staticmethod
+    def _extract_ag_error(ack_data, fallback):
+        raw_err = ack_data.get("error") if isinstance(ack_data, dict) else None
+        return raw_err if raw_err is not None else fallback
+
+    def _ack_ag_list(self, req_chat_id, req_msg_id, result, ack_data):
+        app = self.app
+        if result == "executed" and isinstance(ack_data, dict):
+            app.latest_antigravity_data = ack_data
+            self._store_antigravity_id_hashes(ack_data)
+            app.ui.send_message(
+                req_chat_id,
+                app.ui.antigravity_card_text(ack_data),
+                reply_markup=app.ui.antigravity_card_markup(ack_data),
+                message_id=req_msg_id,
+            )
+            return
+        err = self._extract_ag_error(ack_data, "Не удалось загрузить аккаунты")
+        app.ui.send_message(req_chat_id, f"❌ Ошибка получения профилей Antigravity: {html.escape(str(err))}", message_id=req_msg_id)
+
+    def _ack_ag_switch(self, req_chat_id, req_msg_id, result, ack_data):
+        app = self.app
+        if result == "executed" and isinstance(ack_data, dict):
+            switched_email = html.escape(str(ack_data.get("email", "—")))
+            msg = f"✅ Профиль Antigravity переключен на <b>{switched_email}</b>!"
+            if ack_data.get("restarted_ide", False):
+                msg += "\n🖥️ <i>IDE Antigravity успешно перезапущена с новым токеном.</i>"
+            app.ui.send_message(req_chat_id, msg)
+            refresh = getattr(app, "refresh_antigravity_menu", None)
+            if refresh is not None:
+                try:
+                    refresh(req_chat_id, message_id=req_msg_id)
+                except Exception as exc:
+                    LOG.debug("Failed refreshing Antigravity menu after switch: %s", exc)
+            return
+        err = self._extract_ag_error(ack_data, "Сбой при переключении")
+        app.ui.send_message(req_chat_id, f"❌ Ошибка смены профиля Antigravity: {html.escape(str(err))}")
+
+    def _ack_ag_restart(self, req_chat_id, req_msg_id, result, _ack_data):
+        text = "🔄 <b>Antigravity IDE перезапущена</b>" if result == "executed" else "❌ Не удалось перезапустить IDE."
+        self.app.ui.send_message(req_chat_id, text, message_id=req_msg_id)
+
+    def _ack_ag_export(self, req_chat_id, req_msg_id, result, ack_data):
+        if result == "executed" and isinstance(ack_data, dict):
+            cnt = ack_data.get("accounts_count", 0)
+            path = html.escape(str(ack_data.get("export_path") or ""))
+            self.app.ui.send_message(
+                req_chat_id,
+                f"<b>Экспорт сохранён локально на ПК.</b>\nАккаунтов: {cnt}\nФайл: <code>{path}</code>",
+                message_id=req_msg_id,
+            )
+            return
+        error = html.escape(str(self._extract_ag_error(ack_data, result or "Неизвестная ошибка")))
+        self.app.ui.send_message(req_chat_id, f"Не удалось сохранить экспорт: <code>{error}</code>", message_id=req_msg_id)
+
+    def _ack_ag_heal(self, req_chat_id, req_msg_id, result, ack_data):
+        app = self.app
+        back_markup = None
+        if req_msg_id and hasattr(app.ui, "back_button"):
+            back_target = "apps_menu" if getattr(app, "current_menu_view", None) == "apps_menu" else "antigravity_menu"
+            back_markup = {"inline_keyboard": [app.ui.back_button(back_target)]}
+        if result == "executed" and isinstance(ack_data, dict):
+            srv = html.escape(str(ack_data.get("server", "—")))
+            lat = ack_data.get("latency", 0)
+            lat_str = f" ({lat}ms)" if lat else ""
+            msg = (
+                f"🌐 <b>Antigravity & VPN успешно восстановлены!</b>\n"
+                f"├ Сервер INCY: <b>{srv}</b>{lat_str}\n"
+                f"├ Google HTTPS: <b>Доступен</b>\n"
+                f"└ Antigravity IDE: <b>Перезапущена</b>"
+            )
+            app.ui.send_message(req_chat_id, msg, reply_markup=back_markup, message_id=req_msg_id)
+            return
+        err = self._extract_ag_error(ack_data, "Не удалось восстановить доступ к Google через VPN")
+        app.ui.send_message(req_chat_id, f"❌ Ошибка лечения Antigravity: {html.escape(str(err))}", reply_markup=back_markup, message_id=req_msg_id)
+
     def _handle_antigravity_ack(self, cmd_id, result, ack_data):
         app = self.app
         with get_app_state_lock(app):
@@ -561,82 +634,17 @@ class MqttDispatcher:
         if target is None:
             return
         req_chat_id, req_msg_id, action_kind = target
-
-        def _extract_error(fallback):
-            raw_err = ack_data.get("error") if isinstance(ack_data, dict) else None
-            return raw_err if raw_err is not None else fallback
-
-        if action_kind == "list":
-            if result == "executed" and isinstance(ack_data, dict):
-                app.latest_antigravity_data = ack_data
-                self._store_antigravity_id_hashes(ack_data)
-                app.ui.send_message(
-                    req_chat_id,
-                    app.ui.antigravity_card_text(ack_data),
-                    reply_markup=app.ui.antigravity_card_markup(ack_data),
-                    message_id=req_msg_id,
-                )
-            else:
-                err = _extract_error("Не удалось загрузить аккаунты")
-                app.ui.send_message(req_chat_id, f"❌ Ошибка получения профилей Antigravity: {html.escape(str(err))}", message_id=req_msg_id)
-        elif action_kind == "switch":
-            if result == "executed" and isinstance(ack_data, dict):
-                switched_email = html.escape(str(ack_data.get("email", "—")))
-                restarted = ack_data.get("restarted_ide", False)
-                msg = f"✅ Профиль Antigravity переключен на <b>{switched_email}</b>!"
-                if restarted:
-                    msg += "\n🖥️ <i>IDE Antigravity успешно перезапущена с новым токеном.</i>"
-                app.ui.send_message(req_chat_id, msg)
-                refresh = getattr(app, "refresh_antigravity_menu", None)
-                if refresh is not None:
-                    try:
-                        refresh(req_chat_id, message_id=req_msg_id)
-                    except Exception:
-                        pass
-            else:
-                err = _extract_error("Сбой при переключении")
-                app.ui.send_message(req_chat_id, f"❌ Ошибка смены профиля Antigravity: {html.escape(str(err))}")
-        elif action_kind == "restart":
-            if result == "executed":
-                app.ui.send_message(req_chat_id, "🔄 <b>Antigravity IDE перезапущена</b>", message_id=req_msg_id)
-            else:
-                app.ui.send_message(req_chat_id, "❌ Не удалось перезапустить IDE.", message_id=req_msg_id)
-        elif action_kind == "export":
-            if result == "executed" and isinstance(ack_data, dict):
-                cnt = ack_data.get("accounts_count", 0)
-                path = html.escape(str(ack_data.get("export_path") or ""))
-                app.ui.send_message(
-                    req_chat_id,
-                    f"<b>Экспорт сохранён локально на ПК.</b>\nАккаунтов: {cnt}\nФайл: <code>{path}</code>",
-                    message_id=req_msg_id,
-                )
-            else:
-                error = html.escape(str(_extract_error(result or "Неизвестная ошибка")))
-                app.ui.send_message(req_chat_id, f"Не удалось сохранить экспорт: <code>{error}</code>", message_id=req_msg_id)
-        elif action_kind in ("heal", "fix"):
-            back_markup = None
-            if req_msg_id and hasattr(app.ui, "back_button"):
-                back_target = "apps_menu" if getattr(app, "current_menu_view", None) == "apps_menu" else "antigravity_menu"
-                back_markup = {"inline_keyboard": [app.ui.back_button(back_target)]}
-            if result == "executed" and isinstance(ack_data, dict):
-                srv = html.escape(str(ack_data.get("server", "—")))
-                lat = ack_data.get("latency", 0)
-                lat_str = f" ({lat}ms)" if lat else ""
-                msg = (
-                    f"🌐 <b>Antigravity & VPN успешно восстановлены!</b>\n"
-                    f"├ Сервер INCY: <b>{srv}</b>{lat_str}\n"
-                    f"├ Google HTTPS: <b>Доступен</b>\n"
-                    f"└ Antigravity IDE: <b>Перезапущена</b>"
-                )
-                app.ui.send_message(req_chat_id, msg, reply_markup=back_markup, message_id=req_msg_id)
-            else:
-                err = _extract_error("Не удалось восстановить доступ к Google через VPN")
-                app.ui.send_message(
-                    req_chat_id,
-                    f"❌ Ошибка лечения Antigravity: {html.escape(str(err))}",
-                    reply_markup=back_markup,
-                    message_id=req_msg_id,
-                )
+        ag_handlers = {
+            "list": self._ack_ag_list,
+            "switch": self._ack_ag_switch,
+            "restart": self._ack_ag_restart,
+            "export": self._ack_ag_export,
+            "heal": self._ack_ag_heal,
+            "fix": self._ack_ag_heal,
+        }
+        handler = ag_handlers.get(action_kind)
+        if handler is not None:
+            handler(req_chat_id, req_msg_id, result, ack_data)
 
     def _handle_media_status(self, _event_type, data, _target_user):
         app = self.app
@@ -666,25 +674,11 @@ class MqttDispatcher:
         app.active_stealth_card = None
 
         reason = (data or {}).get("reason", "local_hotkey")
-        if reason == "local_hotkey":
-            alert_header = "🔓 <b>Режим скрытности отключен локально</b> (хоткей <code>Win+W+1</code>)"
-            footer_reason = "<i>Локальный выход: <code>Win+W+1</code></i>"
-        elif reason == "emergency_escape":
-            alert_header = "🔓 <b>Режим скрытности отключен</b> (экстренный выход 5x <code>Escape</code>)"
-            footer_reason = "<i>Экстренный выход: 5x <code>Escape</code></i>"
-        elif reason == "network_offline":
-            alert_header = "⚠️ <b>Режим скрытности отключен по таймауту сети</b> (ПК не в сети)"
-            footer_reason = "<i>Аварийный таймер: отсутствие связи</i>"
-        elif reason == "watchdog_timeout":
-            alert_header = "⏱ <b>Режим скрытности отключен по таймеру</b> (watchdog)"
-            footer_reason = "<i>Сработал таймер автоотключения</i>"
-        elif reason == "remote_command":
-            alert_header = "🔓 <b>Режим скрытности отключен удаленно</b>"
-            footer_reason = "<i>Команда управления</i>"
+        if reason in _STEALTH_EXIT_REASONS:
+            alert_header, footer_reason = _STEALTH_EXIT_REASONS[reason]
         else:
             alert_header = "🔓 <b>Режим скрытности отключен</b>"
-            clean_reason = html.escape(str(reason))
-            footer_reason = f"<i>Причина: <code>{clean_reason}</code></i>"
+            footer_reason = f"<i>Причина: <code>{html.escape(str(reason))}</code></i>"
 
         if card and isinstance(card, (tuple, list)) and len(card) == 2:
             chat_id, msg_id = card
@@ -703,24 +697,22 @@ class MqttDispatcher:
                 LOG.warning("Failed editing active stealth card %s: %s", msg_id, err)
 
             try:
-                app.ui.send_message(
-                    app.allowed_user_id,
-                    alert_header,
-                )
+                app.ui.send_message(app.allowed_user_id, alert_header)
             except Exception as err:
                 LOG.warning("Failed sending stealth exit alert: %s", err)
-        else:
-            try:
-                app.ui.send_message(
-                    app.allowed_user_id,
-                    f"{alert_header}\n\n"
-                    "• Дисплеи разбужены\n"
-                    "• Ввод мыши и клавиатуры восстановлен\n"
-                    "• Звук восстановлен",
-                    reply_markup=app.ui.stealth_menu_markup(active=False),
-                )
-            except Exception as err:
-                LOG.warning("Failed sending stealth exit notification: %s", err)
+            return
+
+        try:
+            app.ui.send_message(
+                app.allowed_user_id,
+                f"{alert_header}\n\n"
+                "• Дисплеи разбужены\n"
+                "• Ввод мыши и клавиатуры восстановлен\n"
+                "• Звук восстановлен",
+                reply_markup=app.ui.stealth_menu_markup(active=False),
+            )
+        except Exception as err:
+            LOG.warning("Failed sending stealth exit notification: %s", err)
 
     def handle_activity_response_event(self, data):
         if not isinstance(data, dict):
@@ -739,11 +731,7 @@ class MqttDispatcher:
             if not chat_id:
                 return
             if pending_req_id and resp_req_id and resp_req_id != str(pending_req_id).strip():
-                LOG.debug(
-                    "Ignoring stale activity response req_id=%s (expected %s)",
-                    resp_req_id,
-                    pending_req_id,
-                )
+                LOG.debug("Ignoring stale activity response req_id=%s (expected %s)", resp_req_id, pending_req_id)
                 return
             app.pending_activity_chat_id = None
             app.pending_activity_msg_id = None

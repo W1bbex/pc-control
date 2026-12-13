@@ -192,160 +192,133 @@ class MqttGateway:
         emit_data["_retained"] = bool(retain)
         self._emit(event, emit_data)
 
+    @staticmethod
+    def _parse_json_dict(payload: str, label: str) -> dict:
+        data = json.loads(payload)
+        if not isinstance(data, dict):
+            raise ValueError(f"{label} must be a JSON object")
+        return data
+
+    def _on_esp_status_message(self, payload: str, retain: bool) -> None:
+        try:
+            data = self._parse_json_dict(payload, "ESP status payload")
+            if "event" in data and "state" not in data:
+                LOG.info("ESP diagnostic retained=%s data=%s", retain, payload[:1024])
+                return
+            raw_state = data.get("state")
+            current = str(raw_state) if raw_state is not None else "unknown"
+            boot_id = data.get("boot_id")
+            ts = data.get("ts")
+            LOG.info("ESP status retained=%s data=%s", retain, payload[:1024])
+        except Exception:
+            current, boot_id, ts = payload, None, None
+
+        try:
+            self.health.update("esp", current, boot_id=boot_id, ts=ts, is_retained=retain)
+            self._emit_health_state()
+        except Exception as e:
+            LOG.warning("Failed to update esp health: %s", e)
+
+    def _on_system_status_message(self, payload: str, retain: bool) -> None:
+        try:
+            data = self._parse_json_dict(payload, "System status payload")
+            current = str(data["state"]) if data.get("state") is not None else "unknown"
+            session = str(data["session"]) if data.get("session") is not None else "unknown"
+            boot_id, ts = data.get("boot_id"), data.get("ts")
+        except Exception:
+            data = {}
+            current, session, boot_id, ts = payload, "unknown", None, None
+
+        try:
+            event = data.get("event")
+            with self.health.transaction():
+                if event == "graceful_shutdown" or data.get("state") in ("shutdown", "graceful_shutdown"):
+                    self.health.set_graceful_shutdown(ts=ts, reason=data.get("reason", "windows_shutdown"))
+                    event = "graceful_shutdown"
+                self.health.update("windows_system", current, boot_id=boot_id, ts=ts, is_retained=retain)
+                self._record_windows_session(session, current, boot_id, ts, retain, data.get("session_source"))
+            if event in ("graceful_shutdown", "stealth_exit"):
+                self._emit_lifecycle_event(event, data, retain)
+            self._emit_health_state()
+        except Exception as e:
+            LOG.warning("Failed to update windows_system/session health: %s", e)
+
+    def _on_desktop_status_message(self, payload: str, retain: bool) -> None:
+        try:
+            data = self._parse_json_dict(payload, "Desktop status payload")
+            current = str(data["state"]) if data.get("state") is not None else "unknown"
+            boot_id, ts = data.get("boot_id"), data.get("ts")
+        except Exception:
+            data = {}
+            current, boot_id, ts = payload, None, None
+
+        try:
+            event = data.get("event")
+            with self.health.transaction():
+                if event == "graceful_shutdown" or data.get("state") in ("shutdown", "graceful_shutdown"):
+                    self.health.set_graceful_shutdown(ts=ts, reason=data.get("reason", "windows_shutdown"))
+                    event = "graceful_shutdown"
+                self.health.update("windows_desktop", current, boot_id=boot_id, ts=ts, is_retained=retain)
+            if event in ("graceful_shutdown", "stealth_exit"):
+                self._emit_lifecycle_event(event, data, retain)
+            self._emit_health_state()
+        except Exception as e:
+            LOG.warning("Failed to update windows_desktop health: %s", e)
+
+    def _on_telemetry_message(self, topic: str, payload: str, retain: bool) -> None:
+        try:
+            telemetry_data = self._parse_json_dict(payload, "Telemetry payload")
+            ts = telemetry_data.get("ts", telemetry_data.get("timestamp"))
+            boot_id = telemetry_data.get("boot_id")
+            accepted = self.health.update("telemetry", "fresh", ts=ts, boot_id=boot_id, is_retained=retain)
+            self._emit_health_state()
+            if accepted and self.health.get_status("telemetry") == "fresh":
+                emitted_payload = {**telemetry_data, "_retained": True} if retain else telemetry_data
+                self._emit("telemetry", emitted_payload)
+            else:
+                LOG.debug(
+                    "Ignoring stale/rejected telemetry on %s (retained=%s, status=%s)",
+                    topic, retain, self.health.get_status("telemetry"),
+                )
+        except Exception as e:
+            LOG.warning("Failed parsing telemetry on %s: %s", topic, e)
+
     def _on_message(self, client, userdata, message):
         topic = message.topic
         if topic == TOPIC_SCREENSHOT:
-            # Binary image payload
             self._emit("screenshot_image", message.payload)
             return
 
         payload = message.payload.decode("utf-8", errors="replace").strip()
 
-        if topic == TOPIC_MEDIA_STATUS:
+        if topic in (TOPIC_MEDIA_STATUS, TOPIC_ACTIVITY_RESPONSE, TOPIC_PHYSICAL_INPUT):
+            label, event_name, update_media = {
+                TOPIC_MEDIA_STATUS: ("media status", "media_status", True),
+                TOPIC_ACTIVITY_RESPONSE: ("activity response", "activity_response", False),
+                TOPIC_PHYSICAL_INPUT: ("physical_input payload", "physical_input", False),
+            }[topic]
             try:
-                media_state = json.loads(payload)
-                if not isinstance(media_state, dict):
-                    raise ValueError("Media status must be a JSON object")
-                self.last_media_state = media_state
-                self._emit("media_status", media_state)
+                data = self._parse_json_dict(payload, label)
+                if update_media:
+                    self.last_media_state = data
+                self._emit(event_name, data)
             except Exception as e:
-                LOG.warning("Failed parsing media status: %s", e)
-            return
-
-        if topic == TOPIC_ACTIVITY_RESPONSE:
-            try:
-                data = json.loads(payload)
-                if not isinstance(data, dict):
-                    raise ValueError("Activity response must be a JSON object")
-                self._emit("activity_response", data)
-            except Exception as e:
-                LOG.warning("Failed parsing activity response: %s", e)
+                LOG.warning("Failed parsing %s: %s", label, e)
             return
 
         if topic == TOPIC_ESP_STATUS:
-            try:
-                data = json.loads(payload)
-                if not isinstance(data, dict):
-                    raise ValueError("ESP status payload must be a JSON object")
-                if "event" in data and "state" not in data:
-                    LOG.info("ESP diagnostic retained=%s data=%s", message.retain, payload[:1024])
-                    return
-                raw_state = data.get("state")
-                current = str(raw_state) if raw_state is not None else "unknown"
-                boot_id = data.get("boot_id")
-                ts = data.get("ts")
-                LOG.info("ESP status retained=%s data=%s", message.retain, payload[:1024])
-            except Exception:
-                current, boot_id, ts = payload, None, None
-
-            try:
-                self.health.update("esp", current, boot_id=boot_id, ts=ts, is_retained=message.retain)
-                self._emit_health_state()
-            except Exception as e:
-                LOG.warning("Failed to update esp health: %s", e)
-            return
-
-        if topic == TOPIC_SYSTEM_STATUS:
-            try:
-                data = json.loads(payload)
-                if not isinstance(data, dict):
-                    raise ValueError("System status payload must be a JSON object")
-                raw_state = data.get("state")
-                raw_session = data.get("session")
-                current = str(raw_state) if raw_state is not None else "unknown"
-                session = str(raw_session) if raw_session is not None else "unknown"
-                boot_id = data.get("boot_id")
-                ts = data.get("ts")
-            except Exception:
-                data = {}
-                current, session, boot_id, ts = payload, "unknown", None, None
-
-            try:
-                event = data.get("event")
-                with self.health.transaction():
-                    if event == "graceful_shutdown" or data.get("state") in ("shutdown", "graceful_shutdown"):
-                        self.health.set_graceful_shutdown(ts=ts, reason=data.get("reason", "windows_shutdown"))
-                        event = "graceful_shutdown"
-                    self.health.update("windows_system", current, boot_id=boot_id, ts=ts, is_retained=message.retain)
-                    self._record_windows_session(session, current, boot_id, ts, message.retain, data.get("session_source"))
-                if event in ("graceful_shutdown", "stealth_exit"):
-                    self._emit_lifecycle_event(event, data, message.retain)
-                self._emit_health_state()
-            except Exception as e:
-                LOG.warning("Failed to update windows_system/session health: %s", e)
-            return
-
-        if topic == TOPIC_DESKTOP_STATUS:
-            try:
-                data = json.loads(payload)
-                if not isinstance(data, dict):
-                    raise ValueError("Desktop status payload must be a JSON object")
-                raw_state = data.get("state")
-                current = str(raw_state) if raw_state is not None else "unknown"
-                boot_id = data.get("boot_id")
-                ts = data.get("ts")
-            except Exception:
-                data = {}
-                current, boot_id, ts = payload, None, None
-
-            try:
-                event = data.get("event")
-                with self.health.transaction():
-                    if event == "graceful_shutdown" or data.get("state") in ("shutdown", "graceful_shutdown"):
-                        self.health.set_graceful_shutdown(ts=ts, reason=data.get("reason", "windows_shutdown"))
-                        event = "graceful_shutdown"
-                    self.health.update("windows_desktop", current, boot_id=boot_id, ts=ts, is_retained=message.retain)
-                if event in ("graceful_shutdown", "stealth_exit"):
-                    self._emit_lifecycle_event(event, data, message.retain)
-                self._emit_health_state()
-            except Exception as e:
-                LOG.warning("Failed to update windows_desktop health: %s", e)
-            return
-
-        if topic == TOPIC_PHYSICAL_INPUT:
-            try:
-                event_data = json.loads(payload)
-                if not isinstance(event_data, dict):
-                    raise ValueError("Physical input payload must be a JSON object")
-                self._emit("physical_input", event_data)
-            except Exception as e:
-                LOG.warning("Failed parsing physical_input payload: %s", e)
-            return
-
-        if topic in {TOPIC_SYSTEM_ACK, TOPIC_DESKTOP_ACK, TOPIC_GENERAL_ACK}:
+            self._on_esp_status_message(payload, message.retain)
+        elif topic == TOPIC_SYSTEM_STATUS:
+            self._on_system_status_message(payload, message.retain)
+        elif topic == TOPIC_DESKTOP_STATUS:
+            self._on_desktop_status_message(payload, message.retain)
+        elif topic in {TOPIC_SYSTEM_ACK, TOPIC_DESKTOP_ACK, TOPIC_GENERAL_ACK}:
             try:
                 self._handle_ack(json.loads(payload))
             except ValueError as e:
                 LOG.warning("Failed handling ACK on %s: %s", topic, e)
-            return
-
-        if topic in {TOPIC_TELEMETRY, TOPIC_TELEMETRY_LEGACY, TOPIC_SYSTEM_TELEMETRY}:
-            try:
-                telemetry_data = json.loads(payload)
-                if not isinstance(telemetry_data, dict):
-                    raise ValueError("Telemetry payload must be a JSON object")
-                # Older agents only sent ``timestamp``. Accept both fields so
-                # valid telemetry is not downgraded to ``unknown`` while
-                # Windows agents are being rolled out.
-                ts = telemetry_data.get("ts", telemetry_data.get("timestamp"))
-                boot_id = telemetry_data.get("boot_id")
-                accepted = self.health.update("telemetry", "fresh", ts=ts, boot_id=boot_id, is_retained=message.retain)
-                self._emit_health_state()
-                if accepted and self.health.get_status("telemetry") == "fresh":
-                    emitted_payload = telemetry_data
-                    if message.retain:
-                        emitted_payload = {**telemetry_data, "_retained": True}
-                    self._emit("telemetry", emitted_payload)
-                else:
-                    LOG.debug(
-                        "Ignoring stale/rejected telemetry on %s (retained=%s, status=%s)",
-                        topic,
-                        message.retain,
-                        self.health.get_status("telemetry"),
-                    )
-            except Exception as e:
-                LOG.warning("Failed parsing telemetry on %s: %s", topic, e)
-            return
+        elif topic in {TOPIC_TELEMETRY, TOPIC_TELEMETRY_LEGACY, TOPIC_SYSTEM_TELEMETRY}:
+            self._on_telemetry_message(topic, payload, message.retain)
 
     def _handle_ack(self, ack_data):
         if not isinstance(ack_data, dict):

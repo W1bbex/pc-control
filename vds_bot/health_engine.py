@@ -4,7 +4,7 @@ import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, Optional
 
 LOG = logging.getLogger("pc-control-bot.health_engine")
 
@@ -318,172 +318,139 @@ class HealthEngine:
         with self.transaction():
             return self._evaluate_pc_state(telemetry_age, now)
 
+    @staticmethod
+    def _make_state_info(
+        state: str,
+        label: str,
+        reason: str,
+        telemetry_age: Any,
+        sys_status: str,
+        desk_status: str,
+        sess_status: str,
+        esp_status: str,
+        *,
+        mqtt_online: bool = True,
+    ) -> PCStateInfo:
+        return PCStateInfo(
+            state=state,
+            label=label,
+            reason=reason,
+            telemetry_age=telemetry_age,
+            system_status=sys_status,
+            desktop_status=desk_status,
+            session_status=sess_status,
+            esp_status=esp_status,
+            mqtt_online=mqtt_online,
+        )
+
+    def _evaluate_offline_shutdown(
+        self, now: float, telemetry_age: Any, sys_status: str, desk_status: str, sess_status: str, esp_status: str,
+    ) -> Optional[PCStateInfo]:
+        offline_statuses = ("offline", "unknown", "stale", "shutdown", "graceful_shutdown")
+        is_both_offline = sys_status in offline_statuses and desk_status in offline_statuses
+        if not is_both_offline:
+            if now < self.shutdown_observed_until:
+                self.clear_shutdown_observed()
+            if now < self.graceful_shutdown_until:
+                self.clear_graceful_shutdown()
+            return None
+
+        if now < self.shutdown_observed_until:
+            return self._make_state_info(
+                PCState.SHUTDOWN_OBSERVED, "🔴 Выключен (наблюдается)",
+                "ПК перестал отвечать после принятой команды выключения",
+                telemetry_age, sys_status, desk_status, sess_status, esp_status,
+            )
+        if now < self.graceful_shutdown_until:
+            return self._make_state_info(
+                PCState.SHUTDOWN_OBSERVED, "🔴 Выключен (штатно)",
+                "ПК штатно завершил работу через Windows",
+                telemetry_age, sys_status, desk_status, sess_status, esp_status,
+            )
+        return None
+
+    def _evaluate_system_online(
+        self, telemetry_age: Any, sys_status: str, desk_status: str, sess_status: str, esp_status: str, telem_fresh: bool,
+    ) -> PCStateInfo:
+        if sess_status in ("locked", "login_screen"):
+            return self._make_state_info(
+                PCState.LOCKED, "🟡 Экран входа", "Экран Windows заблокирован или ожидает входа",
+                telemetry_age, sys_status, desk_status, sess_status, esp_status,
+            )
+        if sess_status != "unlocked":
+            return self._make_state_info(
+                PCState.BOOTING, "🟡 Загружается", f"Система отвечает, сессия: {sess_status}",
+                telemetry_age, sys_status, desk_status, sess_status, esp_status,
+            )
+
+        if desk_status == "online" and telem_fresh:
+            if esp_status in ("offline", "stale"):
+                return self._make_state_info(
+                    PCState.DEGRADED, "🟡 ESP недоступна",
+                    "Сеанс разблокирован, но модуль питания ESP8266 недоступен (отключен)",
+                    telemetry_age, sys_status, desk_status, sess_status, esp_status,
+                )
+            return self._make_state_info(
+                PCState.READY, "🟢 Готов к работе",
+                "Сеанс разблокирован, desktop-агент онлайн, телеметрия свежая",
+                telemetry_age, sys_status, desk_status, sess_status, esp_status,
+            )
+
+        reasons = []
+        if desk_status != "online":
+            reasons.append(f"desktop-агент {desk_status}")
+        if esp_status in ("offline", "stale"):
+            reasons.append(f"модуль ESP8266 {esp_status}")
+        if telemetry_age is None:
+            reasons.append("телеметрия ещё не получена")
+        elif not telem_fresh:
+            reasons.append(f"телеметрия устарела ({int(telemetry_age)}с)")
+        return self._make_state_info(
+            PCState.DEGRADED, "🟡 Ограниченная работа", "Сеанс разблокирован, но " + ", ".join(reasons),
+            telemetry_age, sys_status, desk_status, sess_status, esp_status,
+        )
+
     def _evaluate_pc_state(self, telemetry_age, now) -> PCStateInfo:
         now = time.time() if now is None else float(now)
         mqtt_status = self.get_status("mqtt_broker")
-        mqtt_online = (mqtt_status == "online")
         sys_status = self.get_status("windows_system")
         desk_status = self.get_status("windows_desktop")
         sess_status = self.get_status("windows_session")
         esp_status = self.get_status("esp")
         telem_status = self.get_status("telemetry")
 
-        # 1. If MQTT is not online:
-        if not mqtt_online:
-            return PCStateInfo(
-                state=PCState.UNREACHABLE,
-                label="⚪ Нет связи с системой",
-                reason="Бот потерял связь с MQTT-брокером",
-                telemetry_age=telemetry_age,
-                system_status=sys_status,
-                desktop_status=desk_status,
-                session_status=sess_status,
-                esp_status=esp_status,
-                mqtt_online=False,
+        if mqtt_status != "online":
+            return self._make_state_info(
+                PCState.UNREACHABLE, "⚪ Нет связи с системой", "Бот потерял связь с MQTT-брокером",
+                telemetry_age, sys_status, desk_status, sess_status, esp_status, mqtt_online=False,
             )
 
-        # 2. Check if SHUTDOWN_OBSERVED or GRACEFUL_SHUTDOWN is active within TTL
-        offline_statuses = ("offline", "unknown", "stale", "shutdown", "graceful_shutdown")
-        is_both_offline = (
-            sys_status in offline_statuses
-            and desk_status in offline_statuses
+        shutdown_info = self._evaluate_offline_shutdown(
+            now, telemetry_age, sys_status, desk_status, sess_status, esp_status,
         )
-        if is_both_offline:
-            if now < self.shutdown_observed_until:
-                return PCStateInfo(
-                    state=PCState.SHUTDOWN_OBSERVED,
-                    label="🔴 Выключен (наблюдается)",
-                    reason="ПК перестал отвечать после принятой команды выключения",
-                    telemetry_age=telemetry_age,
-                    system_status=sys_status,
-                    desktop_status=desk_status,
-                    session_status=sess_status,
-                    esp_status=esp_status,
-                    mqtt_online=True,
-                )
-            if now < self.graceful_shutdown_until:
-                return PCStateInfo(
-                    state=PCState.SHUTDOWN_OBSERVED,
-                    label="🔴 Выключен (штатно)",
-                    reason="ПК штатно завершил работу через Windows",
-                    telemetry_age=telemetry_age,
-                    system_status=sys_status,
-                    desktop_status=desk_status,
-                    session_status=sess_status,
-                    esp_status=esp_status,
-                    mqtt_online=True,
-                )
+        if shutdown_info is not None:
+            return shutdown_info
 
-        if now < self.shutdown_observed_until and not is_both_offline:
-            self.clear_shutdown_observed()
-        if now < self.graceful_shutdown_until and not is_both_offline:
-            self.clear_graceful_shutdown()
-
-        # 3. If system agent is online:
+        telem_fresh = telem_status == "fresh" and telemetry_age is not None and telemetry_age <= 90.0
         if sys_status == "online":
-            if sess_status in ("locked", "login_screen"):
-                return PCStateInfo(
-                    state=PCState.LOCKED,
-                    label="🟡 Экран входа",
-                    reason="Экран Windows заблокирован или ожидает входа",
-                    telemetry_age=telemetry_age,
-                    system_status=sys_status,
-                    desktop_status=desk_status,
-                    session_status=sess_status,
-                    esp_status=esp_status,
-                    mqtt_online=True,
-                )
-            elif sess_status == "unlocked":
-                telem_fresh = (telem_status == "fresh" and (telemetry_age is not None and telemetry_age <= 90.0))
-                if desk_status == "online" and telem_fresh:
-                    if esp_status in ("offline", "stale"):
-                        return PCStateInfo(
-                            state=PCState.DEGRADED,
-                            label="🟡 ESP недоступна",
-                            reason="Сеанс разблокирован, но модуль питания ESP8266 недоступен (отключен)",
-                            telemetry_age=telemetry_age,
-                            system_status=sys_status,
-                            desktop_status=desk_status,
-                            session_status=sess_status,
-                            esp_status=esp_status,
-                            mqtt_online=True,
-                        )
-                    return PCStateInfo(
-                        state=PCState.READY,
-                        label="🟢 Готов к работе",
-                        reason="Сеанс разблокирован, desktop-агент онлайн, телеметрия свежая",
-                        telemetry_age=telemetry_age,
-                        system_status=sys_status,
-                        desktop_status=desk_status,
-                        session_status=sess_status,
-                        esp_status=esp_status,
-                        mqtt_online=True,
-                    )
-                else:
-                    reasons = []
-                    if desk_status != "online":
-                        reasons.append(f"desktop-агент {desk_status}")
-                    if esp_status in ("offline", "stale"):
-                        reasons.append(f"модуль ESP8266 {esp_status}")
-                    if telemetry_age is None:
-                        reasons.append("телеметрия ещё не получена")
-                    elif telemetry_age > 90.0 or telem_status != "fresh":
-                        reasons.append(f"телеметрия устарела ({int(telemetry_age)}с)")
-                    return PCStateInfo(
-                        state=PCState.DEGRADED,
-                        label="🟡 Ограниченная работа",
-                        reason="Сеанс разблокирован, но " + ", ".join(reasons),
-                        telemetry_age=telemetry_age,
-                        system_status=sys_status,
-                        desktop_status=desk_status,
-                        session_status=sess_status,
-                        esp_status=esp_status,
-                        mqtt_online=True,
-                    )
-            else:
-                # sess_status is no_console or unknown or booting
-                return PCStateInfo(
-                    state=PCState.BOOTING,
-                    label="🟡 Загружается",
-                    reason=f"Система отвечает, сессия: {sess_status}",
-                    telemetry_age=telemetry_age,
-                    system_status=sys_status,
-                    desktop_status=desk_status,
-                    session_status=sess_status,
-                    esp_status=esp_status,
-                    mqtt_online=True,
-                )
+            return self._evaluate_system_online(
+                telemetry_age, sys_status, desk_status, sess_status, esp_status, telem_fresh,
+            )
 
-        # 4. If system agent is NOT online (offline, stale, unknown),
-        # but desktop agent is online or fresh telemetry is arriving:
-        telem_fresh = (telem_status == "fresh" and (telemetry_age is not None and telemetry_age <= 90.0))
         if desk_status == "online" or telem_fresh:
             effective_sess = "unlocked" if sess_status in ("unknown", "", None) else sess_status
             reasons = [f"системный агент {sys_status}"]
             if esp_status in ("offline", "stale"):
                 reasons.append(f"ESP8266 {esp_status}")
-            return PCStateInfo(
-                state=PCState.DEGRADED,
-                label="🟡 Ограниченная работа",
-                reason=f"ПК включён (desktop: {desk_status}), но " + ", ".join(reasons),
-                telemetry_age=telemetry_age,
-                system_status=sys_status,
-                desktop_status=desk_status,
-                session_status=effective_sess,
-                esp_status=esp_status,
-                mqtt_online=True,
+            return self._make_state_info(
+                PCState.DEGRADED, "🟡 Ограниченная работа",
+                f"ПК включён (desktop: {desk_status}), но " + ", ".join(reasons),
+                telemetry_age, sys_status, desk_status, effective_sess, esp_status,
             )
 
-        # 5. Otherwise, connection lost without confirmed shutdown:
-        return PCStateInfo(
-            state=PCState.UNREACHABLE,
-            label="⚪ Связь потеряна",
-            reason="Связь потеряна, состояние ПК неизвестно (нет подтверждения выключения)",
-            telemetry_age=telemetry_age,
-            system_status=sys_status,
-            desktop_status=desk_status,
-            session_status=sess_status,
-            esp_status=esp_status,
-            mqtt_online=True,
+        return self._make_state_info(
+            PCState.UNREACHABLE, "⚪ Связь потеряна",
+            "Связь потеряна, состояние ПК неизвестно (нет подтверждения выключения)",
+            telemetry_age, sys_status, desk_status, sess_status, esp_status,
         )
 
