@@ -302,6 +302,8 @@ class VpnManagerMixin:
         if self.check_incy_vpn_active():
             LOG.info("INCY VPN is already active and verified")
             return self._finalize_incy_connection(verify_google, already_connected=True)
+        if cancel_event and cancel_event.is_set():
+            return {"cancelled": True}
 
         incy_cmd = self.config.get("apps", {}).get("INCY", r"C:\Program Files\INCY\incy.exe")
         resolved_exe = os.path.expandvars(str(incy_cmd))
@@ -321,10 +323,16 @@ class VpnManagerMixin:
         )
         if is_running:
             LOG.info("INCY process is running but disconnected; stopping to apply autoConnect on fresh launch")
-            self._stop_incy_processes()
+            if not self._stop_incy_processes():
+                LOG.warning("Failed to stop running INCY process; aborting autoConnect update")
+                return {"verified": False, "reason": "failed_to_stop_existing_incy"}
 
+        if cancel_event and cancel_event.is_set():
+            return {"cancelled": True}
         if not self._ensure_incy_autoconnect_preference(gen):
             return {"verified": False, "reason": "superseded"}
+        if cancel_event and cancel_event.is_set():
+            return {"cancelled": True}
 
         LOG.info("Launching INCY: %s", resolved_exe)
         launched, err_code = self._launch_incy_executable(resolved_exe)
@@ -588,7 +596,7 @@ class VpnManagerMixin:
             LOG.warning("Google HTTPS probe failed on server %s; trying next", switch_res.get("server"))
 
         if not working_server:
-            if self.probe_google_https(timeout=4.0):
+            if self.check_incy_vpn_active() and self.probe_google_https(timeout=4.0):
                 working_server = {"server": "Текущий сервер INCY", "latency": 0}
             else:
                 return {

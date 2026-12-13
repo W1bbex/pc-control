@@ -622,3 +622,54 @@ def test_connect_incy_vpn_and_switch_server_share_generation_token(tmp_path):
     assert sw_results[0]["success"] is False
     assert "Superseded" in sw_results[0]["error"]
     mock_popen.assert_called_once()
+
+
+def test_heal_vpn_and_antigravity_requires_active_incy_tunnel_for_fallback():
+    class TestVpn(VpnManagerMixin):
+        def __init__(self):
+            self.config = {}
+
+    vpn = TestVpn()
+    with patch("core.antigravity_switcher.AntigravityAccountManager.kill_ide"), \
+         patch.object(vpn, "switch_next_incy_server", return_value={"success": False, "error": "no servers"}), \
+         patch.object(vpn, "check_incy_vpn_active", return_value=False), \
+         patch.object(vpn, "probe_google_https", return_value=True), \
+         patch("core.antigravity_switcher.AntigravityAccountManager.launch_ide") as mock_launch, \
+         patch("time.sleep"):
+        res_fail = vpn.heal_vpn_and_antigravity(attempts=1)
+
+    assert res_fail["success"] is False
+    mock_launch.assert_not_called()
+
+    with patch("core.antigravity_switcher.AntigravityAccountManager.kill_ide"), \
+         patch.object(vpn, "switch_next_incy_server", return_value={"success": False, "error": "switch failed"}), \
+         patch.object(vpn, "check_incy_vpn_active", return_value=True), \
+         patch.object(vpn, "probe_google_https", return_value=True), \
+         patch("core.antigravity_switcher.AntigravityAccountManager.launch_ide", return_value=True) as mock_launch_ok, \
+         patch("time.sleep"):
+        res_ok = vpn.heal_vpn_and_antigravity(attempts=1)
+
+    assert res_ok["success"] is True
+    assert res_ok["server"] == "Текущий сервер INCY"
+    mock_launch_ok.assert_called_once()
+
+
+def test_connect_incy_vpn_aborts_when_existing_process_fails_to_stop(tmp_path):
+    incy_exe = tmp_path / "incy.exe"
+    incy_exe.write_bytes(b"")
+    pref_file = tmp_path / "preferences.json"
+    pref_file.write_text('{"autoConnect": false}', encoding="utf-8")
+
+    vpn = VpnManagerMixin()
+    vpn.config = {"apps": {"INCY": str(incy_exe)}}
+
+    with patch.object(vpn, "check_incy_vpn_active", return_value=False), \
+         patch("desktop.vpn_manager.psutil.process_iter", return_value=[MagicMock(info={"name": "incy.exe"})]), \
+         patch.object(vpn, "_stop_incy_processes", return_value=False), \
+         patch("desktop.vpn_manager.subprocess.Popen") as mock_popen, \
+         patch("os.path.expandvars", side_effect=lambda s: str(pref_file) if "preferences.json" in s else s):
+        res = vpn.connect_incy_vpn()
+
+    assert res == {"verified": False, "reason": "failed_to_stop_existing_incy"}
+    assert json.loads(pref_file.read_text(encoding="utf-8"))["autoConnect"] is False
+    mock_popen.assert_not_called()
