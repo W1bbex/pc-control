@@ -21,6 +21,12 @@ import winrt.windows.media.control as wmc
 from core.media_catalog import resolve_catalog_track
 from core.media_commands import execute_session_command
 from core.runtime_config import ensure_env_loaded
+from core.yandex_music_client import (
+    build_yandex_headers,
+    fetch_liked_track_ids,
+    mount_physical_lan_adapter,
+    post_track_like_toggle,
+)
 
 LOG = logging.getLogger("media_manager")
 _MEDIA_LOCK_INIT_GUARD = threading.Lock()
@@ -51,14 +57,15 @@ _DEFAULT_UI_ICONS: Dict[str, Tuple[str, str]] = {
 
 
 def _load_config_data() -> dict:
-    if CONFIG_PATH.exists():
-        try:
-            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                return data if isinstance(data, dict) else {}
-        except Exception:
-            pass
-    return {}
+    if not CONFIG_PATH.exists():
+        return {}
+    try:
+        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            return data if isinstance(data, dict) else {}
+    except (OSError, ValueError) as exc:
+        LOG.debug("Ignoring unreadable config.json at %s: %s", CONFIG_PATH, exc)
+        return {}
 
 
 def _load_canonical_icons() -> dict:
@@ -71,8 +78,8 @@ def _load_canonical_icons() -> dict:
                 with open(candidate, "r", encoding="utf-8") as f:
                     data = json.load(f)
                     return data if isinstance(data, dict) else {}
-            except Exception:
-                pass
+            except (OSError, ValueError) as exc:
+                LOG.debug("Ignoring unreadable icons.json at %s: %s", candidate, exc)
     return {}
 
 
@@ -87,9 +94,7 @@ def get_ui_icons() -> Dict[str, str]:
             ui_key: str(canonical.get(icon_key, fallback))
             for ui_key, (icon_key, fallback) in _DEFAULT_UI_ICONS.items()
         }
-        icons["tag_heart_liked"] = str(
-            canonical.get("heart_liked", canonical.get("heart", "5346267379007530615"))
-        )
+        icons["tag_heart_liked"] = str(canonical.get("heart_liked", canonical.get("heart", "5346267379007530615")))
         _UI_ICONS_CACHE = icons
         return dict(_UI_ICONS_CACHE)
 
@@ -98,12 +103,10 @@ def _resolve_media_defaults() -> Dict[str, Any]:
     """Load environment and config defaults lazily during MediaManager initialization."""
     ensure_env_loaded()
     cfg = _load_config_data()
-    tg_cfg = cfg.get("telegram")
-    if not isinstance(tg_cfg, dict):
-        tg_cfg = {}
-    ym_cfg = cfg.get("yandex_music")
-    if not isinstance(ym_cfg, dict):
-        ym_cfg = {}
+    raw_tg = cfg.get("telegram")
+    tg_cfg: Dict[str, Any] = raw_tg if isinstance(raw_tg, dict) else {}
+    raw_ym = cfg.get("yandex_music")
+    ym_cfg: Dict[str, Any] = raw_ym if isinstance(raw_ym, dict) else {}
 
     default_token = (
         globals().get("DEFAULT_TOKEN")
@@ -115,9 +118,9 @@ def _resolve_media_defaults() -> Dict[str, Any]:
     default_user_id = globals().get("DEFAULT_USER_ID")
     if default_user_id is None:
         raw_tg_uid = os.getenv("TELEGRAM_USER_ID")
-        if raw_tg_uid is None or raw_tg_uid == "":
+        if raw_tg_uid in (None, ""):
             raw_tg_uid = tg_cfg.get("user_id")
-        default_user_id = 0 if (raw_tg_uid is None or raw_tg_uid == "") else raw_tg_uid
+        default_user_id = 0 if raw_tg_uid in (None, "") else raw_tg_uid
 
     yandex_token = (
         globals().get("YANDEX_TOKEN")
@@ -128,9 +131,9 @@ def _resolve_media_defaults() -> Dict[str, Any]:
     yandex_uid = globals().get("YANDEX_UID")
     if yandex_uid is None:
         raw_ym_uid = os.getenv("YANDEX_MUSIC_UID")
-        if raw_ym_uid is None or raw_ym_uid == "":
+        if raw_ym_uid in (None, ""):
             raw_ym_uid = ym_cfg.get("uid")
-        yandex_uid = 0 if (raw_ym_uid is None or raw_ym_uid == "") else raw_ym_uid
+        yandex_uid = 0 if raw_ym_uid in (None, "") else raw_ym_uid
 
     return {
         "default_token": default_token,
@@ -156,6 +159,14 @@ def __getattr__(name: str):
 
 
 class MediaManager:
+    _last_artist: str
+    _last_duration: float
+    _last_raw_position: float
+    _resolved_title: str
+    _resolved_artist: str
+    _last_published_pos: float
+    _last_published_time: float
+
     def __init__(
         self,
         token: Optional[str] = None,
@@ -174,12 +185,14 @@ class MediaManager:
         self.last_state: Dict[str, Any] = {}
         self._lock = threading.Lock()
         self._session_lock = threading.Lock()
+        self._loop_lock = threading.Lock()
         self._async_poll_lock: Optional[asyncio.Lock] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._thread: Optional[threading.Thread] = None
+        self._toggle_like_thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
+        self._stopped = False
 
-        # Yandex Music Account & Likes
         self.yandex_token = yandex_token if yandex_token is not None else defaults["yandex_token"]
         try:
             self.yandex_uid = int(yandex_uid if yandex_uid is not None else defaults["yandex_uid"])
@@ -191,19 +204,21 @@ class MediaManager:
         self.current_cover_url: Optional[str] = None
         self.current_is_liked = False
 
-        # HTTP session for connection pooling (avoids repeated TLS handshakes)
         self._http_session = requests.Session()
         self._mount_phys_adapter(self._http_session)
 
-        # Local playback clock anchor
         self._anchor_time = time.time()
         self._anchor_pos = 0.0
         self._last_title = ""
+        self._last_artist = ""
+        self._last_duration = 0.0
         self._last_playing = False
+        self._last_raw_position = -1.0
+        self._last_published_time = 0.0
+        self._last_published_pos = 0.0
         self._resolve_cache: Dict[Any, Any] = {}
         self._session_manager = None
 
-        # Pre-warm likes in background so first track change is fast
         threading.Thread(
             target=self._sync_likes_if_needed,
             kwargs={"force": True},
@@ -211,75 +226,29 @@ class MediaManager:
             daemon=True,
         ).start()
 
-    def _get_lock(self):
-        lock = getattr(self, "_lock", None)
+    def _ensure_guard_lock(self, attr_name: str) -> threading.Lock:
+        lock = getattr(self, attr_name, None)
         if lock is not None:
             return lock
         with _MEDIA_LOCK_INIT_GUARD:
-            lock = getattr(self, "_lock", None)
+            lock = getattr(self, attr_name, None)
             if lock is None:
                 lock = threading.Lock()
-                self._lock = lock
+                setattr(self, attr_name, lock)
             return lock
 
-    def _get_session_lock(self):
-        lock = getattr(self, "_session_lock", None)
-        if lock is not None:
-            return lock
-        with _MEDIA_LOCK_INIT_GUARD:
-            lock = getattr(self, "_session_lock", None)
-            if lock is None:
-                lock = threading.Lock()
-                self._session_lock = lock
-            return lock
+    def _get_lock(self) -> threading.Lock:
+        return self._ensure_guard_lock("_lock")
+
+    def _get_session_lock(self) -> threading.Lock:
+        return self._ensure_guard_lock("_session_lock")
+
+    def _get_loop_lock(self) -> threading.Lock:
+        return self._ensure_guard_lock("_loop_lock")
 
     @staticmethod
     def _mount_phys_adapter(session: requests.Session) -> None:
-        """Bind physical LAN interface for Yandex Music so requests bypass active VPN TUN."""
-        try:
-            import socket
-
-            from requests.adapters import HTTPAdapter
-
-            class _SourceAddressAdapter(HTTPAdapter):
-                def __init__(self, source_address, **kwargs):
-                    self.source_address = source_address
-                    super().__init__(**kwargs)
-
-                def init_poolmanager(self, *args, **kwargs):
-                    kwargs["source_address"] = self.source_address
-                    super().init_poolmanager(*args, **kwargs)
-
-            def _get_best_phys_ip():
-                try:
-                    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-                        sock.connect(("77.88.8.8", 53))
-                        ip = sock.getsockname()[0]
-                        if ip and not ip.startswith(("127.", "198.18.", "169.254.")):
-                            return ip
-                except Exception:
-                    pass
-                try:
-                    ips = socket.gethostbyname_ex(socket.gethostname())[2]
-                    phys_ips = [ip for ip in ips if not ip.startswith(("127.", "198.18.", "169.254."))]
-                    return phys_ips[0] if phys_ips else None
-                except Exception:
-                    return None
-
-            phys_ip = _get_best_phys_ip()
-            if phys_ip:
-                adapter = _SourceAddressAdapter((phys_ip, 0))
-                session.mount("https://api.music.yandex.net/", adapter)
-                session.mount("http://api.music.yandex.net/", adapter)
-        except Exception as e:
-            LOG.debug("Could not mount physical source address adapter: %s", e)
-
-    def _get_loop_lock(self) -> threading.Lock:
-        lock = getattr(self, "_loop_lock", None)
-        if lock is None:
-            lock = threading.Lock()
-            self._loop_lock = lock
-        return lock
+        mount_physical_lan_adapter(session)
 
     def _schedule_coro(self, coro) -> bool:
         with self._get_loop_lock():
@@ -315,8 +284,8 @@ class MediaManager:
                 if self._http_session is session:
                     try:
                         session.close()
-                    except Exception:
-                        pass
+                    except Exception as close_exc:
+                        LOG.debug("Session close error skipped: %s", close_exc)
                     recreated = requests.Session()
                     self._mount_phys_adapter(recreated)
                     self._http_session = recreated
@@ -330,14 +299,9 @@ class MediaManager:
         return self._session_manager
 
     def _get_yandex_headers(self) -> Dict[str, str]:
-        return {
-            "Authorization": f"OAuth {self.yandex_token}",
-            "X-Yandex-Music-Client": "YandexMusicDesktopAppWindows/5.34.1",
-            "X-Yandex-Music-Frontend": "new",
-            "X-Yandex-Music-Without-Invocation-Info": "1",
-        }
+        return build_yandex_headers(self.yandex_token)
 
-    def _sync_likes_if_needed(self, force: bool = False):
+    def _sync_likes_if_needed(self, force: bool = False) -> None:
         if not getattr(self, "yandex_token", None) or not getattr(self, "yandex_uid", None):
             return
         now = time.time()
@@ -347,32 +311,16 @@ class MediaManager:
         if not force and now - last_fetch < 60.0:
             return
         try:
-            resp = self._request_with_retry(
-                "GET",
-                f"https://api.music.yandex.net/users/{self.yandex_uid}/likes/tracks",
-                headers=self._get_yandex_headers(),
-                timeout=5,
+            new_liked = fetch_liked_track_ids(
+                self._request_with_retry,
+                self.yandex_uid,
+                self._get_yandex_headers(),
             )
-            status = getattr(resp, "status_code", None)
-            if isinstance(status, int) and status >= 400:
-                LOG.warning("Yandex Music likes sync returned HTTP %s", status)
-                return
-            r = resp.json()
-            data = r.get("result", r) if isinstance(r, dict) else {}
-            library = data.get("library") if isinstance(data, dict) else None
-            tracks = library.get("tracks") if isinstance(library, dict) else None
-            if isinstance(tracks, list):
-                new_liked = {str(x.get("id")) for x in tracks if x.get("id")}
+            if new_liked is not None:
                 with lock:
                     self.liked_track_ids = new_liked
                     self._last_liked_fetch = now
-                    liked_count = len(new_liked)
-                LOG.info("Synced %d liked tracks from Yandex Music", liked_count)
-            else:
-                with lock:
-                    liked_count = len(getattr(self, "liked_track_ids", ()))
-                if liked_count:
-                    LOG.warning("Yandex Music likes sync returned invalid data (%s), keeping %d cached tracks", r.get("name") if isinstance(r, dict) else "", liked_count)
+                LOG.info("Synced %d liked tracks from Yandex Music", len(new_liked))
         except Exception as e:
             LOG.warning("Failed syncing Yandex Music likes: %s", e)
 
@@ -414,17 +362,13 @@ class MediaManager:
             self._resolve_cache = {}
         if len(self._resolve_cache) >= MAX_RESOLVE_CACHE_SIZE and cache_key not in self._resolve_cache:
             try:
-                oldest_key = next(iter(self._resolve_cache))
-                del self._resolve_cache[oldest_key]
-            except (StopIteration, KeyError):
-                pass
+                del self._resolve_cache[next(iter(self._resolve_cache))]
+            except (StopIteration, KeyError) as exc:
+                LOG.debug("Cache eviction skipped: %s", exc)
         self._resolve_cache[cache_key] = res
 
     def _resolve_current_track_for_like(self) -> Tuple[Optional[str], bool, str, str, float, bool]:
-        """Resolve track ID and metadata snapshot for toggling like.
-
-        Returns (track_id, is_liked, last_title, last_artist, last_duration, stale_race).
-        """
+        """Resolve track ID and metadata snapshot for toggling like."""
         lock = self._get_lock()
         with lock:
             track_id = self.current_track_id
@@ -507,25 +451,14 @@ class MediaManager:
             return False
 
         try:
-            headers = self._get_yandex_headers()
-            target_url = (
-                f"https://api.music.yandex.net/users/{self.yandex_uid}/likes/tracks/remove"
-                if is_liked
-                else f"https://api.music.yandex.net/users/{self.yandex_uid}/likes/tracks/add-multiple"
+            ok = post_track_like_toggle(
+                self._request_with_retry,
+                self.yandex_uid,
+                self._get_yandex_headers(),
+                track_id,
+                is_liked,
             )
-            r = self._request_with_retry(
-                "POST",
-                target_url,
-                data={"track-ids": str(track_id)},
-                headers=headers,
-                timeout=5,
-            )
-            status = getattr(r, "status_code", None)
-            action_word = "Removed track" if is_liked else "Added track"
-            LOG.info("%s %s %s likes, status: %s", action_word, track_id, "from" if is_liked else "to", status)
-            if status != 200:
-                if isinstance(status, int) and status >= 400:
-                    LOG.warning("Yandex Music toggle_like failed with HTTP %s for track %s", status, track_id)
+            if not ok:
                 return False
 
             state_copy = self._apply_like_state_update(
@@ -533,7 +466,6 @@ class MediaManager:
             )
             if state_copy and getattr(self, "on_status_change", None):
                 self.on_status_change(state_copy)
-
             return True
         except Exception as e:
             LOG.error("Failed toggling track like: %s", e)
@@ -544,15 +476,13 @@ class MediaManager:
             sessions = manager.get_sessions()
             ignored_apps = {"ayugram", "telegram", "discord", "whatsapp", "viber", "skype"}
 
-            # 1. Look for Yandex Music specifically
             for s in sessions:
                 app_name = (s.source_app_user_model_id or "").lower()
                 if any(m in app_name for m in ignored_apps):
                     continue
-                if "yandex" in app_name or "яндекс" in app_name or "music" in app_name or "\ufffd" in app_name:
+                if any(tag in app_name for tag in ("yandex", "яндекс", "music", "\ufffd")):
                     return s
 
-            # 2. Look for any actively playing session (excluding messengers)
             for s in sessions:
                 app_name = (s.source_app_user_model_id or "").lower()
                 if any(m in app_name for m in ignored_apps):
@@ -561,14 +491,14 @@ class MediaManager:
                 if info and info.playback_status == 4:
                     return s
 
-            # 3. Fallback to Windows current session if not a messenger
             curr = manager.get_current_session()
             if curr:
                 app_name = (curr.source_app_user_model_id or "").lower()
                 if not any(m in app_name for m in ignored_apps):
                     return curr
             return None
-        except Exception:
+        except Exception as exc:
+            LOG.debug("WinRT session enumeration failed: %s", exc)
             return None
 
     @staticmethod
@@ -581,7 +511,6 @@ class MediaManager:
 
         info = session.get_playback_info()
         status_code = info.playback_status if info else 0
-        # PlaybackStatus: 4 = Playing, 5 = Paused, 3 = Stopped, 0 = Closed
         is_playing = status_code == 4
         status_str = "playing" if is_playing else ("paused" if status_code == 5 else "stopped")
 
@@ -630,12 +559,8 @@ class MediaManager:
                 artist = getattr(self, "_resolved_artist", artist)
                 if getattr(self, "current_track_id", None):
                     self.current_is_liked = str(self.current_track_id) in self.liked_track_ids
-                if is_playing != self._last_playing:
+                if is_playing != self._last_playing or position != getattr(self, "_last_raw_position", -1.0):
                     self._last_playing = is_playing
-                    self._anchor_time = now
-                    self._anchor_pos = position
-                    self._last_raw_position = position
-                elif position != getattr(self, "_last_raw_position", -1.0):
                     self._last_raw_position = position
                     self._anchor_time = now
                     self._anchor_pos = position
@@ -692,7 +617,6 @@ class MediaManager:
         try:
             if action == "toggle_like":
                 return await asyncio.to_thread(self._toggle_like)
-
             manager = await self._get_manager()
             session = self._get_target_session(manager)
             return await execute_session_command(action, session, **kwargs)
@@ -743,32 +667,25 @@ class MediaManager:
     def trigger_poll(self) -> None:
         self._schedule_coro(self._poll_step(force=True))
 
+    @staticmethod
+    def _state_changed(prev: Dict[str, Any], cur: Dict[str, Any], now: float, last_pub: float) -> bool:
+        if not prev:
+            return True
+        if any(prev.get(k) != cur.get(k) for k in ("title", "artist", "is_playing", "active", "is_liked", "cover_url")):
+            return True
+        return bool(cur.get("is_playing") and (now - last_pub >= 5.0))
+
     async def _poll_step(self, force: bool = False) -> None:
         poll_lock = self._get_async_poll_lock()
         if poll_lock.locked():
             return
         async with poll_lock:
             state = await self.get_current_state()
-            changed = force
             now = time.time()
             with self._get_lock():
-                if not changed:
-                    if not self.last_state:
-                        changed = True
-                    elif (
-                        self.last_state.get("title") != state.get("title")
-                        or self.last_state.get("artist") != state.get("artist")
-                        or self.last_state.get("is_playing") != state.get("is_playing")
-                        or self.last_state.get("active") != state.get("active")
-                        or self.last_state.get("is_liked") != state.get("is_liked")
-                        or self.last_state.get("cover_url") != state.get("cover_url")
-                        or (
-                            state.get("is_playing")
-                            and (now - getattr(self, "_last_published_time", 0.0) >= 5.0)
-                        )
-                    ):
-                        changed = True
-
+                changed = force or self._state_changed(
+                    self.last_state, state, now, getattr(self, "_last_published_time", 0.0)
+                )
                 if changed:
                     self._last_published_pos = state.get("position", 0.0)
                     self._last_published_time = now
@@ -787,7 +704,6 @@ class MediaManager:
             except Exception as e:
                 LOG.exception("Error in media manager poll step: %s", e)
 
-            # Sleep 3.5s if playing, 4.0s if active/paused, or 5.0s if idle (near 0% CPU for Explorer and Python)
             with self._get_lock():
                 last_st = dict(self.last_state) if self.last_state else {}
             sleep_ticks = 35 if last_st.get("is_playing") else (40 if last_st.get("active") else 50)
@@ -814,16 +730,12 @@ class MediaManager:
                     self._loop = None
                     try:
                         loop.close()
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        LOG.debug("Event loop close failed: %s", exc)
                 self._async_poll_lock = None
                 self._session_manager = None
 
-        thread = threading.Thread(
-            target=_target,
-            name="media-manager-winrt",
-            daemon=True,
-        )
+        thread = threading.Thread(target=_target, name="media-manager-winrt", daemon=True)
         self._thread = thread
         thread.start()
         LOG.info("MediaManager started in background WinRT thread.")
@@ -840,6 +752,6 @@ class MediaManager:
             if hasattr(self, "_http_session") and self._http_session:
                 try:
                     self._http_session.close()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    LOG.debug("HTTP session close failed: %s", exc)
         LOG.info("MediaManager stopped.")
