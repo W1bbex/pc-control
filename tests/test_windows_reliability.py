@@ -437,3 +437,78 @@ def test_os_events_win32_ctypes_signatures_configured():
     assert user32.GetWindowThreadProcessId.restype == wintypes.DWORD
     assert kernel32.OpenProcess.restype == wintypes.HANDLE
     assert kernel32.CloseHandle.argtypes == [wintypes.HANDLE]
+
+
+def test_config_example_contains_required_vpn_and_yandex_music_steps():
+    cfg_path = Path(__file__).resolve().parent.parent / "config.example.json"
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    steps = cfg["apps"]["Рабочий сетап"]["steps"]
+    ids = [s.get("id") for s in steps]
+    assert "yandex_music" in ids
+    assert "vpn" in ids
+    assert ids.index("vpn") < ids.index("chrome")
+    assert ids.index("vpn") < ids.index("antigravity")
+
+
+def test_launcher_injects_vpn_step_before_dependent_apps_and_honors_cancel(tmp_path):
+    tg = tmp_path / "Telegram.exe"
+    chrome = tmp_path / "chrome.exe"
+    ag = tmp_path / "Antigravity.exe"
+    happ = tmp_path / "Happ.exe"
+    for f in (tg, chrome, ag, happ):
+        f.write_bytes(b"")
+
+    launcher = LauncherMixin()
+    launcher.config = {
+        "apps": {
+            "Happ": str(happ),
+            "Рабочий сетап": {
+                "steps": [
+                    {"id": "telegram", "label": "Telegram", "command": [str(tg)], "required": True, "verification": {"type": "process_name", "targets": ["telegram.exe"]}},
+                    {"id": "chrome", "label": "Chrome", "command": [str(chrome)], "required": True, "verification": {"type": "process_name", "targets": ["chrome.exe"]}},
+                ]
+            },
+        }
+    }
+    launcher.check_happ_vpn_active = MagicMock(return_value=False)
+    launcher.connect_happ_vpn = MagicMock(return_value={"verified": False, "reason": "vpn_verification_timeout"})
+    spawned = []
+    mock_proc = MagicMock()
+    mock_proc.poll.return_value = None
+
+    def fake_popen(cmd, **_kw):
+        spawned.append(Path(cmd[0]).name.lower())
+        return mock_proc
+
+    with patch("desktop.launcher.subprocess.Popen", side_effect=fake_popen), \
+         patch("desktop.launcher.time.sleep"), \
+         patch.object(launcher, "_is_step_already_running", side_effect=lambda s: False):
+        res = launcher.launch_app("Рабочий сетап", vpn="happ")
+
+    assert res["success"] is False
+    assert res["failed_step"] == "happ_vpn"
+    assert "chrome.exe" not in spawned
+
+    # Cancel triggered during probe_google_https() must prevent launching Antigravity
+    cancel_ev = threading.Event()
+    launcher.config["apps"]["setup_ag"] = {
+        "steps": [{"id": "antigravity", "label": "Antigravity", "command": [str(ag)], "required": True, "verification": {"type": "process_name", "targets": ["antigravity.exe"]}}]
+    }
+
+    def probe_and_cancel(timeout=2.5):
+        cancel_ev.set()
+        return True
+
+    launcher.probe_google_https = probe_and_cancel
+    healed_or_handled, early = launcher._maybe_heal_antigravity(
+        launcher._resolve_launch_step(launcher.config["apps"]["setup_ag"]["steps"][0], 0, "setup_ag", "incy", True),
+        "setup_ag",
+        "incy",
+        [],
+        [],
+        cancel_ev,
+        None,
+    )
+    assert healed_or_handled is True
+    assert early is not None
+    assert early["cancelled"] is True

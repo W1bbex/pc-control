@@ -253,6 +253,55 @@ class LauncherMixin:
             })
         return normalized
 
+    @staticmethod
+    def _step_targets_vpn(step):
+        step_id = str(step.get("id") or step.get("step_id") or "").lower()
+        ver = step.get("verification")
+        if isinstance(ver, dict):
+            ver_type = str(ver.get("type") or "").lower()
+        else:
+            ver_type = str(ver or "").lower()
+        cmd = step.get("command") or ([step.get("executable")] if step.get("executable") else [])
+        exe_text = " ".join(str(x).lower() for x in cmd)
+        return (
+            step_id in ("vpn", "happ_vpn", "incy_vpn")
+            or ver_type in ("vpn", "happ_vpn", "incy_vpn")
+            or ("happ.exe" in exe_text)
+            or ("incy.exe" in exe_text)
+        )
+
+    @classmethod
+    def _ensure_required_vpn_step(cls, normalized_steps, app_key, vpn, connect_vpn, is_scenario):
+        if vpn is None or not connect_vpn or not is_scenario or not normalized_steps:
+            return normalized_steps
+        if (app_key or "").lower() in {"happ", "incy"}:
+            return normalized_steps
+        if any(cls._step_targets_vpn(step) for step in normalized_steps):
+            return normalized_steps
+
+        dependent_ids = {"chrome", "antigravity", "chatgpt", "dolphin", "cursor", "codex"}
+        dependent_exes = ("chrome.exe", "antigravity.exe", "chatgpt", "dolphin", "cursor.exe", "codex")
+        insert_idx = len(normalized_steps)
+        for idx, step in enumerate(normalized_steps):
+            step_id = str(step.get("id") or step.get("step_id") or "").lower()
+            cmd = step.get("command") or ([step.get("executable")] if step.get("executable") else [])
+            exe_text = " ".join(str(x).lower() for x in cmd)
+            if step_id in dependent_ids or any(exe in exe_text for exe in dependent_exes):
+                insert_idx = idx
+                break
+
+        vpn_step = {
+            "id": "vpn",
+            "label": "VPN",
+            "command": ["vpn"],
+            "required": True,
+            "verification": {"type": "vpn"},
+        }
+        updated = list(normalized_steps)
+        updated.insert(insert_idx, vpn_step)
+        LOG.info("Injected required VPN step at index %d before dependent apps for scenario %r", insert_idx, app_key)
+        return updated
+
     def _resolve_launch_step(self, step, idx, app_key, selected_vpn, connect_vpn, total_steps=1):
         step_id = step.get("id") or step.get("step_id", f"step_{idx}")
         label = step.get("label", step_id)
@@ -418,8 +467,7 @@ class LauncherMixin:
         if not is_ag or spec["is_happ"] or spec["is_incy"] or selected_vpn != "incy":
             return False, None
         # Pre-flight check: ensure Google HTTPS is reachable before starting Antigravity to prevent blank window.
-        if self.probe_google_https(timeout=2.5):
-            return False, None
+        google_ok = self.probe_google_https(timeout=2.5)
         if cancel_event and cancel_event.is_set():
             return True, {
                 "app": app_key,
@@ -427,8 +475,11 @@ class LauncherMixin:
                 "verified_steps": verified_steps,
                 "cancelled": True,
                 "success": False,
+                "reason": "cancelled",
                 "desktop_minimized": False,
             }
+        if google_ok:
+            return False, None
         LOG.warning("Pre-launch check for Antigravity: Google HTTPS unreachable! Running auto-heal...")
         import inspect
         heal_kwargs = {"attempts": 2}
@@ -635,6 +686,9 @@ class LauncherMixin:
                 self.workspace_cancellations[workspace_id] = cancel_event
 
         normalized_steps = self._normalize_launch_steps(raw_steps, app_key)
+        normalized_steps = self._ensure_required_vpn_step(
+            normalized_steps, app_key, vpn, connect_vpn, bool(scenario)
+        )
         launched = []
         verified_steps = []
         codex_verified = False
@@ -677,6 +731,16 @@ class LauncherMixin:
                     if early is not None:
                         return early
                     if not healed_or_handled:
+                        if cancel_event and cancel_event.is_set():
+                            return {
+                                "app": app_key,
+                                "launched": launched,
+                                "verified_steps": verified_steps,
+                                "cancelled": True,
+                                "success": False,
+                                "reason": "cancelled",
+                                "desktop_minimized": False,
+                            }
                         if progress_callback:
                             progress_callback({"step_id": spec["step_id"], "app": spec["label"], "state": "starting"})
                         process = self._spawn_step_process(
