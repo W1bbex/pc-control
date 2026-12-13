@@ -38,6 +38,7 @@ MANIFEST_FILES = [
     "vds_bot/__init__.py",
     "vds_bot/action_helpers.py",
     "vds_bot/bot.py",
+    "vds_bot/bot_state.py",
     "vds_bot/console_service.py",
     "vds_bot/health_engine.py",
     "vds_bot/history.py",
@@ -46,14 +47,17 @@ MANIFEST_FILES = [
     "vds_bot/mqtt_dispatcher.py",
     "vds_bot/mqtt_gateway.py",
     "vds_bot/physical_button.py",
+    "vds_bot/physical_ui.py",
     "vds_bot/player_manager.py",
     "vds_bot/power_flow.py",
     "vds_bot/power_scheduler.py",
     "vds_bot/power_state.py",
     "vds_bot/power_transitions.py",
     "vds_bot/power_ui.py",
+    "vds_bot/power_unlock.py",
     "vds_bot/telegram_ui.py",
     "vds_bot/telegram_delivery.py",
+    "vds_bot/telegram_poller.py",
     "vds_bot/tz.py",
     "vds_bot/ui_icons.py",
     "vds_bot/ui_markups.py",
@@ -266,8 +270,8 @@ def run_preflight(remote_release_dir):
         f"PYTHONPATH={remote_release_dir} {REMOTE_BASE}/venv/bin/python -c \""
         f"import sys; sys.path.insert(0, {remote_release_dir!r}); "
         f"from core.command_auth import sign_command_payload; from core.premium_checker import PremiumChecker; "
-        f"from vds_bot import action_helpers, bot, health_engine, history, monitoring, "
-        f"mqtt_gateway, physical_button, power_flow, power_state, power_transitions, power_ui, telegram_ui, telegram_delivery; "
+        f"from vds_bot import action_helpers, bot, bot_state, health_engine, history, monitoring, "
+        f"mqtt_gateway, physical_button, physical_ui, power_flow, power_state, power_transitions, power_ui, power_unlock, telegram_ui, telegram_delivery, telegram_poller; "
         f"from vds_bot.routers import antigravity_router, command_router, console_router, monitoring_router, "
         f"physical_router, player_router, power_router, workspace_router; "
         f"print('ALL_MODULES_IMPORTED_OK')\""

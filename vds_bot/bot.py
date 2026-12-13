@@ -6,9 +6,7 @@ Power Scheduler, MQTT Dispatcher, and Telegram routers.
 """
 
 import concurrent.futures
-import json
 import logging
-import math
 import os
 import signal
 import sys
@@ -21,6 +19,13 @@ import requests
 
 from core.command_auth import validate_hmac_configuration
 
+from .bot_state import (
+    init_app_runtime_state,
+    load_app_state,
+    resolve_menu_view,
+    sanitize_callback_for_log,
+    save_app_state,
+)
 from .console_service import ConsoleService
 from .instance_lock import AlreadyRunningError, ProcessInstanceLock
 from .monitoring import MonitoringManager
@@ -42,22 +47,10 @@ from .routers import (
 )
 from .routers.antigravity_router import open_antigravity_menu
 from .telegram_delivery import get_delivery, send_message_with_callback
+from .telegram_poller import BOT_COMMANDS_SPEC, poll_telegram_updates
 from .telegram_ui import TelegramBotApi
-
-_SENSITIVE_CALLBACK_PREFIXES = (
-    "physical_record_save:",
-    "physical_add:",
-    "physical_unlock_add:",
-)
-
-
-def _sanitize_callback_for_log(data: str) -> str:
-    """Redact button pattern payloads before writing callback_data to logs."""
-    for prefix in _SENSITIVE_CALLBACK_PREFIXES:
-        if data.startswith(prefix):
-            return f"{prefix}<redacted>"
-    return data
-from .workspace_runner import WORKSPACE_STEPS, WorkspaceRunner
+from .workspace_runner import WORKSPACE_STEPS as WORKSPACE_STEPS
+from .workspace_runner import WorkspaceRunner
 
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
 logging.basicConfig(level=logging.INFO, format=LOG_FORMAT)
@@ -73,58 +66,73 @@ MQTT_PORT = int(os.environ.get("MQTT_PORT") or 1883)
 STATE_PATH = Path(os.environ.get("STATE_PATH", "/var/lib/pc-control-bot/state.json"))
 LOCK_PATH = Path(os.environ.get("BOT_LOCK_PATH", str(STATE_PATH.parent / "bot.lock")))
 
+_sanitize_callback_for_log = sanitize_callback_for_log
 
-def resolve_menu_view(data: str) -> Optional[str]:
-    """Resolves whether a callback query data corresponds to navigating to a specific menu view.
-    Returns the view name if it is a menu navigation, or None if it is an action callback.
-    """
-    if not isinstance(data, str):
-        return None
-    if data in ("menu", "main", "flow_unlock_no"):
-        return "main"
-    if data == "apps_menu":
-        return "apps_menu"
-    if data == "power_menu":
-        return "power_menu"
-    if data in ("shutdown_menu", "shutdown_pc") or data.startswith(("shutdown_after:", "shutdown_schedule")):
-        return "shutdown_menu"
-    if data == "reboot_menu":
-        return "reboot_menu"
-    if data == "stealth_menu":
-        return "stealth_menu"
-    if data == "sound_menu" or data.startswith("volume:"):
-        return "sound_menu"
-    if data == "settings_menu":
-        return "settings_menu"
-    if data == "monitoring_menu":
-        return "monitoring_menu"
-    if data == "menu_activity":
-        return "activity_menu"
-    if data == "history_menu" or data.startswith(("history_period:", "history:")):
-        return "history_menu"
-    if data in ("led_menu", "led_palette") or data.startswith("led_"):
-        return "led_menu"
-    if data == "console_close":
-        return "main"
-    if data in ("console_open", "console") or data.startswith("console_"):
-        return "console"
-    if data in ("ag_heal", "ag_fix"):
-        return None
-    if data in ("antigravity_menu", "ag_refresh") or data.startswith("ag_"):
-        return "antigravity_menu"
-    if data in ("game_start_direct", "flow_unlock_and_game") or data.startswith(("flow_game", "direct_game")):
-        return "game_menu"
-    if data in ("workspace_start_direct", "flow_unlock_and_workspace") or data.startswith("workspace_vpn:"):
-        return "workspace_menu"
-    if data in ("physical_button", "physical_test", "physical_record_begin") or data.startswith("physical_"):
-        return "physical_menu"
-    if data in ("player", "player_refresh") or data.startswith("player_"):
-        return "player_menu"
-    return None
+
+def _clear_stale_physical_mode_on_callback(phys: Any, mqtt: Any, data: str) -> None:
+    is_record_action = data in {
+        "physical_record_begin",
+        "physical_back",
+        "physical_clear",
+        "physical_save",
+        "physical_cancel_record",
+    } or data.startswith(("physical_add:", "physical_record_save:"))
+    is_unlock_record_action = data in {
+        "physical_unlock_pattern_begin",
+        "unlock_pat_back",
+        "unlock_pat_reset",
+        "unlock_pat_save",
+    } or data.startswith("unlock_pat_add:")
+
+    def _clear_active_phys_mode():
+        mode = getattr(phys, "mode", None)
+        stop_test = mode == "test" and data != "physical_test"
+        cancel_record = mode == "record_password" and not is_record_action
+        stop_unlock_record = mode == "record_unlock_pattern" and not is_unlock_record_action
+        if stop_test:
+            phys.mode = None
+            phys.input_message_id = None
+            phys.mode_started_at = 0.0
+        elif cancel_record:
+            phys.mode = None
+            phys.active_message_id = None
+            phys.mode_started_at = 0.0
+            phys.password_draft = []
+            phys.last_press_info = None
+        elif stop_unlock_record:
+            phys.mode = None
+            phys.active_message_id = None
+            phys.mode_started_at = 0.0
+        return stop_test, cancel_record, stop_unlock_record
+
+    phys_lock = getattr(phys, "_lock", None)
+    if phys_lock is not None:
+        with phys_lock:
+            was_test, was_record, was_unlock_record = _clear_active_phys_mode()
+    else:
+        was_test, was_record, was_unlock_record = _clear_active_phys_mode()
+
+    if not hasattr(mqtt, "publish_esp_action"):
+        return
+    if was_test:
+        mqtt.publish_esp_action("STOP_PHYSICAL_TEST")
+    elif was_record:
+        mqtt.publish_esp_action("CANCEL_PHYSICAL_RECORDING")
+    elif was_unlock_record:
+        mqtt.publish_esp_action("STOP_PHYSICAL_UNLOCK_RECORDING")
 
 
 class PcControlBotApp:
     """Main VDS Telegram bot controller composed of dedicated domain services."""
+
+    offset: int
+    running: bool
+    user_led_state: str
+    user_led_color: str
+    user_led_brightness: int
+    current_menu_view: str
+    active_main_menu_message_id: Optional[int]
+    active_stealth_card: Any
 
     @property
     def allowed_user_id(self):
@@ -179,7 +187,8 @@ class PcControlBotApp:
         try:
             from core.premium_checker import PremiumChecker
             self.premium_checker = PremiumChecker(cache_path=STATE_PATH.parent / "premium_cache.json")
-        except Exception:
+        except Exception as exc:
+            LOG.debug("PremiumChecker disabled during startup: %s", exc)
             self.premium_checker = None
 
         self._bind_dependency_callbacks()
@@ -220,63 +229,7 @@ class PcControlBotApp:
         return app
 
     def _init_runtime_state(self):
-        self.state_lock = threading.RLock()
-        self.offset = 0
-        self.running = True
-        self.workspace_cancel_event = threading.Event()
-        self.happ_ready_event = threading.Event()
-        self.vpn_ready_event = self.happ_ready_event
-        self.chosen_vpn = "incy"
-        self.current_workspace_steps = WORKSPACE_STEPS
-        self.workspace_executed_event = threading.Event()
-        self.minimize_ack_event = threading.Event()
-        self.workspace_execution_result = None
-        self.workspace_execution_data = {}
-        self.minimize_ack_result = None
-        self.pending_screenshots = {}
-        self.pending_telemetry_cmd_ids = {}
-        self.pending_antigravity_cmd_ids = {}
-        self.pending_cmd_timestamps = {}
-        self.latest_antigravity_data = None
-        self.antigravity_id_hashes = {}
-        self.awaiting_shutdown_time_chat_id = None
-        self.shutdown_candidate_ts = None
-        self.scheduled_shutdown_ts = None
-        self.pending_shutdown_cmd_id = None
-        self.pending_shutdown_started_at = None
-        self.shutdown_acknowledged = False
-        self.shutdown_offline_detected_at = None
-        self.last_schedule_attempt_at = 0.0
-        self.active_workspace_cmd_id = None
-        self.pending_minimize_cmd_id = None
-        self.workspace_card_msg_id = None
-        self.app_statuses = {}
-        self.active_stealth_card = None
-
-        self.active_player_message_id = None
-        self.active_player_chat_id = None
-        self.last_player_edit_time = 0.0
-        self.player_edit_lock = threading.Lock()
-        self.latest_media_state = {}
-        self.pending_activity_chat_id = None
-        self.pending_activity_msg_id = None
-        self.pending_activity_req_id = None
-        self._chart_render_lock = threading.Lock()
-        self._chart_render_slots = {}
-        self.active_main_menu_message_id = None
-        self.current_menu_view = "main"
-        self.last_dashboard_auto_refresh = 0.0
-        self.last_esp_status = None
-        self.last_auto_led_state = None
-        self.user_led_state = "on"
-        self.user_led_color = "255,150,125"
-        self.user_led_brightness = 160
-
-        self.console_active_chat_id = None
-        self.console_target = "desktop"
-        self.console_shell = "powershell"
-        self.pending_console_cmds = {}
-        self.early_console_acks = {}
+        init_app_runtime_state(self)
 
     def _init_services(self):
         self.console = ConsoleService(self)
@@ -293,7 +246,7 @@ class PcControlBotApp:
             if not started_at:
                 return False
             try:
-                return (time.time() - float(started_at) < 180)
+                return time.time() - float(started_at) < 180
             except (ValueError, TypeError):
                 return False
 
@@ -313,14 +266,15 @@ class PcControlBotApp:
 
     def handle_physical_unlock_trigger(self, chat_id):
         session = self.mqtt.system_session
-        system_online = (self.mqtt.system_status == "online")
+        system_online = self.mqtt.system_status == "online"
 
         if session == "unlocked":
             send_message_with_callback(self.ui, chat_id, "ℹ️ <b>Windows уже разблокирована.</b>", self._remember_unlock_gesture_message)
             return
 
         if system_online and session in {"login_screen", "locked"}:
-            send_message_with_callback(self.ui,
+            send_message_with_callback(
+                self.ui,
                 chat_id,
                 "🔓 <b>Жест разблокировки принят!</b>\nВвожу пароль Windows...",
                 self._remember_unlock_gesture_message,
@@ -328,7 +282,8 @@ class PcControlBotApp:
             self.power_flow.start_manual_unlock(chat_id)
         else:
             self.power_flow.prepare_unlock_waiting(chat_id, auto_launch_workspace=False)
-            send_message_with_callback(self.ui,
+            send_message_with_callback(
+                self.ui,
                 chat_id,
                 "🔓 <b>Жест разблокировки принят!</b>\n⏳ ПК загружается — пароль будет введён автоматически при появлении экрана входа.",
                 self._remember_unlock_gesture_message,
@@ -356,7 +311,7 @@ class PcControlBotApp:
 
     def handle_physical_unlock_and_workspace_trigger(self, chat_id):
         session = self.mqtt.system_session
-        system_online = (self.mqtt.system_status == "online")
+        system_online = self.mqtt.system_status == "online"
 
         if session == "unlocked":
             if self.power_flow.stage == PowerFlowStage.WORKSPACE_RUNNING:
@@ -384,133 +339,10 @@ class PcControlBotApp:
             self._send_unlock_gesture_update(chat_id, msg_text)
 
     def load_state(self):
-        with get_app_state_lock(self):
-            try:
-                if not STATE_PATH.exists():
-                    return
-                data = json.loads(STATE_PATH.read_text(encoding="utf-8"))
-                if not isinstance(data, dict):
-                    return
-            except Exception:
-                LOG.exception("Could not load state.json")
-                return
-
-            def _restore(field, fn):
-                try:
-                    fn()
-                except Exception as exc:
-                    LOG.warning("Ignoring corrupt state.json field %r: %s", field, exc)
-
-            _restore("telegram_offset", lambda: setattr(self, "offset", int(data.get("telegram_offset", 0) or 0)))
-
-            def _restore_physical():
-                pwd = data.get("physical_password")
-                if pwd:
-                    self.physical_btn.set_saved_password(pwd)
-                unlock_pat = data.get("physical_unlock_pattern")
-                if unlock_pat:
-                    self.physical_btn.saved_unlock_pattern = unlock_pat
-                self.physical_btn.last_physical_morse_success_at = data.get("last_physical_morse_success_at")
-                self.physical_btn.physical_morse_unlock_eligible = bool(data.get("physical_morse_unlock_eligible", False))
-                self.physical_btn.esp_locked = bool(data.get("esp_locked", False))
-
-            _restore("physical_btn", _restore_physical)
-
-            def _restore_shutdown():
-                scheduled = data.get("scheduled_shutdown_ts")
-                if scheduled is not None and not isinstance(scheduled, bool):
-                    sched_val = float(scheduled)
-                    if math.isfinite(sched_val) and 0 < sched_val <= 4_102_444_800:
-                        self.scheduled_shutdown_ts = sched_val
-                pending_shutdown = data.get("pending_shutdown")
-                if isinstance(pending_shutdown, dict):
-                    self.pending_shutdown_cmd_id = pending_shutdown.get("id")
-                    self.pending_shutdown_started_at = pending_shutdown.get("started_at")
-                    self.shutdown_acknowledged = bool(pending_shutdown.get("acknowledged"))
-
-            _restore("shutdown", _restore_shutdown)
-
-            def _restore_player():
-                active_p = data.get("active_player")
-                if isinstance(active_p, dict) and active_p.get("message_id"):
-                    self.active_player_message_id = active_p.get("message_id")
-                    self.active_player_chat_id = active_p.get("chat_id")
-                    self.active_player_business_connection_id = active_p.get("business_connection_id")
-                    self.active_player_is_photo = bool(active_p.get("is_photo", False))
-                    self.active_player_cover_url = active_p.get("cover_url")
-
-            _restore("active_player", _restore_player)
-
-            _restore("active_main_menu_message_id", lambda: setattr(self, "active_main_menu_message_id", data.get("active_main_menu_message_id")))
-            _restore("current_menu_view", lambda: setattr(self, "current_menu_view", str(data.get("current_menu_view") or "main")))
-            _restore("chosen_vpn", lambda: setattr(self, "chosen_vpn", data.get("chosen_vpn") if data.get("chosen_vpn") in ("incy", "happ") else getattr(self, "chosen_vpn", "incy")))
-            _restore("console_target", lambda: setattr(self, "console_target", str(data.get("console_target") or "desktop")))
-            _restore("console_shell", lambda: setattr(self, "console_shell", str(data.get("console_shell") or "powershell")))
-            _restore("user_led_state", lambda: setattr(self, "user_led_state", str(data.get("user_led_state") or "on")))
-            _restore("user_led_color", lambda: setattr(self, "user_led_color", str(data.get("user_led_color") or "255,150,125")))
-            _restore("user_led_brightness", lambda: setattr(self, "user_led_brightness", int(data.get("user_led_brightness", 160))))
-
-            def _restore_ag_hashes():
-                raw_hashes = data.get("antigravity_id_hashes")
-                if isinstance(raw_hashes, dict):
-                    self.antigravity_id_hashes = {
-                        str(k): str(v)
-                        for k, v in list(raw_hashes.items())[-200:]
-                        if isinstance(k, str) and isinstance(v, str)
-                    }
-
-            _restore("antigravity_id_hashes", _restore_ag_hashes)
+        load_app_state(self, STATE_PATH, get_app_state_lock(self))
 
     def save_state(self):
-        with get_app_state_lock(self):
-            temp = STATE_PATH.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}")
-            try:
-                STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
-                phys_btn = getattr(self, "physical_btn", None)
-                data = {
-                    "telegram_offset": getattr(self, "offset", 0),
-                    "physical_password": getattr(phys_btn, "saved_password", None),
-                    "physical_unlock_pattern": getattr(phys_btn, "saved_unlock_pattern", "CC"),
-                    "last_physical_morse_success_at": getattr(phys_btn, "last_physical_morse_success_at", 0.0),
-                    "physical_morse_unlock_eligible": getattr(phys_btn, "physical_morse_unlock_eligible", False),
-                    "esp_locked": getattr(phys_btn, "esp_locked", False),
-                    "scheduled_shutdown_ts": getattr(self, "scheduled_shutdown_ts", None),
-                    "pending_shutdown": {
-                        "id": getattr(self, "pending_shutdown_cmd_id", None),
-                        "started_at": getattr(self, "pending_shutdown_started_at", None),
-                        "acknowledged": getattr(self, "shutdown_acknowledged", False),
-                    } if getattr(self, "pending_shutdown_cmd_id", None) else None,
-                    "active_player": {
-                        "message_id": getattr(self, "active_player_message_id", None),
-                        "chat_id": getattr(self, "active_player_chat_id", None),
-                        "business_connection_id": getattr(self, "active_player_business_connection_id", None),
-                        "is_photo": getattr(self, "active_player_is_photo", False),
-                        "cover_url": getattr(self, "active_player_cover_url", None),
-                    } if getattr(self, "active_player_message_id", None) else None,
-                    "active_main_menu_message_id": getattr(self, "active_main_menu_message_id", None),
-                    "current_menu_view": getattr(self, "current_menu_view", "main"),
-                    "chosen_vpn": getattr(self, "chosen_vpn", "incy"),
-                    "console_target": getattr(self, "console_target", "desktop"),
-                    "console_shell": getattr(self, "console_shell", "powershell"),
-                    "user_led_state": getattr(self, "user_led_state", "on"),
-                    "user_led_color": getattr(self, "user_led_color", "255,150,125"),
-                    "user_led_brightness": getattr(self, "user_led_brightness", 160),
-                    "antigravity_id_hashes": dict(getattr(self, "antigravity_id_hashes", {}) or {}) if isinstance(getattr(self, "antigravity_id_hashes", None), dict) else {},
-                }
-                temp.write_text(json.dumps(data, indent=2, allow_nan=False), encoding="utf-8")
-                try:
-                    os.chmod(temp, 0o600)
-                except Exception:
-                    pass
-                os.replace(temp, STATE_PATH)
-                return True
-            except Exception:
-                LOG.exception("Could not save state.json")
-                try:
-                    temp.unlink(missing_ok=True)
-                except Exception:
-                    pass
-                return False
+        return save_app_state(self, STATE_PATH, get_app_state_lock(self))
 
     def _main_menu_markup(self):
         pc_state = self.mqtt.health.evaluate_pc_state(self.monitoring.telemetry_age())
@@ -530,12 +362,17 @@ class PcControlBotApp:
             stealth_active=stealth_active,
         )
 
+    def _record_premium_user(self, user_obj: Any) -> None:
+        checker = getattr(self, "premium_checker", None)
+        if not checker or not user_obj:
+            return
+        try:
+            checker.record_user(user_obj)
+        except Exception as exc:
+            LOG.debug("Ignoring premium_checker error: %s", exc)
+
     def handle_callback(self, callback):
-        if getattr(self, "premium_checker", None) and callback.get("from"):
-            try:
-                self.premium_checker.record_user(callback["from"])
-            except Exception:
-                pass
+        self._record_premium_user(callback.get("from"))
         callback_id = callback["id"]
         msg = callback.get("message") or {}
         chat_obj = msg.get("chat") if isinstance(msg, dict) else None
@@ -548,8 +385,6 @@ class PcControlBotApp:
         data = callback.get("data", "")
 
         target_user = self.allowed_user_id
-
-        # Strict security: Only the owner (ALLOWED_USER_ID) can interact with any callbacks!
         if from_user_id != target_user:
             self.ui.answer_callback(callback_id, "Отказано", alert=True)
             return
@@ -569,56 +404,8 @@ class PcControlBotApp:
 
         phys = getattr(self, "physical_btn", None)
         if phys is not None:
-            is_record_action = data in {
-                "physical_record_begin",
-                "physical_back",
-                "physical_clear",
-                "physical_save",
-                "physical_cancel_record",
-            } or data.startswith(("physical_add:", "physical_record_save:"))
-            is_unlock_record_action = data in {
-                "physical_unlock_pattern_begin",
-                "unlock_pat_back",
-                "unlock_pat_reset",
-                "unlock_pat_save",
-            } or data.startswith("unlock_pat_add:")
+            _clear_stale_physical_mode_on_callback(phys, self.mqtt, data)
 
-            def _clear_active_phys_mode():
-                mode = getattr(phys, "mode", None)
-                stop_test = mode == "test" and data != "physical_test"
-                cancel_record = mode == "record_password" and not is_record_action
-                stop_unlock_record = mode == "record_unlock_pattern" and not is_unlock_record_action
-                if stop_test:
-                    phys.mode = None
-                    phys.input_message_id = None
-                    phys.mode_started_at = 0.0
-                elif cancel_record:
-                    phys.mode = None
-                    phys.active_message_id = None
-                    phys.mode_started_at = 0.0
-                    phys.password_draft = []
-                    phys.last_press_info = None
-                elif stop_unlock_record:
-                    phys.mode = None
-                    phys.active_message_id = None
-                    phys.mode_started_at = 0.0
-                return stop_test, cancel_record, stop_unlock_record
-
-            phys_lock = getattr(phys, "_lock", None)
-            if phys_lock is not None:
-                with phys_lock:
-                    was_test, was_record, was_unlock_record = _clear_active_phys_mode()
-            else:
-                was_test, was_record, was_unlock_record = _clear_active_phys_mode()
-            if hasattr(self.mqtt, "publish_esp_action"):
-                if was_test:
-                    self.mqtt.publish_esp_action("STOP_PHYSICAL_TEST")
-                elif was_record:
-                    self.mqtt.publish_esp_action("CANCEL_PHYSICAL_RECORDING")
-                elif was_unlock_record:
-                    self.mqtt.publish_esp_action("STOP_PHYSICAL_UNLOCK_RECORDING")
-
-        # Modular Router Delegation
         if route_power_callback(self, data, chat_id, message_id, callback_id):
             return
         if route_workspace_callback(self, data, chat_id, message_id, callback_id):
@@ -637,11 +424,8 @@ class PcControlBotApp:
         self.ui.answer_callback(callback_id)
 
     def handle_message(self, message):
-        if getattr(self, "premium_checker", None) and isinstance(message, dict) and message.get("from"):
-            try:
-                self.premium_checker.record_user(message["from"])
-            except Exception:
-                pass
+        if isinstance(message, dict):
+            self._record_premium_user(message.get("from"))
         route_message(self, message)
 
     def handle_business_message(self, message):
@@ -662,23 +446,23 @@ class PcControlBotApp:
             return
 
         cmd = text.lower().split()[0]
-        if cmd in {"/player", "!player", "плеер", "музыка"}:
-            if from_id != self.allowed_user_id:
-                LOG.warning("Ignoring /player from unauthorized user %s in business chat %s", from_id, chat_id)
-                return
-
-            actual_conn_id = None if chat_id == self.allowed_user_id else conn_id
-            incoming_msg_id = message.get("message_id")
-            if incoming_msg_id:
-                try:
-                    self.ui.delete_message(chat_id, incoming_msg_id, business_connection_id=actual_conn_id)
-                except Exception:
-                    pass
-
-            media_state = getattr(self, "latest_media_state", None) or getattr(self.mqtt, "last_media_state", {})
-            self.player.send_player_card(chat_id, media_state, business_connection_id=actual_conn_id)
-            self.mqtt.send_media_command("refresh")
+        if cmd not in {"/player", "!player", "плеер", "музыка"}:
             return
+        if from_id != self.allowed_user_id:
+            LOG.warning("Ignoring /player from unauthorized user %s in business chat %s", from_id, chat_id)
+            return
+
+        actual_conn_id = None if chat_id == self.allowed_user_id else conn_id
+        incoming_msg_id = message.get("message_id")
+        if incoming_msg_id:
+            try:
+                self.ui.delete_message(chat_id, incoming_msg_id, business_connection_id=actual_conn_id)
+            except Exception as exc:
+                LOG.debug("Could not delete business /player command message %s: %s", incoming_msg_id, exc)
+
+        media_state = getattr(self, "latest_media_state", None) or getattr(self.mqtt, "last_media_state", {})
+        self.player.send_player_card(chat_id, media_state, business_connection_id=actual_conn_id)
+        self.mqtt.send_media_command("refresh")
 
     def handle_business_connection(self, connection):
         conn_id = connection.get("id")
@@ -715,55 +499,21 @@ class PcControlBotApp:
             LOG.exception("Error processing Telegram update %s", update.get("update_id"))
 
     def poll_updates(self):
-        url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getUpdates"
-        payload = {
-            "offset": self.offset,
-            "timeout": 20,
-            "allowed_updates": ["message", "callback_query", "business_connection", "business_message", "edited_business_message"],
-        }
-        try:
-            res = self.polling_session.post(url, json=payload, timeout=25)
-            if res.status_code == 429:
-                retry_after = 5.0
-                try:
-                    retry_val = (res.json().get("parameters") or {}).get("retry_after")
-                    if retry_val is not None:
-                        retry_after = min(max(float(retry_val), 1.0), 60.0)
-                except Exception:
-                    pass
-                LOG.warning("Telegram getUpdates rate-limited (429); sleeping %.1fs", retry_after)
-                time.sleep(retry_after)
-                return
-            if res.status_code == 409:
-                LOG.error("Telegram getUpdates 409 Conflict (another poller active); backing off 5s")
-                time.sleep(5)
-                return
-            if res.status_code != 200:
-                time.sleep(2)
-                return
-            data = res.json()
-            if not data.get("ok"):
-                if data.get("error_code") == 429:
-                    retry_val = (data.get("parameters") or {}).get("retry_after", 5)
-                    retry_after = min(max(float(retry_val), 1.0), 60.0)
-                    LOG.warning("Telegram API 429; sleeping %.1fs", retry_after)
-                    time.sleep(retry_after)
-                else:
-                    time.sleep(2)
-                return
-            updates = data.get("result", [])
-            if updates:
-                for update in updates:
-                    if not getattr(self, "running", True):
-                        break
-                    next_offset = int(update["update_id"]) + 1
-                    self._dispatch_update(update)
-                    with get_app_state_lock(self):
-                        self.offset = max(int(getattr(self, "offset", 0) or 0), next_offset)
-                    self.save_state()
-        except Exception as err:
-            LOG.error("Telegram polling error: %s", self.ui.sanitize_error(err))
-            time.sleep(3)
+        def _commit_offset(next_offset: int) -> None:
+            with get_app_state_lock(self):
+                self.offset = max(int(getattr(self, "offset", 0) or 0), next_offset)
+            self.save_state()
+
+        poll_telegram_updates(
+            self.polling_session,
+            TELEGRAM_TOKEN,
+            self.offset,
+            is_running=lambda: getattr(self, "running", True),
+            on_update=self._dispatch_update,
+            on_offset=_commit_offset,
+            sleep_fn=time.sleep,
+            sanitize_error=getattr(self.ui, "sanitize_error", str),
+        )
 
     def _acquire_lock(self):
         lock = ProcessInstanceLock(LOCK_PATH)
@@ -790,6 +540,22 @@ class PcControlBotApp:
         except Exception as e:
             LOG.warning("Could not release single-instance lock: %s", e)
 
+    def _shutdown_executor(self):
+        executor = getattr(self, "_executor", None)
+        if executor is None:
+            return
+        try:
+            executor.shutdown(wait=False, cancel_futures=False)
+            for t in list(getattr(executor, "_threads", [])):
+                t.join(timeout=2.5)
+        except TypeError:
+            try:
+                executor.shutdown(wait=False)
+            except Exception as exc:
+                LOG.debug("Executor shutdown failed: %s", exc)
+        except Exception as exc:
+            LOG.warning("Error shutting down executor: %s", exc)
+
     def stop(self):
         if getattr(self, "_stopped", False):
             return
@@ -797,78 +563,46 @@ class PcControlBotApp:
         LOG.info("Stopping PC Control Bot...")
         self.running = False
         try:
-            if hasattr(self, "mqtt") and self.mqtt is not None:
+            if getattr(self, "mqtt", None) is not None:
                 if hasattr(self.mqtt, "stop") and callable(self.mqtt.stop):
                     self.mqtt.stop()
                 elif hasattr(self.mqtt, "client"):
                     self.mqtt.client.loop_stop()
                     self.mqtt.client.disconnect()
-        except Exception as e:
-            LOG.warning("Error stopping MQTT client: %s", e)
-        if hasattr(self, "_executor") and self._executor is not None:
-            try:
-                self._executor.shutdown(wait=False, cancel_futures=False)
-                threads = list(getattr(self._executor, "_threads", []))
-                for t in threads:
-                    t.join(timeout=2.5)
-            except TypeError:
-                try:
-                    self._executor.shutdown(wait=False)
-                except Exception:
-                    pass
-            except Exception as e:
-                LOG.warning("Error shutting down executor: %s", e)
+        except Exception as exc:
+            LOG.warning("Error stopping MQTT client: %s", exc)
+
+        self._shutdown_executor()
+
         timer = getattr(self, "_player_timer", None)
         if timer is not None and hasattr(timer, "cancel"):
             try:
                 timer.cancel()
-            except Exception:
-                pass
+            except Exception as exc:
+                LOG.debug("Player timer cancel skipped: %s", exc)
         self._player_timer = None
         self._player_timer_running = False
+
         sched_thread = getattr(self, "_scheduler_thread", None)
         if sched_thread is not None and sched_thread.is_alive():
             sched_thread.join(timeout=2.5)
-        try:
-            monitoring = getattr(self, "monitoring", None)
-            if monitoring is not None and hasattr(monitoring, "stop"):
-                monitoring.stop()
-        except Exception as e:
-            LOG.warning("Error stopping monitoring history writer: %s", e)
-        polling_session = getattr(self, "polling_session", None)
-        if polling_session is not None and hasattr(polling_session, "close"):
-            try:
-                polling_session.close()
-            except Exception as e:
-                LOG.warning("Error closing Telegram polling session: %s", e)
-        try:
-            if hasattr(self, "ui") and hasattr(self.ui, "close_sessions"):
-                self.ui.close_sessions()
-        except Exception as e:
-            LOG.warning("Error closing Telegram HTTP sessions: %s", e)
+
+        for label, obj, method in (
+            ("monitoring history writer", getattr(self, "monitoring", None), "stop"),
+            ("Telegram polling session", getattr(self, "polling_session", None), "close"),
+            ("Telegram HTTP sessions", getattr(self, "ui", None), "close_sessions"),
+        ):
+            if obj is not None and hasattr(obj, method):
+                try:
+                    getattr(obj, method)()
+                except Exception as exc:
+                    LOG.warning("Error stopping %s: %s", label, exc)
+
         self._release_lock()
 
     def register_commands(self):
         try:
-            self.ui.call(
-                "setMyCommands",
-                {
-                    "commands": [
-                        {"command": "menu", "description": "🖥 Главное меню"},
-                        {"command": "player", "description": "🎵 Музыкальный плеер"},
-                        {"command": "fix_ag", "description": "🌐 Сменить VPN и перезапустить Antigravity"},
-                        {"command": "stealth", "description": "🕶️ Режим скрытности (Blackout)"},
-                        {"command": "activity", "description": "📊 Активность за день"},
-                        {"command": "antigravity", "description": "🔮 Профили Antigravity"},
-                        {"command": "esc", "description": "⚡ Нажатие Escape (1..20x)"},
-                        {"command": "console", "description": "💻 Консоль Windows"},
-                        {"command": "cmd", "description": "💻 Командная строка CMD"},
-                        {"command": "ps", "description": "⚡ Скрипт PowerShell"},
-                        {"command": "shutdown", "description": "🛑 Выключение ПК"},
-                        {"command": "start", "description": "🔄 Запуск и меню бота"},
-                    ]
-                },
-            )
+            self.ui.call("setMyCommands", {"commands": BOT_COMMANDS_SPEC})
             LOG.info("Telegram setMyCommands successfully registered")
         except Exception as e:
             LOG.warning("Failed to register Telegram commands: %s", e)
@@ -876,6 +610,7 @@ class PcControlBotApp:
     def run(self):
         if getattr(self, "_instance_lock", None) is None:
             self._acquire_lock()
+
         def _sig_handler(signum, frame):
             LOG.info("Received termination signal %s, initiating graceful shutdown...", signum)
             self.running = False
