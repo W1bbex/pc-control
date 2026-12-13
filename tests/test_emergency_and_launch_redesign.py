@@ -1,6 +1,7 @@
 import time
 from unittest.mock import MagicMock, patch
 
+from vds_bot.bot import PcControlBotApp
 from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
 from vds_bot.routers.power_router import route_power_callback
 from vds_bot.telegram_ui import TelegramBotApi
@@ -128,15 +129,53 @@ def test_emergency_power_off_callback_flow():
     app.ui.answer_callback.reset_mock()
 
     with patch.object(app.power_flow, 'reset_flow') as mock_reset:
+        app.mqtt.generate_command_id.return_value = "esp-fo-1"
+        app.mqtt.publish_esp_action.side_effect = lambda action, command_id=None, value=None: command_id or "esp-fo-1"
         handled_confirm = route_power_callback(app, 'emergency_power_off_confirm', 123456, 1001, 'cb_emerg_conf')
         assert handled_confirm is True
-        assert app.mqtt.publish_esp_action.call_count >= 2
         calls = [c[0][0] for c in app.mqtt.publish_esp_action.call_args_list]
-        assert 'FORCE_OFF' in calls
-        assert 'LED_OFF' in calls
+        assert calls == ['FORCE_OFF']
+        assert not mock_reset.called
+        pending_text = app.ui.send_message.call_args[0][1]
+        assert 'Ожидаю подтверждения' in pending_text
+
+        bot_app = PcControlBotApp.create_for_tests(
+            ui=app.ui,
+            mqtt=app.mqtt,
+            power_flow=app.power_flow,
+            physical_btn=MagicMock(),
+            allowed_user_id=123456,
+            pending_force_off=app.pending_force_off,
+        )
+        bot_app.mqtt_dispatcher.on_mqtt_event('ack', {'id': 'esp-fo-1', 'result': 'executed'})
+        assert 'LED_OFF' in [c[0][0] for c in app.mqtt.publish_esp_action.call_args_list]
         assert mock_reset.called
-        confirm_text = app.ui.send_message.call_args[0][1]
-        assert 'Аварийное выключение выполнено' in confirm_text
+        ack_text = app.ui.send_message.call_args[0][1]
+        assert 'принято ESP8266' in ack_text
+
+
+def test_emergency_power_off_rejection_and_timeout_do_not_report_power_cut():
+    ui = TelegramBotApi('mock_token')
+    ui.send_message = MagicMock(return_value={'message_id': 1001})
+    ui.answer_callback = MagicMock()
+    mqtt = MagicMock(esp_status='online')
+    mqtt.generate_command_id.return_value = 'esp-fo-rej'
+    mqtt.publish_esp_action.side_effect = lambda action, command_id=None, value=None: command_id or 'esp-fo-rej'
+    pf = MagicMock()
+    bot_app = PcControlBotApp.create_for_tests(
+        ui=ui, mqtt=mqtt, power_flow=pf, physical_btn=MagicMock(), allowed_user_id=123
+    )
+
+    assert route_power_callback(bot_app, 'emergency_power_off_confirm', 123, 55, 'cb-rej')
+    bot_app.mqtt_dispatcher.on_mqtt_event('ack', {'id': 'esp-fo-rej', 'result': 'cooldown'})
+    pf.reset_flow.assert_not_called()
+    assert 'отклонено ESP8266' in ui.send_message.call_args[0][1]
+    assert 'cooldown' in ui.send_message.call_args[0][1]
+
+    mqtt.generate_command_id.return_value = 'esp-fo-to'
+    assert route_power_callback(bot_app, 'emergency_power_off_confirm', 123, 56, 'cb-to')
+    bot_app.mqtt_dispatcher.on_mqtt_event('command_timeout', {'id': 'esp-fo-to', 'action': 'FORCE_OFF'})
+    assert 'Таймаут аварийного выключения' in ui.send_message.call_args[0][1]
 
 
 def test_emergency_power_off_offline_esp_protection():

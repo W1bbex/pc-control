@@ -481,28 +481,37 @@ def route_power_callback(app, data: str, chat_id: int, message_id: int, callback
 
         LOG.warning("Emergency power off triggered by chat_id=%s via ESP8266 FORCE_OFF", chat_id)
 
-        # Send FORCE_OFF command (holds relay pin for 5000ms)
-        cmd_id = app.mqtt.publish_esp_action("FORCE_OFF")
-        if not cmd_id:
+        cmd_id = _next_command_id(app.mqtt, "esp")
+        app_lock = get_app_state_lock(app)
+        with app_lock:
+            if not isinstance(getattr(app, "pending_force_off", None), dict):
+                app.pending_force_off = {}
+            app.pending_force_off[cmd_id] = {
+                "chat_id": chat_id,
+                "message_id": message_id,
+                "ts": time.time(),
+            }
+
+        sent_id = app.mqtt.publish_esp_action("FORCE_OFF", command_id=cmd_id)
+        if not sent_id:
+            with app_lock:
+                app.pending_force_off.pop(cmd_id, None)
             app.ui.answer_callback(callback_id, "❌ Сбой отправки команды на ESP8266: MQTT недоступен", alert=True)
             return True
 
-        app.ui.answer_callback(callback_id, "Выполняю аварийное выключение...")
-        # Send LED_OFF to cut cooler power
-        if hasattr(app.mqtt, "publish_esp_action"):
-            app.mqtt.publish_esp_action("LED_OFF")
+        app.ui.answer_callback(callback_id, "Отправляю аварийное выключение на ESP8266...")
 
-        # Reset any ongoing power flows
-        if hasattr(app, "power_flow"):
-            app.power_flow.reset_flow()
+        with app_lock:
+            still_pending = cmd_id in app.pending_force_off
 
-        text = (
-            "<b>⚡ Аварийное выключение выполнено</b>\n\n"
-            "Команда удержания кнопки питания (5 секунд) отправлена на ESP8266.\n"
-            "Питание ПК принудительно отключено."
-        )
-        back_markup = {"inline_keyboard": [app.ui.back_button("menu")]}
-        app.ui.send_message(chat_id, text, reply_markup=back_markup, message_id=message_id)
+        if still_pending:
+            text = (
+                "<b>⏳ Аварийное выключение отправлено</b>\n\n"
+                "Команда удержания кнопки питания (5 секунд) отправлена на ESP8266.\n"
+                "Ожидаю подтверждения от контроллера..."
+            )
+            back_markup = {"inline_keyboard": [app.ui.back_button("power_menu")]}
+            app.ui.send_message(chat_id, text, reply_markup=back_markup, message_id=message_id)
         return True
 
     return False

@@ -270,7 +270,9 @@ class MqttDispatcher:
             pending = getattr(app, "pending_screenshots", {}).pop(cmd_id, None)
             getattr(app, "pending_telemetry_cmd_ids", {}).pop(cmd_id, None)
             getattr(app, "pending_cmd_timestamps", {}).pop(cmd_id, None)
+            getattr(app, "pending_cmd_deadlines", {}).pop(cmd_id, None)
             pending_ag = getattr(app, "pending_antigravity_cmd_ids", {}).pop(cmd_id, None)
+            pending_fo = getattr(app, "pending_force_off", {}).pop(cmd_id, None)
         if pending:
             app.ui.send_message(pending["chat_id"], "❌ Desktop-агент не прислал скриншот за 35 секунд.")
         if pending_ag:
@@ -283,6 +285,17 @@ class MqttDispatcher:
                 ag_chat_id,
                 "⏱ <b>Таймаут запроса к Antigravity.</b>\nDesktop-агент не ответил вовремя.",
                 message_id=ag_msg_id,
+            )
+
+        if pending_fo and isinstance(pending_fo, dict):
+            fo_chat = pending_fo.get("chat_id") or target_user
+            fo_msg = pending_fo.get("message_id")
+            app.ui.send_message(
+                fo_chat,
+                "<b>⏱ Таймаут аварийного выключения</b>\n\n"
+                "ESP8266 не подтвердил команду. Питание ПК могло остаться включённым.",
+                reply_markup={"inline_keyboard": [app.ui.back_button("power_menu")]},
+                message_id=fo_msg,
             )
 
         pending_shutdown = getattr(app, "pending_shutdown_cmd_id", None)
@@ -337,6 +350,7 @@ class MqttDispatcher:
             self._handle_codex_diagnostic_ack(ack_data, target_user)
 
         self._handle_console_ack(cmd_id, data)
+        self._handle_force_off_ack(cmd_id, result, target_user)
         self._handle_shutdown_ack(cmd_id, result, target_user, ack_data=ack_data)
         self._handle_workspace_ack(cmd_id, result, ack_data)
 
@@ -499,6 +513,42 @@ class MqttDispatcher:
             app.antigravity_id_hashes = merged
         if hasattr(app, "save_state"):
             app.save_state()
+
+    def _handle_force_off_ack(self, cmd_id, result, target_user):
+        app = self.app
+        if not cmd_id or result == "progress":
+            return
+        with get_app_state_lock(app):
+            pending_fo_map = getattr(app, "pending_force_off", None)
+            pending = pending_fo_map.pop(cmd_id, None) if isinstance(pending_fo_map, dict) else None
+        if not pending or not isinstance(pending, dict):
+            return
+
+        fo_chat = pending.get("chat_id") or target_user
+        fo_msg = pending.get("message_id")
+        if result == "executed":
+            if hasattr(app.mqtt, "publish_esp_action"):
+                app.mqtt.publish_esp_action("LED_OFF")
+            if hasattr(app, "power_flow"):
+                app.power_flow.reset_flow()
+            app.ui.send_message(
+                fo_chat,
+                "<b>⚡ Аварийное выключение принято ESP8266</b>\n\n"
+                "Контроллер запустил удержание кнопки питания (5 секунд).\n"
+                "Проверьте, что ПК перешёл в оффлайн.",
+                reply_markup={"inline_keyboard": [app.ui.back_button("menu")]},
+                message_id=fo_msg,
+            )
+            return
+
+        app.ui.send_message(
+            fo_chat,
+            "<b>❌ Аварийное выключение отклонено ESP8266</b>\n\n"
+            f"Причина: <code>{html.escape(str(result))}</code>.\n"
+            "Питание ПК могло остаться включённым.",
+            reply_markup={"inline_keyboard": [app.ui.back_button("power_menu")]},
+            message_id=fo_msg,
+        )
 
     def _handle_antigravity_ack(self, cmd_id, result, ack_data):
         app = self.app
