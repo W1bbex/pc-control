@@ -555,3 +555,20 @@ def test_type_password_aborts_if_winlogon_open_or_attach_fails(tmp_path, monkeyp
     assert code == 2
     mock_keybd.assert_not_called()
     mock_close.assert_any_call(0x103)
+
+
+def test_type_character_error_does_not_leak_char_or_ord():
+    import scripts.type_password as tp
+
+    mock_user32 = MagicMock()
+    mock_user32.VkKeyScanExW.return_value = -1
+    mock_user32.VkKeyScanW.return_value = -1
+
+    with patch.object(tp, "user32", mock_user32, create=True):
+        with pytest.raises(ValueError) as exc_info:
+            tp.type_character("Ж", hkl=None)
+
+    msg = str(exc_info.value)
+    assert "Ж" not in msg
+    assert str(ord("Ж")) not in msg
+    assert "ord=" not in msg

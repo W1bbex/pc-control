@@ -162,7 +162,7 @@ def type_character(ch: str, hkl=None):
 
     scan = user32.VkKeyScanExW(ch, hkl) if hkl else user32.VkKeyScanW(ch)
     if scan == -1 or (scan & 0xFFFF) == 0xFFFF:
-        raise ValueError(f"Unsupported character in password: ord={ord(ch)}")
+        raise ValueError("Unsupported character in password for active Winlogon keyboard layout")
 
     vk = scan & 0xFF
     mod_mask = (scan >> 8) & 0xFF
