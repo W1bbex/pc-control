@@ -9,7 +9,6 @@ import ctypes
 import json
 import logging
 import logging.handlers
-import math
 import os
 import queue
 import signal
@@ -25,14 +24,11 @@ import paho.mqtt.client as mqtt
 import psutil
 
 from core.activity_logger import ActivityTracker
-from core.agent_common import (
-    build_paho_mqtt_client,
-    ensure_mqtt_thread,
-)
+from core.agent_common import build_paho_mqtt_client, ensure_mqtt_thread
 from core.antigravity_switcher import AntigravityAccountManager
-from core.app_emoji_manager import IGNORED_PROCESSES, AppEmojiManager
+from core.app_emoji_manager import AppEmojiManager
 from core.atomic_files import write_json_atomic
-from core.command_auth import validate_hmac_configuration, verify_command_signature
+from core.command_auth import validate_hmac_configuration
 from core.mqtt_fallback import MqttClientWithIpFallback, patch_paho_sockpair
 from core.stealth_guard import StealthManager
 from desktop.action_dispatcher import ActionDispatcherMixin
@@ -45,7 +41,6 @@ from desktop.constants import (
     STATE_PATH,
     TOPIC_ACK,
     TOPIC_ACTIVITY_QUERY,
-    TOPIC_ACTIVITY_RESPONSE,
     TOPIC_COMMAND,
     TOPIC_MEDIA_COMMAND,
     TOPIC_MEDIA_STATUS,
@@ -53,13 +48,29 @@ from desktop.constants import (
     TOPIC_STATUS,
     ensure_env_loaded,
 )
+from desktop.foreground_watcher import (
+    flush_active_activity_session,
+    run_fast_foreground_watcher,
+)
 from desktop.launcher import LauncherMixin
+from desktop.mqtt_runtime import (
+    connect_mqtt_with_retry,
+    handle_activity_query,
+    handle_media_command_payload,
+    publish_agent_shutdown_notice,
+)
 from desktop.os_events import (
     capture_desktop_screenshot,
-    get_window_title,
-    is_telegram_control_chat,
-    resolve_hwnd_app_info,
     start_shutdown_watcher,
+)
+from desktop.os_events import (
+    get_window_title as get_window_title,
+)
+from desktop.os_events import (
+    is_telegram_control_chat as is_telegram_control_chat,
+)
+from desktop.os_events import (
+    resolve_hwnd_app_info as resolve_hwnd_app_info,
 )
 from desktop.sensors import SensorHelper
 from desktop.stealth import StealthMixin
@@ -81,26 +92,27 @@ def load_agent_config(path: Path = CONFIG_PATH) -> dict:
         return {}
     raw = json.loads(path.read_text(encoding="utf-8"))
     config = raw if isinstance(raw, dict) else {}
-    mqtt_host = os.getenv("MQTT_HOST")
-    if mqtt_host:
-        _ensure_dict_section(config, "mqtt")["host"] = mqtt_host
+
+    for env_key, section, cfg_key in (
+        ("MQTT_HOST", "mqtt", "host"),
+        ("MQTT_FALLBACK_IP", "mqtt", "fallback_ip"),
+        ("MQTT_USERNAME", "mqtt", "username"),
+        ("MQTT_PASSWORD", "mqtt", "password"),
+        ("WINDOWS_PASSWORD", "unlock", "password"),
+    ):
+        val = os.getenv(env_key)
+        if val:
+            _ensure_dict_section(config, section)[cfg_key] = val
+
     mqtt_port_env = os.getenv("MQTT_PORT")
     if mqtt_port_env is not None and mqtt_port_env.strip():
         raw_port = mqtt_port_env.strip()
-        parsed_port: object = int(raw_port) if (raw_port.isascii() and raw_port.isdigit() and 1 <= int(raw_port) <= 65535) else raw_port
+        parsed_port: object = (
+            int(raw_port)
+            if (raw_port.isascii() and raw_port.isdigit() and 1 <= int(raw_port) <= 65535)
+            else raw_port
+        )
         _ensure_dict_section(config, "mqtt")["port"] = parsed_port
-    mqtt_fallback_ip = os.getenv("MQTT_FALLBACK_IP")
-    if mqtt_fallback_ip:
-        _ensure_dict_section(config, "mqtt")["fallback_ip"] = mqtt_fallback_ip
-    mqtt_username = os.getenv("MQTT_USERNAME")
-    if mqtt_username:
-        _ensure_dict_section(config, "mqtt")["username"] = mqtt_username
-    mqtt_password = os.getenv("MQTT_PASSWORD")
-    if mqtt_password:
-        _ensure_dict_section(config, "mqtt")["password"] = mqtt_password
-    windows_password = os.getenv("WINDOWS_PASSWORD")
-    if windows_password:
-        _ensure_dict_section(config, "unlock")["password"] = windows_password
     return config
 
 
@@ -108,16 +120,10 @@ def configure_logging():
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     logger = logging.getLogger("pc-control-agent")
     logger.setLevel(logging.INFO)
-
-    formatter = logging.Formatter(
-        "%(asctime)s %(levelname)s %(threadName)s %(message)s"
-    )
+    formatter = logging.Formatter("%(asctime)s %(levelname)s %(threadName)s %(message)s")
 
     file_handler = logging.handlers.RotatingFileHandler(
-        LOG_DIR / "agent.log",
-        maxBytes=2_000_000,
-        backupCount=3,
-        encoding="utf-8",
+        LOG_DIR / "agent.log", maxBytes=2_000_000, backupCount=3, encoding="utf-8",
     )
     file_handler.setFormatter(formatter)
 
@@ -140,7 +146,6 @@ def configure_logging():
 
 
 LOG = configure_logging()
-
 patch_paho_sockpair(LOG)
 
 
@@ -153,17 +158,13 @@ def acquire_single_instance():
     kernel32.CloseHandle.restype = wintypes.BOOL
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
 
-    mutex = kernel32.CreateMutexW(
-        None,
-        True,
-        "Local\\W1bbexPCControlAgent",
-    )
+    mutex = kernel32.CreateMutexW(None, True, "Local\\W1bbexPCControlAgent")
     if ctypes.get_last_error() == 183:
         if mutex:
             try:
                 kernel32.CloseHandle(mutex)
-            except Exception:
-                pass
+            except OSError as exc:
+                LOG.debug("Closing duplicate mutex handle failed: %s", exc)
         raise SystemExit("PC Control Agent is already running")
     return mutex
 
@@ -210,17 +211,17 @@ class PCControlAgent(
         self.stop_event = threading.Event()
         self.boot_id = AGENT_BOOT_ID
         self.fast_watcher_thread = None
-        self.command_queue = queue.Queue(maxsize=100)
+        self.command_queue: queue.Queue[Any] = queue.Queue(maxsize=100)
         self.state_lock = threading.Lock()
         self._incy_lock = threading.RLock()
         self._net_state_lock = threading.Lock()
         self.mqtt_online = False
-        self.last_status_publish = 0
-        self.last_telemetry = {}
-        self.processed_ids = []
+        self.last_status_publish = 0.0
+        self.last_telemetry: dict[str, Any] = {}
+        self.processed_ids: list[str] = []
         self.previous_net = psutil.net_io_counters()
         self.previous_net_time = time.time()
-        self.workspace_cancellations = {}
+        self.workspace_cancellations: dict[str, Any] = {}
         self.workspace_lock = threading.Lock()
         self._prev_mute_state = None
         self._stealth_offline_since = None
@@ -236,18 +237,12 @@ class PCControlAgent(
         self._last_activity_prune_at = 0.0
 
     def _init_subsystems(self, telegram_token, telegram_user_id):
-        self.emoji_manager = AppEmojiManager(
-            token=telegram_token,
-            user_id=telegram_user_id,
-        )
+        self.emoji_manager = AppEmojiManager(token=telegram_token, user_id=telegram_user_id)
         activity_config = self.config.get("activity_logging", {})
         self.activity_tracker = None
         if activity_config.get("enabled", True):
             self.activity_tracker = ActivityTracker(
-                activity_config,
-                LOG_DIR,
-                self.stop_event,
-                on_foreground_change=self._on_foreground_change,
+                activity_config, LOG_DIR, self.stop_event, on_foreground_change=self._on_foreground_change,
             )
         self.stealth_mgr = StealthManager(self.config)
         self.antigravity_manager = AntigravityAccountManager()
@@ -265,9 +260,7 @@ class PCControlAgent(
 
         try:
             self.media_manager = MediaManager(
-                token=telegram_token,
-                user_id=telegram_user_id,
-                on_status_change=self.publish_media_status,
+                token=telegram_token, user_id=telegram_user_id, on_status_change=self.publish_media_status,
             )
         except ValueError as error:
             LOG.error("Invalid media configuration: %s", error)
@@ -298,11 +291,7 @@ class PCControlAgent(
 
     def ensure_mqtt_connection(self):
         ensure_mqtt_thread(
-            self,
-            setup_fn=self.setup_mqtt_client,
-            connect_fn=self.connect_with_retry,
-            label="Desktop",
-            log=LOG,
+            self, setup_fn=self.setup_mqtt_client, connect_fn=self.connect_with_retry, label="Desktop", log=LOG,
         )
 
     def publish_media_status(self, state):
@@ -324,10 +313,7 @@ class PCControlAgent(
                 self.processed_ids = getattr(self, "processed_ids", [])
         except FileNotFoundError:
             self.processed_ids = []
-        except json.JSONDecodeError:
-            LOG.exception("Corrupt state.json; keeping existing processed_ids")
-            self.processed_ids = getattr(self, "processed_ids", [])
-        except OSError:
+        except (json.JSONDecodeError, OSError):
             LOG.exception("Could not read state.json; keeping existing processed_ids")
             self.processed_ids = getattr(self, "processed_ids", [])
 
@@ -343,8 +329,7 @@ class PCControlAgent(
             if command_id in self.processed_ids:
                 return False
             previous_ids = self.processed_ids
-            self.processed_ids = [*previous_ids, command_id]
-            self.processed_ids = self.processed_ids[-50:]
+            self.processed_ids = [*previous_ids, command_id][-50:]
             try:
                 self.save_state()
             except OSError:
@@ -358,32 +343,18 @@ class PCControlAgent(
             return
 
         self.mqtt_online = True
-        client.subscribe([
-            (TOPIC_COMMAND, 1),
-            (TOPIC_MEDIA_COMMAND, 1),
-            (TOPIC_ACTIVITY_QUERY, 1),
-        ])
+        client.subscribe([(TOPIC_COMMAND, 1), (TOPIC_MEDIA_COMMAND, 1), (TOPIC_ACTIVITY_QUERY, 1)])
         self.publish_status(force=True)
         LOG.info("MQTT connected and subscribed to command, media, and activity topics")
 
-    def on_disconnect(
-        self,
-        client,
-        userdata,
-        disconnect_flags,
-        reason_code,
-        properties,
-    ):
+    def on_disconnect(self, client, userdata, disconnect_flags, reason_code, properties):
         self.mqtt_online = False
         LOG.warning("MQTT disconnected: %s", reason_code)
 
     def _get_aux_executor(self):
         executor = getattr(self, "_aux_executor", None)
         if executor is None:
-            executor = concurrent.futures.ThreadPoolExecutor(
-                max_workers=4,
-                thread_name_prefix="desktop-aux",
-            )
+            executor = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="desktop-aux")
             self._aux_executor = executor
         return executor
 
@@ -398,39 +369,7 @@ class PCControlAgent(
         payload_str = message.payload.decode("utf-8", errors="replace")
 
         if topic == TOPIC_MEDIA_COMMAND:
-            def _run_media_cmd():
-                try:
-                    cmd = json.loads(payload_str)
-                    if not isinstance(cmd, dict):
-                        LOG.warning("Invalid media command payload type: %s", type(cmd).__name__)
-                        return
-                    sig_ok, sig_reason = verify_command_signature(cmd, topic=TOPIC_MEDIA_COMMAND)
-                    if not sig_ok:
-                        LOG.warning("Rejecting media command %r: HMAC verification failed (%s)", cmd.get("id"), sig_reason)
-                        return
-                    action = cmd.get("action")
-                    raw_id = cmd.get("id")
-                    command_id = str(raw_id).strip() if raw_id is not None else ""
-                    expires = cmd.get("expires")
-                    if expires is not None:
-                        try:
-                            expires_ts = float(expires)
-                        except (TypeError, ValueError):
-                            LOG.warning("Ignoring media command %s with invalid expires=%r", action, expires)
-                            return
-                        if not math.isfinite(expires_ts) or time.time() > expires_ts:
-                            LOG.info("Ignoring expired media command %s (%s)", action, command_id)
-                            return
-                    if command_id and not self.remember_command(command_id):
-                        LOG.info("Ignoring duplicate media command %s (%s)", action, command_id)
-                        return
-                    kwargs = {k: v for k, v in cmd.items() if k not in {"action", "id", "expires", "sig"}}
-                    LOG.info("Received media command: %s (args: %s)", action, kwargs)
-                    self.media_manager.execute_command(action, **kwargs)
-                except Exception:
-                    LOG.exception("Failed executing media command")
-
-            self._get_aux_executor().submit(_run_media_cmd)
+            self._get_aux_executor().submit(handle_media_command_payload, self, payload_str)
             return
 
         if topic == TOPIC_ACTIVITY_QUERY:
@@ -459,91 +398,16 @@ class PCControlAgent(
             payload["data"] = data
 
         try:
-            self.mqtt.publish(
-                TOPIC_ACK,
-                json.dumps(payload, ensure_ascii=False),
-                qos=1,
-                retain=False,
-            )
+            self.mqtt.publish(TOPIC_ACK, json.dumps(payload, ensure_ascii=False), qos=1, retain=False)
         except Exception as err:
             LOG.warning("Failed publishing ACK for %s: %s", command_id, err)
 
     def _handle_activity_query(self, payload_str: str):
-        req: dict = {}
-        try:
-            parsed = json.loads(payload_str)
-            if not isinstance(parsed, dict):
-                raise ValueError(f"Expected JSON object for activity query, got {type(parsed).__name__}")
-            req = parsed
-            sig_ok, sig_reason = verify_command_signature(parsed, topic=TOPIC_ACTIVITY_QUERY)
-            if not sig_ok:
-                LOG.warning("Rejecting activity query %r: HMAC verification failed (%s)", parsed.get("id"), sig_reason)
-                err_payload = json.dumps({"req": req, "result": [], "error": sig_reason}, ensure_ascii=False)
-                self.mqtt.publish(TOPIC_ACTIVITY_RESPONSE, payload=err_payload, qos=1)
-                return
-            qtype = req.get("type", "summary")
-            qval = req.get("val", "")
-            day_start_ts = req.get("day_start_ts")
-            day_end_ts = req.get("day_end_ts")
-            from core.activity_db import (
-                get_activity_db,
-                merge_live_session_into_summary,
-                merge_live_session_into_timeline,
-            )
-
-            db = get_activity_db()
-            live_session = self.snapshot_active_session() if hasattr(self, "snapshot_active_session") else None
-            res: Any
-            if qtype == "summary":
-                bounds = db._resolve_day_bounds(
-                    qval,
-                    day_start_ts=day_start_ts,
-                    day_end_ts=day_end_ts,
-                )
-                if bounds is None:
-                    res = []
-                else:
-                    b_start, b_end = bounds
-                    res = db.get_day_summary(qval, day_start_ts=b_start, day_end_ts=b_end)
-                    res = merge_live_session_into_summary(res, live_session, b_start, b_end)
-            elif qtype == "timeline":
-                bounds = db._resolve_day_bounds(
-                    qval,
-                    day_start_ts=day_start_ts,
-                    day_end_ts=day_end_ts,
-                )
-                if bounds is None:
-                    res = []
-                else:
-                    b_start, b_end = bounds
-                    res = db.get_day_timeline(qval, day_start_ts=b_start, day_end_ts=b_end)
-                    res = merge_live_session_into_timeline(res, live_session, b_start, b_end)
-            elif qtype == "at":
-                target_ts = float(qval)
-                res = db.get_activity_at(target_ts)
-                if res is None and isinstance(live_session, dict):
-                    if float(live_session["started_at"]) <= target_ts <= float(live_session["ended_at"]):
-                        res = {
-                            **live_session,
-                            "duration_sec": round(float(live_session["ended_at"]) - float(live_session["started_at"]), 2),
-                            "active": True,
-                        }
-            else:
-                res = []
-            resp_payload = json.dumps({"req": req, "result": res}, ensure_ascii=False)
-            self.mqtt.publish(TOPIC_ACTIVITY_RESPONSE, payload=resp_payload, qos=1)
-        except Exception as e:
-            LOG.exception("Failed handling activity query")
-            try:
-                err_payload = json.dumps({"req": req, "result": [], "error": str(e)}, ensure_ascii=False)
-                self.mqtt.publish(TOPIC_ACTIVITY_RESPONSE, payload=err_payload, qos=1)
-            except Exception:
-                pass
+        handle_activity_query(self, payload_str)
 
     def _prune_activity_db_if_due(self, *, force: bool = False) -> int:
         now = time.time()
-        last_prune = getattr(self, "_last_activity_prune_at", 0.0)
-        if not force and (now - last_prune) < 86400.0:
+        if not force and (now - getattr(self, "_last_activity_prune_at", 0.0)) < 86400.0:
             return 0
         activity_cfg = self.config.get("activity_logging", {}) if isinstance(getattr(self, "config", None), dict) else {}
         if not isinstance(activity_cfg, dict):
@@ -598,157 +462,27 @@ class PCControlAgent(
             "pid": os.getpid(),
             "capabilities": ["apps", "screenshot", "desktop"],
         }
-        self.mqtt.publish(
-            TOPIC_STATUS,
-            json.dumps(payload, ensure_ascii=False),
-            qos=1,
-            retain=True,
-        )
+        self.mqtt.publish(TOPIC_STATUS, json.dumps(payload, ensure_ascii=False), qos=1, retain=True)
 
     def make_screenshot(self, command_id):
         payload, meta = capture_desktop_screenshot(command_id)
-        info = self.mqtt.publish(
-            TOPIC_SCREENSHOT,
-            payload=payload,
-            qos=0,
-            retain=False,
-        )
+        info = self.mqtt.publish(TOPIC_SCREENSHOT, payload=payload, qos=0, retain=False)
         if info.rc != mqtt.MQTT_ERR_SUCCESS:
             raise RuntimeError("MQTT rejected screenshot")
         return meta
 
     def _fast_foreground_watcher_loop(self):
-        last_hwnd = None
-        last_exe_key = None
-        last_title = None
-
-        while not self.stop_event.is_set():
-            try:
-                hwnd = self.get_foreground_window_safe()
-
-                if hwnd != last_hwnd:
-                    last_hwnd = hwnd
-                    if not hwnd:
-                        last_exe_key = None
-                        last_title = None
-                        self._close_active_session()
-                        with self.state_lock:
-                            self.in_pc_control_chat = False
-                        self.stop_event.wait(0.5)
-                        continue
-
-                    exe_path, exe_name, title = resolve_hwnd_app_info(hwnd)
-
-                    if exe_name:
-                        exe_key = exe_name.lower()
-                        in_chat = is_telegram_control_chat(exe_key, title)
-
-                        if exe_key != last_exe_key:
-                            last_exe_key = exe_key
-                            last_title = title
-                            with self.state_lock:
-                                self.in_pc_control_chat = in_chat
-                            self._handle_active_app_change(exe_path, exe_name, title)
-                        elif title != last_title:
-                            last_title = title
-                            with self.state_lock:
-                                self.current_session_title = title
-                                self.in_pc_control_chat = in_chat
-                                target_app = self.current_session_app or exe_name
-                            if exe_key not in IGNORED_PROCESSES:
-                                from core.app_emoji_manager import read_cached_emoji_id
-                                emoji_id = read_cached_emoji_id(self.emoji_manager, exe_key)
-                                self.publish_active_app_update(target_app, emoji_id, title)
-                    else:
-                        last_exe_key = None
-                        last_title = None
-                        self._close_active_session()
-                        with self.state_lock:
-                            self.in_pc_control_chat = False
-                else:
-                    title = get_window_title(hwnd)
-                    if title != last_title:
-                        last_title = title
-                        in_chat = is_telegram_control_chat(last_exe_key, title)
-                        with self.state_lock:
-                            if last_exe_key is not None:
-                                self.current_session_title = title
-                            self.in_pc_control_chat = in_chat
-                            target_app = self.current_session_app or last_exe_key
-                        if getattr(self, "mqtt_online", False) and last_exe_key and last_exe_key not in IGNORED_PROCESSES:
-                            try:
-                                from core.app_emoji_manager import read_cached_emoji_id
-                                emoji_id = read_cached_emoji_id(self.emoji_manager, last_exe_key)
-                                self.publish_active_app_update(target_app, emoji_id, title)
-                            except Exception:
-                                pass
-            except Exception as e:
-                LOG.warning("Error in foreground watcher loop: %s", e)
-
-            self.stop_event.wait(0.5)
+        run_fast_foreground_watcher(self)
 
     def connect_with_retry(self, max_attempts=None, timeout_per_attempt=20):
-        retry_delay = 1
-        attempts = 0
-        connect_timeout = max(1.0, min(float(timeout_per_attempt), 5.0))
-        keepalive_s = max(20, int(timeout_per_attempt))
-        mqtt_cfg = self.config.get("mqtt", {})
-        host = mqtt_cfg.get("host")
-        port = int(mqtt_cfg.get("port", 8883))
-        if not host:
-            LOG.error("Missing mqtt.host in connect_with_retry")
-            return False
-
-        while not self.stop_event.is_set():
-            attempts += 1
-            try:
-                if hasattr(self.mqtt, "_connect_timeout"):
-                    self.mqtt._connect_timeout = connect_timeout
-                self.mqtt.connect(
-                    host,
-                    port,
-                    keepalive=keepalive_s,
-                )
-                return True
-            except Exception:
-                LOG.warning("Desktop MQTT connection attempt %d failed", attempts)
-                if max_attempts and attempts >= max_attempts:
-                    return False
-                self.stop_event.wait(retry_delay)
-                retry_delay = min(5, retry_delay * 2)
-        return False
+        return connect_mqtt_with_retry(self, max_attempts=max_attempts, timeout_per_attempt=timeout_per_attempt)
 
     def _start_shutdown_watcher(self):
         def _on_shutdown():
             self._shutdown_detected = True
-            try:
-                now_ts = int(time.time())
-                self.mqtt.publish(
-                    "pc/main/command",
-                    f"LED_OFF|agent-shutdown-{now_ts}|{now_ts+30}",
-                    qos=1,
-                )
-                status_payload = {
-                    "state": "offline",
-                    "event": "graceful_shutdown",
-                    "reason": "windows_shutdown",
-                    "agent": "desktop",
-                    "ts": time.time(),
-                    "boot_id": AGENT_BOOT_ID,
-                }
-                pub_info = self.mqtt.publish(
-                    TOPIC_STATUS,
-                    json.dumps(status_payload, ensure_ascii=False),
-                    qos=1,
-                    retain=True,
-                )
-                try:
-                    pub_info.wait_for_publish(timeout=1.5)
-                except Exception:
-                    pass
-                time.sleep(0.3)
-            except Exception:
-                pass
+            publish_agent_shutdown_notice(
+                self, cmd_id_prefix="agent-shutdown", wait_sleep_sec=0.3, include_graceful=True,
+            )
             self.stop_event.set()
 
         start_shutdown_watcher(_on_shutdown)
@@ -762,9 +496,7 @@ class PCControlAgent(
 
         if hasattr(self, "emoji_manager"):
             self.fast_watcher_thread = threading.Thread(
-                target=self._fast_foreground_watcher_loop,
-                name="fast-foreground-watcher",
-                daemon=True,
+                target=self._fast_foreground_watcher_loop, name="fast-foreground-watcher", daemon=True,
             )
             self.fast_watcher_thread.start()
 
@@ -807,79 +539,23 @@ class PCControlAgent(
         return next_telemetry
 
     def _flush_active_activity_session(self):
-        with self.state_lock:
-            app_name = self.current_session_app
-            start_time = self.current_session_start
-            win_title = self.current_session_title
-            exe_p = self.current_session_exe
-            emoji_id = self.current_session_emoji_id
-            self.current_session_app = None
-            self.current_session_start = None
-            self.current_session_title = ""
-            self.current_session_exe = None
-            self.current_session_emoji_id = None
-
-        if app_name and start_time:
-            try:
-                from core.activity_db import get_activity_db
-
-                get_activity_db().record_session(
-                    app_name=app_name,
-                    window_title=win_title,
-                    exe_path=exe_p,
-                    started_at=start_time,
-                    ended_at=time.time(),
-                    emoji_id=emoji_id,
-                )
-            except Exception:
-                pass
+        flush_active_activity_session(self)
 
     def _publish_exit_notifications(self):
-        try:
-            now_ts = int(time.time())
-            self.mqtt.publish(
-                "pc/main/command",
-                f"LED_OFF|agent-exit-{now_ts}|{now_ts+30}",
-                qos=1,
-            )
-        except Exception:
-            pass
-
-        try:
-            status_payload = {
-                "state": "offline",
-                "agent": "desktop",
-                "ts": time.time(),
-                "boot_id": AGENT_BOOT_ID,
-            }
-            if getattr(self, "_shutdown_detected", False):
-                status_payload["event"] = "graceful_shutdown"
-                status_payload["reason"] = "windows_shutdown"
-
-            pub_info = self.mqtt.publish(
-                TOPIC_STATUS,
-                json.dumps(status_payload, ensure_ascii=False),
-                qos=1,
-                retain=True,
-            )
-            try:
-                pub_info.wait_for_publish(timeout=1.5)
-            except Exception:
-                pass
-            time.sleep(0.2)
-        except Exception:
-            pass
+        publish_agent_shutdown_notice(
+            self,
+            cmd_id_prefix="agent-exit",
+            wait_sleep_sec=0.2,
+            include_graceful=bool(getattr(self, "_shutdown_detected", False)),
+        )
 
     def _stop_background_services(self):
         self.media_manager.stop()
-        try:
-            self.mqtt.loop_stop()
-        except Exception:
-            pass
-        try:
-            self.mqtt.disconnect()
-        except Exception:
-            pass
+        for label, fn in (("mqtt loop_stop", self.mqtt.loop_stop), ("mqtt disconnect", self.mqtt.disconnect)):
+            try:
+                fn()
+            except Exception as exc:
+                LOG.debug("%s error on shutdown: %s", label, exc)
         self.sensor_helper.stop()
         if self.activity_tracker:
             self.activity_tracker.stop()
@@ -887,16 +563,16 @@ class PCControlAgent(
         if fast_watcher is not None and hasattr(fast_watcher, "is_alive") and fast_watcher.is_alive():
             try:
                 fast_watcher.join(timeout=1.0)
-            except Exception:
-                pass
+            except Exception as exc:
+                LOG.debug("Foreground watcher join failed: %s", exc)
         self._shutdown_action_executor()
         self._shutdown_aux_executor(wait=True)
         try:
             from core.activity_db import close_activity_db
 
             close_activity_db()
-        except Exception:
-            pass
+        except Exception as exc:
+            LOG.debug("Activity DB close failed: %s", exc)
 
     def run(self):
         self._start_background_services()
@@ -907,7 +583,7 @@ class PCControlAgent(
         self.mqtt.loop_start()
 
         interval = max(5, int(self.config.get("telemetry_interval_seconds", 10)))
-        next_telemetry = 0
+        next_telemetry = 0.0
 
         try:
             while not self.stop_event.is_set():
@@ -945,8 +621,8 @@ def main():
             kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
             kernel32.ReleaseMutex(mutex)
             kernel32.CloseHandle(mutex)
-        except Exception:
-            pass
+        except Exception as exc:
+            LOG.debug("Single-instance mutex cleanup skipped: %s", exc)
 
 
 if __name__ == "__main__":
