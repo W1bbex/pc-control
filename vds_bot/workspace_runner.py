@@ -386,7 +386,8 @@ class WorkspaceRunner:
 
             if app.workspace_cancel_event.is_set():
                 LOG.info("Runner thread detected cancellation during VPN wait. Halting.")
-                app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
+                if not app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id}):
+                    LOG.warning("Failed to publish cancel_workspace during VPN wait for %s", ws_id)
                 app.power_flow.reset_flow()
                 return
 
@@ -395,9 +396,12 @@ class WorkspaceRunner:
 
             terminal_failure = app.workspace_execution_result not in (None, "executed")
             if not terminal_failure and ((not vpn_ready and (vpn_event and not vpn_event.is_set())) or app.app_statuses.get(vpn_step_id) in ("❌", "❌ Ошибка VPN")):
-                app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
+                cancel_sent = app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
                 app.app_statuses[vpn_step_id] = "❌ Ошибка VPN"
                 error_text = render_checklist() + f"\n\n<b>Не удалось подтвердить подключение {vpn_name} (VPN).</b>\n{vpn_fail_note}"
+                if not cancel_sent:
+                    LOG.warning("Failed to publish cancel_workspace after VPN failure for %s", ws_id)
+                    error_text += "\n⚠️ Команда отмены не доставлена на ПК (сбой MQTT) — агент мог продолжить запуск."
                 self._finish_setup_message(
                     chat_id,
                     msg_id,
@@ -410,7 +414,8 @@ class WorkspaceRunner:
 
             if app.workspace_cancel_event.is_set():
                 LOG.info("Runner thread detected cancellation during setup execution wait. Halting.")
-                app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
+                if not app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id}):
+                    LOG.warning("Failed to publish cancel_workspace during setup execution wait for %s", ws_id)
                 app.power_flow.reset_flow()
                 return
 
@@ -426,11 +431,14 @@ class WorkspaceRunner:
                 return
 
             if not ws_executed or app.workspace_execution_result != "executed":
-                app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
+                cancel_sent = app.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
                 error_text = render_checklist() + f"\n\n<b>{exec_fail_header}</b>\nDesktop-агент сообщил о сбое или запуск превысил таймаут."
                 if app.workspace_execution_result:
                     reason = app.workspace_execution_data.get("error") or app.workspace_execution_result
                     error_text += f"\nПричина: {html.escape(str(reason))}"
+                if not cancel_sent:
+                    LOG.warning("Failed to publish cancel_workspace after execution timeout/failure for %s", ws_id)
+                    error_text += "\n⚠️ Команда отмены не доставлена на ПК (сбой MQTT) — агент мог продолжить запуск."
                 self._finish_setup_message(
                     chat_id,
                     msg_id,

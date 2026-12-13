@@ -90,17 +90,17 @@ def test_reboot_waits_for_login_or_observed_disconnect(tmp_path, monkeypatch):
     clock = [100.0]
     monkeypatch.setattr(power_flow_mod.time, "time", lambda: clock[0])
     mqtt = MagicMock(system_status="online")
+    mqtt.health.components = {"windows_system": MagicMock(boot_id="boot-1")}
     flow = PowerFlowManager(MagicMock(), mqtt)
     flow.start_reboot_flow(123, unlock=False)
 
-    clock[0] = 124.9
+    # Elapsed >= 25s alone on the same boot_id without offline must NOT confirm reboot
+    clock[0] = 130.0
     flow.on_system_session_update("locked", 123)
     assert flow.stage == PowerFlowStage.REBOOTING
 
-    clock[0] = 125.0
-    flow.on_system_session_update("unlocked", 123)
-    assert flow.stage == PowerFlowStage.REBOOTING
-
+    # Observed boot_id change or offline signal confirms reboot
+    mqtt.health.components["windows_system"].boot_id = "boot-2"
     flow.on_system_session_update("locked", 123)
     assert flow.stage == PowerFlowStage.IDLE
 
@@ -374,7 +374,7 @@ def test_power_flow_concurrent_check_and_trigger_unlock_dispatches_once():
     mock_mqtt.system_status = "online"
     mock_mqtt.system_session = "locked"
 
-    def _slow_publish(action, command_id=None):
+    def _slow_publish(action, command_id=None, timeout=30):
         time.sleep(0.05)
         return command_id
 
@@ -521,3 +521,76 @@ def test_power_transitions_helpers():
     assert parse_graceful_shutdown_ts(float("nan")) is None
     assert is_stale_graceful_shutdown(90.0, 100.0) is True
     assert is_stale_graceful_shutdown(97.0, 100.0) is False
+
+
+def test_fast_reboot_rejection_before_answer_callback_is_not_lost_or_overwritten(tmp_path, monkeypatch):
+    from vds_bot.bot import PcControlBotApp
+    from vds_bot.routers.power_router import route_power_callback
+
+    monkeypatch.setattr(power_flow_mod, "FLOW_STATE_PATH", tmp_path / "flow.json")
+    ui = MagicMock()
+    ui.back_button.side_effect = lambda target: [{"text": "Назад", "callback_data": target}]
+    mqtt = MagicMock(system_status="online", desktop_status="online", system_session="unlocked")
+    mqtt.health.components = {"windows_system": MagicMock(boot_id="boot-1")}
+    mqtt.generate_command_id.return_value = "sys-fast-reject"
+    app = PcControlBotApp.create_for_tests(ui=ui, mqtt=mqtt, allowed_user_id=123)
+    app.power_flow = PowerFlowManager(ui, mqtt)
+
+    def immediate_reject(action, args=None, command_id=None, timeout=30):
+        app.power_flow.handle_ack({"id": command_id, "result": "failed", "data": {"error": "Restart vetoed"}})
+        return command_id
+
+    mqtt.publish_system_action.side_effect = immediate_reject
+
+    assert route_power_callback(app, "reboot_confirm", 123, 55, "cb-fast")
+    assert app.power_flow.stage == PowerFlowStage.IDLE
+    sent_texts = [call.args[1] for call in ui.send_message.call_args_list]
+    assert len(sent_texts) == 1
+    assert "Перезагрузка отклонена" in sent_texts[0]
+    assert "Перезагружаю ПК" not in sent_texts[0]
+
+
+def test_unlock_dispatch_uses_45s_timeout_and_timeout_triggers_second_attempt(tmp_path, monkeypatch):
+    monkeypatch.setattr(power_flow_mod, "FLOW_STATE_PATH", tmp_path / "flow.json")
+    ui = MagicMock()
+    ui.back_button.side_effect = lambda target: [{"text": "Назад", "callback_data": target}]
+    mqtt = MagicMock(system_status="online", system_session="locked")
+    dispatched = []
+    mqtt.publish_system_action.side_effect = lambda action, **kw: dispatched.append((action, kw)) or kw["command_id"]
+    flow = PowerFlowManager(ui, mqtt)
+    flow.stage = PowerFlowStage.UNLOCKING
+    flow.chat_id = 123
+
+    flow.check_and_trigger_unlock(123)
+    assert len(dispatched) == 1
+    assert dispatched[0][0] == "unlock"
+    assert dispatched[0][1]["timeout"] == 45
+    first_cmd_id = dispatched[0][1]["command_id"]
+
+    # First timeout should trigger attempt 2 instead of immediate failure
+    flow.handle_unlock_timeout(first_cmd_id, 123)
+    assert len(dispatched) == 2
+    assert flow.unlock_attempts == 2
+    assert flow.stage == PowerFlowStage.UNLOCKING
+
+    # Second timeout exhausts MAX_UNLOCK_ATTEMPTS and fails the flow
+    second_cmd_id = dispatched[1][1]["command_id"]
+    flow.handle_unlock_timeout(second_cmd_id, 123)
+    assert flow.stage == PowerFlowStage.UNLOCK_FAILED
+
+
+def test_cancel_workspace_warns_when_mqtt_publish_fails(tmp_path, monkeypatch):
+    monkeypatch.setattr(power_flow_mod, "FLOW_STATE_PATH", tmp_path / "flow.json")
+    ui = MagicMock()
+    ui.back_button.side_effect = lambda target: [{"text": "Назад", "callback_data": target}]
+    mqtt = MagicMock()
+    mqtt.publish_desktop_action.return_value = None
+    flow = PowerFlowManager(ui, mqtt)
+    flow.stage = PowerFlowStage.WORKSPACE_RUNNING
+    flow.active_workspace_id = "ws-999"
+    flow.message_id = 77
+
+    flow.cancel_workspace(123)
+    assert flow.workspace_cancelled is True
+    sent_text = ui.send_message.call_args.args[1]
+    assert "не доставлена" in sent_text.lower()

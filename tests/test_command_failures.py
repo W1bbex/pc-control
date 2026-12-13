@@ -34,12 +34,15 @@ def test_sleep_publish_failure_does_not_report_success_or_turn_off_led():
 
 def test_reboot_publish_failure_answers_callback_and_offers_back():
     app = make_app()
+    app.mqtt.generate_command_id.return_value = "sys-reboot-1"
     app.mqtt.publish_system_action.return_value = None
     assert route_power_callback(app, "reboot_confirm", 123, 42, "cb")
+    app.power_flow.start_reboot_flow.assert_called_once()
+    app.power_flow.reset_flow.assert_called_once()
+    app.power_flow.send_rebooting_card.assert_not_called()
     app.ui.answer_callback.assert_called_once()
     assert app.ui.answer_callback.call_args.kwargs["alert"] is True
     assert app.ui.send_message.call_args.kwargs["reply_markup"]
-    app.power_flow.start_reboot_flow.assert_not_called()
 
 
 def test_esc_publish_failure_answers_callback_with_error():

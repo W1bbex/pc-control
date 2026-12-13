@@ -45,6 +45,7 @@ def build_flow_snapshot(flow: Any) -> Dict[str, Any]:
     """Serialize PowerFlowManager state attributes into a JSON-safe snapshot dict."""
     target_ws_vpn = getattr(flow, "target_workspace_vpn", None)
     reboot_cmd_id = getattr(flow, "reboot_cmd_id", None)
+    reboot_boot_id = getattr(flow, "reboot_initial_boot_id", None)
     return {
         "flow_id": str(flow.flow_id) if flow.flow_id else None,
         "chat_id": coerce_optional_int_id(flow.chat_id),
@@ -63,6 +64,7 @@ def build_flow_snapshot(flow: Any) -> Dict[str, Any]:
         "reboot_started_at": float(flow.reboot_started_at) if isinstance(flow.reboot_started_at, (int, float)) else 0.0,
         "reboot_offline_detected": bool(flow.reboot_offline_detected),
         "reboot_cmd_id": str(reboot_cmd_id) if reboot_cmd_id else None,
+        "reboot_initial_boot_id": str(reboot_boot_id) if reboot_boot_id else None,
     }
 
 

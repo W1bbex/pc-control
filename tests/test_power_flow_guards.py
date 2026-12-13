@@ -402,7 +402,7 @@ def test_reboot_flow_survives_graceful_shutdown_and_completes_on_new_boot(tmp_pa
     assert flow.stage == PowerFlowStage.UNLOCKING
     unlock_cmd = flow.pending_unlock_command_id
     assert unlock_cmd
-    gateway.publish_system_action.assert_called_with("unlock", command_id=unlock_cmd)
+    gateway.publish_system_action.assert_called_with("unlock", timeout=45, command_id=unlock_cmd)
 
     # Unlock finishes and launches pre-selected workspace VPN
     gateway.health.update("windows_session", "unlocked", boot_id="boot-2", ts=now + 14.0)

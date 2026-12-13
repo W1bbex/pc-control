@@ -170,7 +170,15 @@ def get_workspace_skipped_card(back_button_fn) -> Tuple[str, Dict[str, Any]]:
     return text, back_markup(back_button_fn, "menu")
 
 
-def get_setup_cancelled_card(is_game: bool, back_button_fn) -> Tuple[str, Dict[str, Any]]:
+def get_setup_cancelled_card(
+    is_game: bool, back_button_fn, *, delivered: bool = True
+) -> Tuple[str, Dict[str, Any]]:
+    if not delivered:
+        text = (
+            "<b>⚠️ Отмена не доставлена на ПК (сбой MQTT)</b>\n\n"
+            "Мониторинг остановлен, но агент мог продолжить локальный запуск."
+        )
+        return text, back_markup(back_button_fn, "menu")
     text = "<b>Запуск игры отменён.</b>" if is_game else "<b>Запуск рабочего сетапа отменён.</b>"
     return text, back_markup(back_button_fn, "menu")
 

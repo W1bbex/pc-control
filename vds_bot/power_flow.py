@@ -17,6 +17,9 @@ from .power_state import (
     save_persisted_flow_state,
 )
 from .power_transitions import (
+    LOGIN_READY_SESSIONS,
+    MAX_UNLOCK_ATTEMPTS,
+    UNLOCK_ACK_TIMEOUT_SECONDS,
     can_confirm_reboot,
     decide_powering_on_session,
     decide_unlocking_session,
@@ -43,6 +46,16 @@ from .power_ui import (
     resolve_target_mode_info,
 )
 from .telegram_delivery import get_delivery, send_message_with_callback
+
+
+def _get_current_system_boot_id(mqtt):
+    health = getattr(mqtt, "health", None)
+    components = getattr(health, "components", None)
+    if not isinstance(components, dict):
+        return None
+    comp = components.get("windows_system")
+    boot_id = getattr(comp, "boot_id", None)
+    return boot_id if isinstance(boot_id, str) and boot_id else None
 
 
 class PowerFlowManager:
@@ -94,6 +107,7 @@ class PowerFlowManager:
         self.reboot_started_at = 0.0
         self.reboot_offline_detected = False
         self.reboot_cmd_id = None
+        self.reboot_initial_boot_id = None
         self.last_card_update_at = 0.0
         self.win_online_at = None
         self.logon_ready_at = None
@@ -128,6 +142,8 @@ class PowerFlowManager:
             self.reboot_started_at = float(data.get("reboot_started_at", 0.0))
             self.reboot_offline_detected = bool(data.get("reboot_offline_detected", False))
             self.reboot_cmd_id = data.get("reboot_cmd_id")
+            raw_boot_id = data.get("reboot_initial_boot_id")
+            self.reboot_initial_boot_id = raw_boot_id if isinstance(raw_boot_id, str) and raw_boot_id else None
 
             if self.stage == PowerFlowStage.UNLOCKING:
                 LOG.info("Bot restarted during UNLOCKING. Pausing auto-retry, requiring user interaction.")
@@ -518,8 +534,18 @@ class PowerFlowManager:
         self.save_state()
         return ws_id
 
-    def start_reboot_flow(self, chat_id, message_id=None, unlock=True, *, workspace_vpn=None, reboot_cmd_id=None):
+    def start_reboot_flow(
+        self,
+        chat_id,
+        message_id=None,
+        unlock=True,
+        *,
+        workspace_vpn=None,
+        reboot_cmd_id=None,
+        send_card=True,
+    ):
         now = time.time()
+        initial_boot_id = _get_current_system_boot_id(self.mqtt)
         with self._lock:
             self._reset_fields_locked(
                 stage=PowerFlowStage.REBOOTING,
@@ -530,6 +556,7 @@ class PowerFlowManager:
             self.reboot_with_unlock = bool(unlock)
             self.reboot_started_at = now
             self.reboot_cmd_id = reboot_cmd_id
+            self.reboot_initial_boot_id = initial_boot_id
             self.created_at = now
             self.expires_at = now + FLOW_TTL_SECONDS
             self.target_workspace_vpn = workspace_vpn if unlock else None
@@ -539,8 +566,25 @@ class PowerFlowManager:
 
         self.save_state()
 
+        if send_card:
+            text, markup = get_rebooting_card(unlock, workspace_vpn_label)
+            self._send_flow_card(flow_id, chat_id, text, markup)
+        return flow_id
+
+    def send_rebooting_card(self, flow_id=None):
+        with self._lock:
+            if self.stage != PowerFlowStage.REBOOTING:
+                return False
+            if flow_id is not None and self.flow_id != flow_id:
+                return False
+            active_flow_id = self.flow_id
+            chat_id = self.chat_id
+            unlock = self.reboot_with_unlock
+            _, workspace_vpn_label, _ = self._get_target_mode_info()
+
         text, markup = get_rebooting_card(unlock, workspace_vpn_label)
-        self._send_flow_card(flow_id, chat_id, text, markup)
+        self._send_flow_card(active_flow_id, chat_id, text, markup)
+        return True
 
     def _send_flow_card(self, flow_id, chat_id, text, markup):
         def remember_card(res):
@@ -678,7 +722,11 @@ class PowerFlowManager:
                 self.pending_unlock_command_id = cmd_id
                 self.pending_unlock_sent_at = now
             # Send unlock command to boot_agent.py
-            sent_id = self.mqtt.publish_system_action("unlock", command_id=cmd_id)
+            sent_id = self.mqtt.publish_system_action(
+                "unlock",
+                timeout=int(UNLOCK_ACK_TIMEOUT_SECONDS),
+                command_id=cmd_id,
+            )
             if not sent_id:
                 LOG.warning("Failed to publish unlock action (MQTT offline or publish error)")
                 with self._lock:
@@ -693,14 +741,31 @@ class PowerFlowManager:
                 self._unlock_dispatch_in_flight = False
 
     def handle_unlock_timeout(self, cmd_id, fallback_chat_id=0):
-        """Clear timed-out pending unlock command under lock before notifying user."""
+        """Clear timed-out pending unlock command under lock and retry or fail."""
         cid = None
+        should_retry = False
         with self._lock:
             if cmd_id and self.pending_unlock_command_id and cmd_id == self.pending_unlock_command_id:
                 self.pending_unlock_command_id = None
+                self.pending_unlock_sent_at = 0.0
                 cid = self.chat_id or fallback_chat_id
+                should_retry = (
+                    self.stage == PowerFlowStage.UNLOCKING
+                    and self.unlock_attempts < MAX_UNLOCK_ATTEMPTS
+                    and getattr(self.mqtt, "system_status", None) == "online"
+                    and getattr(self.mqtt, "system_session", None) in LOGIN_READY_SESSIONS
+                )
         if cid is not None:
-            self.on_unlock_failed(cid, "Таймаут ожидания ответа от агента при разблокировке.")
+            if should_retry:
+                LOG.warning(
+                    "Unlock command %s timed out before max attempts; retrying (%d/%d)",
+                    cmd_id,
+                    self.unlock_attempts,
+                    MAX_UNLOCK_ATTEMPTS,
+                )
+                self.check_and_trigger_unlock(cid)
+            else:
+                self.on_unlock_failed(cid, "Таймаут ожидания ответа от агента при разблокировке.")
 
     def handle_ack(self, ack_data):
         if not isinstance(ack_data, dict):
@@ -821,11 +886,15 @@ class PowerFlowManager:
             if sys_status == "offline":
                 return "return", None, save_needed
 
+        cur_boot_id = _get_current_system_boot_id(self.mqtt)
+        initial_boot_id = getattr(self, "reboot_initial_boot_id", None)
+        boot_id_changed = bool(cur_boot_id and initial_boot_id and cur_boot_id != initial_boot_id)
         is_back_online = can_confirm_reboot(
             sys_status,
             session,
             getattr(self, "reboot_offline_detected", False),
             now - getattr(self, "reboot_started_at", 0.0),
+            boot_id_changed=boot_id_changed,
         )
         if not is_back_online:
             return "return", None, save_needed
@@ -1052,11 +1121,19 @@ class PowerFlowManager:
             self.workspace_cancelled = True
             ws_id = self.active_workspace_id
             mid = self.message_id or getattr(self, "workspace_card_msg_id", None)
+        delivered = True
         if ws_id:
             # Publish real cancel_workspace command with workspace_id to desktop agent
-            self.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
+            sent_id = self.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
+            delivered = bool(sent_id)
+            if not delivered:
+                LOG.warning("Failed to publish cancel_workspace for %s (MQTT offline or publish error)", ws_id)
 
-        text, markup = get_setup_cancelled_card(bool(ws_id and str(ws_id).startswith("game")), self.ui.back_button)
+        text, markup = get_setup_cancelled_card(
+            bool(ws_id and str(ws_id).startswith("game")),
+            self.ui.back_button,
+            delivered=delivered,
+        )
         self.ui.send_message(chat_id, text, reply_markup=markup, message_id=mid)
         # Note: reset_flow() is called by the workspace runner thread upon clean exit so workspace_cancelled remains True while runner halts.
 

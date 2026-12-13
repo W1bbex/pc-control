@@ -346,7 +346,7 @@ def test_reboot_unlock_flow_lifecycle():
     assert app.power_flow.stage == PowerFlowStage.UNLOCKING
     unlock_id = app.power_flow.pending_unlock_command_id
     assert unlock_id
-    mqtt.publish_system_action.assert_called_with("unlock", command_id=unlock_id)
+    mqtt.publish_system_action.assert_called_with("unlock", timeout=45, command_id=unlock_id)
 
     # Simulate unlock success
     mqtt.system_session = "unlocked"
@@ -377,7 +377,9 @@ def test_reboot_with_preselected_vpn_starts_workspace_after_new_login(vpn):
         "from": {"id": ALLOWED_USER_ID},
         "message": {"message_id": 777, "chat": {"id": ALLOWED_USER_ID}},
     })
-    mqtt.publish_system_action.assert_called_once_with("restart")
+    assert mqtt.publish_system_action.call_count == 1
+    assert mqtt.publish_system_action.call_args.args == ("restart",)
+    assert mqtt.publish_system_action.call_args.kwargs.get("command_id")
     assert vpn in ui.send_message.call_args.args[1].lower()
 
     flow = PowerFlowManager(ui, mqtt)
@@ -392,7 +394,7 @@ def test_reboot_with_preselected_vpn_starts_workspace_after_new_login(vpn):
     mqtt.system_status = "online"
     mqtt.system_session = "login_screen"
     flow.on_system_session_update("login_screen", ALLOWED_USER_ID)
-    mqtt.publish_system_action.assert_called_with("unlock", command_id=flow.pending_unlock_command_id)
+    mqtt.publish_system_action.assert_called_with("unlock", timeout=45, command_id=flow.pending_unlock_command_id)
     flow.on_workspace_start_cb.assert_not_called()
 
     mqtt.system_session = "unlocked"

@@ -3,6 +3,8 @@
 
 import logging
 import math
+import time
+import uuid
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -33,30 +35,55 @@ def _send_confirm_card(app, chat_id: int, message_id: int, text: str, confirm_bt
     app.ui.send_message(chat_id, text, reply_markup=markup, message_id=message_id)
 
 
+def _next_command_id(mqtt, prefix: str) -> str:
+    gen = getattr(mqtt, "generate_command_id", None)
+    if callable(gen):
+        cand = gen(prefix)
+        if isinstance(cand, str) and cand:
+            return cand
+    return f"{prefix}-{uuid.uuid4().hex}"
+
+
 def _trigger_reboot(app, chat_id: int, message_id: int, callback_id: str, *, unlock: bool, workspace_vpn=None) -> None:
     if not _is_pc_agent_online(app):
         app.ui.answer_callback(callback_id, "ПК не в сети. Перезагрузка невозможна.", alert=True)
         return
-    cmd_id = None
-    if app.mqtt.system_status == "online":
-        cmd_id = app.mqtt.publish_system_action("restart")
-    elif getattr(app.mqtt, "desktop_status", None) == "online":
-        cmd_id = app.mqtt.publish_desktop_action("restart")
-    if not cmd_id:
+
+    use_system = app.mqtt.system_status == "online"
+    use_desktop = not use_system and getattr(app.mqtt, "desktop_status", None) == "online"
+    if not (use_system or use_desktop):
         app.ui.answer_callback(callback_id, "Не удалось отправить команду перезагрузки.", alert=True)
         app.ui.send_message(chat_id, "Не удалось отправить команду перезагрузки. MQTT недоступен.", reply_markup={"inline_keyboard": [app.ui.back_button("power_menu")]}, message_id=message_id)
         return
-    toast = "Перезагружаю с авторазблоком..." if unlock else "Перезагружаю..."
-    app.ui.answer_callback(callback_id, toast)
-    if hasattr(app.mqtt, "publish_esp_action"):
-        app.mqtt.publish_esp_action("LED_OFF")
-    app.power_flow.start_reboot_flow(
+
+    cmd_id = _next_command_id(app.mqtt, "sys" if use_system else "desk")
+    flow_id = app.power_flow.start_reboot_flow(
         chat_id,
         message_id=message_id,
         unlock=unlock,
         workspace_vpn=workspace_vpn,
         reboot_cmd_id=cmd_id,
+        send_card=False,
     )
+
+    if use_system:
+        sent_id = app.mqtt.publish_system_action("restart", command_id=cmd_id)
+    else:
+        sent_id = app.mqtt.publish_desktop_action("restart", command_id=cmd_id)
+
+    if not sent_id:
+        if hasattr(app.power_flow, "reset_flow"):
+            app.power_flow.reset_flow()
+        app.ui.answer_callback(callback_id, "Не удалось отправить команду перезагрузки.", alert=True)
+        app.ui.send_message(chat_id, "Не удалось отправить команду перезагрузки. MQTT недоступен.", reply_markup={"inline_keyboard": [app.ui.back_button("power_menu")]}, message_id=message_id)
+        return
+
+    if hasattr(app.power_flow, "send_rebooting_card"):
+        app.power_flow.send_rebooting_card(flow_id)
+    toast = "Перезагружаю с авторазблоком..." if unlock else "Перезагружаю..."
+    app.ui.answer_callback(callback_id, toast)
+    if hasattr(app.mqtt, "publish_esp_action"):
+        app.mqtt.publish_esp_action("LED_OFF")
 
 
 def route_power_callback(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:

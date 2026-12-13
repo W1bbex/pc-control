@@ -16,12 +16,12 @@ def has_reboot_offline_signal(system_status, session):
     )
 
 
-def can_confirm_reboot(system_status, session, was_offline, elapsed):
+def can_confirm_reboot(system_status, session, was_offline, elapsed, *, boot_id_changed=False):
     if system_status != "online":
         return False
-    if was_offline:
+    if was_offline or boot_id_changed:
         return session in LOGIN_READY_SESSIONS or session == "unlocked"
-    return elapsed >= REBOOT_GRACE_SECONDS and session in LOGIN_READY_SESSIONS
+    return False
 
 
 def unlock_ack_expired(sent_at, now):
