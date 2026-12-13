@@ -572,3 +572,41 @@ def test_type_character_error_does_not_leak_char_or_ord():
     assert "Ж" not in msg
     assert str(ord("Ж")) not in msg
     assert "ord=" not in msg
+
+
+def test_install_boot_agent_runs_desktop_agent_with_limited_privileges():
+    script = (ROOT_DIR / "scripts" / "install" / "install_boot_agent.ps1").read_text(encoding="utf-8")
+    idx = script.index("$desktopPrincipal")
+    snippet = script[idx : idx + 220]
+    assert "-RunLevel Limited" in snippet
+    assert "-RunLevel Highest" not in snippet
+
+
+def test_install_boot_agent_stages_system_tasks_into_program_files_and_program_data():
+    script = (ROOT_DIR / "scripts" / "install" / "install_boot_agent.ps1").read_text(encoding="utf-8")
+    assert 'Join-Path $env:ProgramFiles "PCControl"' in script
+    assert 'Join-Path $env:ProgramData "PCControl"' in script
+    assert "Test-ProtectedSystemPath" in script
+    sys_agent_idx = script.index('-TaskName "PC Control System Agent"')
+    sys_snippet = script[max(0, sys_agent_idx - 220) : sys_agent_idx + 180]
+    assert "$systemPython" in sys_snippet
+    assert "$systemInstallDir" in sys_snippet
+
+
+def test_sensor_readers_locate_program_data_snapshot(tmp_path, monkeypatch):
+    from desktop.sensors import SensorHelper
+    from system.hardware_monitor import HardwareMonitorMixin
+
+    pd_dir = tmp_path / "progdata" / "PCControl"
+    pd_dir.mkdir(parents=True)
+    snap = pd_dir / "admin-sensors.json"
+    snap.write_text('[{"name": "CPU", "type": "Temperature", "hardware_type": "Cpu", "value": 48.0}]', encoding="utf-8")
+
+    monkeypatch.setenv("PROGRAMDATA", str(tmp_path / "progdata"))
+    monkeypatch.setattr("system.hardware_monitor.BASE_DIR", tmp_path / "empty_sys")
+    monkeypatch.setattr("system.hardware_monitor.DATA_DIR", tmp_path / "empty_sys" / "data")
+    monkeypatch.setattr("desktop.sensors.BASE_DIR", tmp_path / "empty_desk")
+
+    assert HardwareMonitorMixin._find_sensor_snapshot() == snap
+    helper = SensorHelper(tmp_path / "empty_desk" / "bin" / "AdminSensorCollector.exe")
+    assert helper._find_admin_snapshot() == snap

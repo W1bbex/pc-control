@@ -1,6 +1,7 @@
 import ctypes
 import json
 import math
+import os
 import platform
 import socket
 import sys
@@ -39,11 +40,14 @@ class HardwareMonitorMixin:
 
     @staticmethod
     def _find_sensor_snapshot() -> Path:
-        candidates = (
+        candidates = [
             DATA_DIR / "admin-sensors.json",
             BASE_DIR / "hardware" / "sensors" / "admin-sensors.json",
             BASE_DIR / "hardware" / "admin-sensors.json",
-        )
+        ]
+        program_data = os.environ.get("PROGRAMDATA") or os.environ.get("ALLUSERSPROFILE")
+        if program_data:
+            candidates.append(Path(program_data) / "PCControl" / "admin-sensors.json")
         existing = []
         for candidate in candidates:
             try:

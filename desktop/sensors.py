@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 import subprocess
 import threading
 import time
@@ -75,11 +76,14 @@ class SensorHelper:
             pass
 
     def _find_admin_snapshot(self) -> Path:
-        candidates = (
+        candidates = [
             BASE_DIR / "data" / "admin-sensors.json",
             self.executable.parent / "admin-sensors.json",
             BASE_DIR / "hardware" / "admin-sensors.json",
-        )
+        ]
+        program_data = os.environ.get("PROGRAMDATA") or os.environ.get("ALLUSERSPROFILE")
+        if program_data:
+            candidates.append(Path(program_data) / "PCControl" / "admin-sensors.json")
         existing = []
         for candidate in candidates:
             try:
