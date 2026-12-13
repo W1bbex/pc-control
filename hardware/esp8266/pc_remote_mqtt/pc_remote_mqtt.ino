@@ -59,7 +59,10 @@ static const unsigned long RECORDING_TIMEOUT_MS = 60000;
 static const uint8_t PASSWORD_MIN_STEPS = 4;
 static const uint8_t PASSWORD_MAX_STEPS = 12;
 static const uint8_t MAX_FAILED_ATTEMPTS = 3;
-static const uint32_t PHYSICAL_CONFIG_MAGIC = 0x50435043;
+static const uint32_t PHYSICAL_CONFIG_MAGIC = 0x50435044;
+static const uint8_t PHYSICAL_MODE_DISABLED = 0;
+static const uint8_t PHYSICAL_MODE_ONE_CLICK = 1;
+static const uint8_t PHYSICAL_MODE_PASSWORD = 2;
 
 static const bool RELAY_DEMO_MODE = false;
 
@@ -198,9 +201,11 @@ struct __attribute__((packed)) PhysicalConfig {
   char password[PASSWORD_MAX_STEPS];
   uint8_t failedAttempts;
   uint8_t locked;
+  uint8_t buttonMode;
   uint8_t checksum;
 };
 PhysicalConfig physicalConfig;
+bool physicalConfigValid = false;
 
 bool physicalAttemptActive = false;
 bool physicalSuccessPending = false;
@@ -230,16 +235,27 @@ bool savePhysicalConfig() {
   return ok;
 }
 
-void loadPhysicalConfig() {
+bool loadPhysicalConfig() {
   EEPROM.begin(128);
   EEPROM.get(0, physicalConfig);
-  if (physicalConfig.magic != PHYSICAL_CONFIG_MAGIC ||
-      physicalConfig.checksum != physicalChecksum(physicalConfig) ||
-      physicalConfig.passwordLength > PASSWORD_MAX_STEPS) {
+  const bool validHeader = (physicalConfig.magic == PHYSICAL_CONFIG_MAGIC) &&
+                           (physicalConfig.checksum == physicalChecksum(physicalConfig));
+  const bool validPassword = (physicalConfig.buttonMode == PHYSICAL_MODE_PASSWORD) &&
+                             (physicalConfig.passwordLength >= PASSWORD_MIN_STEPS) &&
+                             (physicalConfig.passwordLength <= PASSWORD_MAX_STEPS);
+  const bool validOneClick = (physicalConfig.buttonMode == PHYSICAL_MODE_ONE_CLICK) &&
+                             (physicalConfig.passwordLength == 0);
+  const bool validDisabled = (physicalConfig.buttonMode == PHYSICAL_MODE_DISABLED) &&
+                             (physicalConfig.passwordLength == 0);
+  if (!validHeader || !(validPassword || validOneClick || validDisabled)) {
     memset(&physicalConfig, 0, sizeof(physicalConfig));
     physicalConfig.magic = PHYSICAL_CONFIG_MAGIC;
-    savePhysicalConfig();
+    physicalConfig.buttonMode = PHYSICAL_MODE_DISABLED;
+    physicalConfigValid = false;
+    return false;
   }
+  physicalConfigValid = true;
+  return true;
 }
 
 static const uint32_t LED_CONFIG_MAGIC = 0x4C454431;
@@ -301,6 +317,8 @@ void loadLedConfig() {
 
 bool physicalTestMode = false;
 unsigned long physicalTestStartedMs = 0;
+bool physicalUnlockRecording = false;
+unsigned long physicalUnlockRecordingStartedMs = 0;
 static const unsigned long PHYSICAL_TEST_TIMEOUT_MS = 120000;
 
 void publishPhysicalEvent(const char* event, const unsigned long durationMs = 0) {
@@ -325,15 +343,20 @@ void publishRecordedPassword() {
 void publishHeartbeat() {
   if (!mqtt.connected()) return;
   const time_t now = time(nullptr);
-  
+  const char* pbtnMode = "disabled";
+  if (physicalConfigValid) {
+    if (physicalConfig.buttonMode == PHYSICAL_MODE_ONE_CLICK) pbtnMode = "one_click";
+    else if (physicalConfig.buttonMode == PHYSICAL_MODE_PASSWORD) pbtnMode = "password";
+  }
+
   char payload[384];
   snprintf(
     payload,
     sizeof(payload),
     "{\"state\":\"online\",\"ts\":%ld,\"boot_id\":\"%s\",\"version\":\"2.1\","
-    "\"uptime_ms\":%lu,\"heap\":%u,\"max_block\":%u,\"rssi\":%d}",
+    "\"uptime_ms\":%lu,\"heap\":%u,\"max_block\":%u,\"rssi\":%d,\"pbtn_mode\":\"%s\"}",
     (now >= 1700000000) ? (long)now : 0L,
-    espBootId.c_str(), millis(), ESP.getFreeHeap(), ESP.getMaxFreeBlockSize(), WiFi.RSSI()
+    espBootId.c_str(), millis(), ESP.getFreeHeap(), ESP.getMaxFreeBlockSize(), WiFi.RSSI(), pbtnMode
   );
   if (!mqtt.publish(TOPIC_ESP_STATUS, payload, true)) {
     recordNetworkFailure("heartbeat_publish_failed", mqtt.state());
@@ -428,9 +451,32 @@ void processPhysicalSymbol(const char symbol, const unsigned long evtTime) {
     }
     return;
   }
-  
-  const bool hasPassword = physicalConfig.passwordLength >= PASSWORD_MIN_STEPS;
-  if (!hasPassword || physicalConfig.locked) return;
+  if (physicalTestMode || physicalUnlockRecording) {
+    return;
+  }
+  if (!physicalConfigValid || physicalConfig.locked || physicalConfig.buttonMode == PHYSICAL_MODE_DISABLED) {
+    return;
+  }
+  if (physicalConfig.buttonMode == PHYSICAL_MODE_ONE_CLICK) {
+    const unsigned long nowMs = millis();
+    if (!relayActive && (!relayHasPressed || (nowMs - lastRelayPressMs >= RELAY_COOLDOWN_MS))) {
+      resetPhysicalAttempt();
+      if (physicalConfig.failedAttempts != 0) {
+        physicalConfig.failedAttempts = 0;
+        savePhysicalConfig();
+      }
+      lastRelayPressMs = nowMs;
+      relayHasPressed = true;
+      publishPhysicalEvent("one_click");
+      pressRelay();
+    }
+    return;
+  }
+  if (physicalConfig.buttonMode != PHYSICAL_MODE_PASSWORD ||
+      physicalConfig.passwordLength < PASSWORD_MIN_STEPS ||
+      physicalConfig.passwordLength > PASSWORD_MAX_STEPS) {
+    return;
+  }
 
   if (attemptLength == 0 && (evtTime - lastPhysicalEventMs < ATTEMPT_QUIET_MS)) {
     lastPhysicalEventMs = evtTime;
@@ -469,6 +515,16 @@ void updatePhysicalAttempt() {
   if (physicalTestMode) {
     if (nowMs - physicalTestStartedMs >= PHYSICAL_TEST_TIMEOUT_MS) {
       physicalTestMode = false;
+      resetPhysicalAttempt();
+      publishPhysicalEvent("test_timeout");
+    }
+    return;
+  }
+  if (physicalUnlockRecording) {
+    if (nowMs - physicalUnlockRecordingStartedMs >= PHYSICAL_TEST_TIMEOUT_MS) {
+      physicalUnlockRecording = false;
+      resetPhysicalAttempt();
+      publishPhysicalEvent("unlock_record_timeout");
     }
     return;
   }
@@ -521,7 +577,7 @@ void _applyDebouncedButtonTransition(const int nextState, const unsigned long ev
     buttonIsPressed = false;
     unsigned long durationMs = evtTime - buttonPressedAtMs;
     publishPhysicalButtonPress(durationMs);
-    if (!physicalTestMode) {
+    if (!physicalTestMode && !physicalUnlockRecording) {
       processPhysicalSymbol(durationMs >= HOLD_THRESHOLD_MS ? 'H' : 'C', evtTime);
     }
   }
@@ -704,26 +760,51 @@ void onMqttMessage(char* topic, byte* bytes, unsigned int length) {
     if (value.length() < PASSWORD_MIN_STEPS || value.length() > PASSWORD_MAX_STEPS) { publishAck(id, "invalid_password"); return; }
     for (uint8_t i = 0; i < value.length(); ++i) if (value[i] != 'C' && value[i] != 'H') { publishAck(id, "invalid_password"); return; }
     PhysicalConfig prevConfig = physicalConfig;
+    const bool prevValid = physicalConfigValid;
+    physicalConfig.magic = PHYSICAL_CONFIG_MAGIC;
     memset(&physicalConfig.password, 0, sizeof(physicalConfig.password));
     for (uint8_t i = 0; i < value.length(); ++i) physicalConfig.password[i] = value[i];
     physicalConfig.passwordLength = value.length(); physicalConfig.failedAttempts = 0; physicalConfig.locked = 0;
-    if (!savePhysicalConfig()) { physicalConfig = prevConfig; publishAck(id, "eeprom_commit_failed"); return; }
+    physicalConfig.buttonMode = PHYSICAL_MODE_PASSWORD;
+    if (!savePhysicalConfig()) { physicalConfig = prevConfig; physicalConfigValid = prevValid; publishAck(id, "eeprom_commit_failed"); return; }
+    physicalConfigValid = true;
+    physicalRecording = false; physicalTestMode = false; physicalUnlockRecording = false;
+    recordedPasswordLength = 0; recordingLastEventMs = 0; recordingStartedMs = 0;
     resetPhysicalAttempt(); rememberCommandId(id); publishAck(id, "executed"); return;
   }
   if (action == "DELETE_PHYSICAL_PASSWORD") {
     PhysicalConfig prevConfig = physicalConfig;
+    const bool prevValid = physicalConfigValid;
+    physicalConfig.magic = PHYSICAL_CONFIG_MAGIC;
     memset(&physicalConfig.password, 0, sizeof(physicalConfig.password)); physicalConfig.passwordLength = 0; physicalConfig.failedAttempts = 0; physicalConfig.locked = 0;
-    if (!savePhysicalConfig()) { physicalConfig = prevConfig; publishAck(id, "eeprom_commit_failed"); return; }
+    physicalConfig.buttonMode = PHYSICAL_MODE_ONE_CLICK;
+    if (!savePhysicalConfig()) { physicalConfig = prevConfig; physicalConfigValid = prevValid; publishAck(id, "eeprom_commit_failed"); return; }
+    physicalConfigValid = true;
+    physicalRecording = false; physicalTestMode = false; physicalUnlockRecording = false;
+    recordedPasswordLength = 0; recordingLastEventMs = 0; recordingStartedMs = 0;
+    resetPhysicalAttempt(); rememberCommandId(id); publishAck(id, "executed"); return;
+  }
+  if (action == "DISABLE_PHYSICAL_BUTTON") {
+    PhysicalConfig prevConfig = physicalConfig;
+    const bool prevValid = physicalConfigValid;
+    physicalConfig.magic = PHYSICAL_CONFIG_MAGIC;
+    memset(&physicalConfig.password, 0, sizeof(physicalConfig.password)); physicalConfig.passwordLength = 0; physicalConfig.failedAttempts = 0; physicalConfig.locked = 0;
+    physicalConfig.buttonMode = PHYSICAL_MODE_DISABLED;
+    if (!savePhysicalConfig()) { physicalConfig = prevConfig; physicalConfigValid = prevValid; publishAck(id, "eeprom_commit_failed"); return; }
+    physicalConfigValid = true;
+    physicalRecording = false; physicalTestMode = false; physicalUnlockRecording = false;
+    recordedPasswordLength = 0; recordingLastEventMs = 0; recordingStartedMs = 0;
     resetPhysicalAttempt(); rememberCommandId(id); publishAck(id, "executed"); return;
   }
   if (action == "UNLOCK_PHYSICAL_INPUT") {
+    if (!physicalConfigValid) { publishAck(id, "eeprom_invalid"); return; }
     PhysicalConfig prevConfig = physicalConfig;
     physicalConfig.failedAttempts = 0; physicalConfig.locked = 0;
     if (!savePhysicalConfig()) { physicalConfig = prevConfig; publishAck(id, "eeprom_commit_failed"); return; }
     resetPhysicalAttempt(); rememberCommandId(id); publishAck(id, "executed"); return;
   }
   if (action == "START_PHYSICAL_RECORDING") {
-    physicalRecording = true; physicalTestMode = false; recordedPasswordLength = 0; recordingLastEventMs = 0; recordingStartedMs = millis(); resetPhysicalAttempt();
+    physicalRecording = true; physicalTestMode = false; physicalUnlockRecording = false; recordedPasswordLength = 0; recordingLastEventMs = 0; recordingStartedMs = millis(); resetPhysicalAttempt();
     rememberCommandId(id); publishAck(id, "executed"); return;
   }
   if (action == "CANCEL_PHYSICAL_RECORDING") {
@@ -731,11 +812,19 @@ void onMqttMessage(char* topic, byte* bytes, unsigned int length) {
     rememberCommandId(id); publishAck(id, "executed"); return;
   }
   if (action == "START_PHYSICAL_TEST") {
-    physicalTestMode = true; physicalTestStartedMs = millis(); resetPhysicalAttempt();
+    physicalTestMode = true; physicalRecording = false; physicalUnlockRecording = false; physicalTestStartedMs = millis(); resetPhysicalAttempt();
     rememberCommandId(id); publishAck(id, "executed"); return;
   }
   if (action == "STOP_PHYSICAL_TEST") {
-    physicalTestMode = false; resetPhysicalAttempt();
+    physicalTestMode = false; physicalTestStartedMs = 0; resetPhysicalAttempt();
+    rememberCommandId(id); publishAck(id, "executed"); return;
+  }
+  if (action == "START_PHYSICAL_UNLOCK_RECORDING") {
+    physicalUnlockRecording = true; physicalTestMode = false; physicalRecording = false; physicalUnlockRecordingStartedMs = millis(); resetPhysicalAttempt();
+    rememberCommandId(id); publishAck(id, "executed"); return;
+  }
+  if (action == "STOP_PHYSICAL_UNLOCK_RECORDING") {
+    physicalUnlockRecording = false; physicalUnlockRecordingStartedMs = 0; resetPhysicalAttempt();
     rememberCommandId(id); publishAck(id, "executed"); return;
   }
 
@@ -977,7 +1066,7 @@ void setup() {
   pinMode(PHYSICAL_BUTTON_PIN, INPUT_PULLUP);
 
   strip.begin();
-  loadPhysicalConfig();
+  const bool physicalConfigOk = loadPhysicalConfig();
   loadLedConfig();
   buttonStableState = digitalRead(PHYSICAL_BUTTON_PIN);
   
@@ -987,6 +1076,9 @@ void setup() {
   delay(50);
   Serial.println();
   Serial.println("PC remote controller boot (160MHz turbo)");
+  if (!physicalConfigOk) {
+    Serial.println("[EEPROM] Invalid physicalConfig; physical button disabled (fail-closed)");
+  }
 
   mqttClientId = "pc-power-";
   mqttClientId += String(ESP.getChipId(), HEX);

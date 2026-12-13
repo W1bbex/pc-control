@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import logging
+import secrets
 import threading
 import time
 import uuid
@@ -11,6 +12,8 @@ from .telegram_delivery import send_message_with_callback
 from .telegram_ui import ICONS
 
 MORSE_UNLOCK_WINDOW_SECONDS = 300.0  # 5 minutes
+PHYSICAL_TEST_TIMEOUT_SECONDS = 120.0  # Matches PHYSICAL_TEST_TIMEOUT_MS on ESP8266
+PHYSICAL_RECORD_TIMEOUT_SECONDS = 90.0  # Matches 60s ESP RECORDING_TIMEOUT_MS + grace
 
 
 class PhysicalButtonManager:
@@ -26,12 +29,15 @@ class PhysicalButtonManager:
         self.pending_command_id = None
         self.pending_password_value = None
         self.pending_action_kind = "save"
+        self.pending_action_message_id = None
 
         # Interactive live modes
         self.mode = None  # None, "record_password", "record_unlock_pattern", "test"
+        self.mode_started_at = 0.0
         self.active_message_id = None
         self.last_press_info = None
         self.esp_locked = False
+        self.pending_recorded_drafts = {}
 
         # Security constraints:
         # Only active if unlocked/powered on via physical Morse password within 5 minutes.
@@ -45,6 +51,60 @@ class PhysicalButtonManager:
         self.last_unlock_triggered_at = 0.0
         self.last_unlock_gesture_at = 0.0
         self._lock = threading.RLock()
+
+    def store_recorded_draft(self, seq: str) -> str:
+        """Store a recorded password sequence behind an opaque callback token."""
+        token = secrets.token_hex(6)
+        with self._lock:
+            drafts = getattr(self, "pending_recorded_drafts", None)
+            if not isinstance(drafts, dict):
+                drafts = {}
+                self.pending_recorded_drafts = drafts
+            drafts[token] = seq
+            while len(drafts) > 10:
+                drafts.pop(next(iter(drafts)), None)
+        return token
+
+    def resolve_recorded_draft(self, token: str):
+        """Return stored sequence for a callback token without exposing raw symbols in callback_data."""
+        with self._lock:
+            drafts = getattr(self, "pending_recorded_drafts", None)
+            if not isinstance(drafts, dict):
+                return None
+            return drafts.get(token)
+
+    def _is_timed_mode_active_locked(self, target_mode: str, timeout_seconds: float, now=None) -> bool:
+        if self.mode != target_mode:
+            return False
+        ts = time.time() if now is None else float(now)
+        started_at = getattr(self, "mode_started_at", 0.0) or 0.0
+        if started_at > 0.0 and (ts - started_at) >= timeout_seconds:
+            LOG.info("Local physical button mode=%s expired after %.1fs; clearing stale mode", target_mode, ts - started_at)
+            self.mode = None
+            if target_mode == "test":
+                self.input_message_id = None
+            else:
+                self.active_message_id = None
+            self.mode_started_at = 0.0
+            return False
+        return True
+
+    def _is_test_mode_active_locked(self, now=None) -> bool:
+        return self._is_timed_mode_active_locked("test", PHYSICAL_TEST_TIMEOUT_SECONDS, now=now)
+
+    def _is_error_suppression_active_locked(self, now=None) -> bool:
+        ts = time.time() if now is None else float(now)
+        test_active = self._is_test_mode_active_locked(now=ts)
+        record_active = self._is_timed_mode_active_locked("record_password", PHYSICAL_RECORD_TIMEOUT_SECONDS, now=ts)
+        unlock_rec_active = self._is_timed_mode_active_locked(
+            "record_unlock_pattern", PHYSICAL_TEST_TIMEOUT_SECONDS, now=ts
+        )
+        return (
+            test_active
+            or record_active
+            or unlock_rec_active
+            or (ts - getattr(self, "last_unlock_gesture_at", 0.0) <= 10.0)
+        )
 
     def set_saved_password(self, password):
         with self._lock:
@@ -264,12 +324,23 @@ class PhysicalButtonManager:
     def start_unlock_input(self, chat_id, message_id=None):
         return self._start_password_action("UNLOCK_PHYSICAL_INPUT", None, "unlock_input", chat_id, message_id, "Снимаю блокировку физической кнопки...")
 
+    def start_unlock_pattern_session(self, chat_id, message_id=None):
+        return self._start_password_action(
+            "START_PHYSICAL_UNLOCK_RECORDING",
+            None,
+            "start_unlock_record",
+            chat_id,
+            message_id,
+            "⏳ Включаю защищённый режим записи жеста на ESP...",
+        )
+
     def _start_password_action(self, action, value, kind, chat_id, message_id, status):
         cmd_id = f"esp-{uuid.uuid4().hex}"
         with self._lock:
             self.pending_command_id = cmd_id
             self.pending_password_value = value
             self.pending_action_kind = kind
+            self.pending_action_message_id = message_id
         self.ui.send_message(chat_id, status, message_id=message_id)
         sent_id = self.mqtt.publish_esp_action(action, value=value, command_id=cmd_id)
         if not sent_id:
@@ -277,6 +348,7 @@ class PhysicalButtonManager:
                 if self.pending_command_id == cmd_id:
                     self.pending_command_id = None
                     self.pending_password_value = None
+                    self.pending_action_message_id = None
             self.ui.send_message(chat_id, "Не удалось отправить команду в ESP. MQTT недоступен.", reply_markup=self.physical_control_markup(), message_id=message_id)
             return None
         return cmd_id
@@ -284,12 +356,20 @@ class PhysicalButtonManager:
     def handle_command_timeout(self, cmd_id, chat_id):
         """Clear pending ESP command ID under lock before notifying chat."""
         matched = False
+        pending_msg_id = None
         with self._lock:
             if cmd_id and self.pending_command_id and cmd_id == self.pending_command_id:
                 self.pending_command_id = None
+                pending_msg_id = getattr(self, "pending_action_message_id", None)
+                self.pending_action_message_id = None
                 matched = True
         if matched:
-            self.ui.send_message(chat_id, "❌ Таймаут ожидания ответа от ESP.")
+            self.ui.send_message(
+                chat_id,
+                "❌ Таймаут ожидания ответа от ESP.",
+                reply_markup=self.physical_control_markup(),
+                message_id=pending_msg_id,
+            )
 
     def handle_ack(self, ack_data, chat_id, on_state_change_cb=None):
         if not isinstance(ack_data, dict):
@@ -305,14 +385,56 @@ class PhysicalButtonManager:
                 return
             action_kind = getattr(self, "pending_action_kind", "save")
             pending_val = self.pending_password_value
+            pending_msg_id = getattr(self, "pending_action_message_id", None)
             self.pending_command_id = None
+            self.pending_action_message_id = None
             if result == "executed":
                 if action_kind == "save":
                     self.saved_password = pending_val
+                    self.mode = None
+                    self.mode_started_at = 0.0
+                    self.active_message_id = None
+                    self.password_draft = []
                 elif action_kind == "delete":
                     self.saved_password = None
+                    self.mode = None
+                    self.mode_started_at = 0.0
+                    self.active_message_id = None
+                    self.password_draft = []
                 elif action_kind == "unlock_input":
                     self.esp_locked = False
+                elif action_kind == "start_unlock_record":
+                    self.mode = "record_unlock_pattern"
+                    self.mode_started_at = time.time()
+                    self.unlock_draft = list(self.saved_unlock_pattern or "CC")
+                    self.last_press_info = None
+                    text = self.unlock_builder_text()
+                    markup = self.unlock_builder_markup()
+
+        if action_kind == "start_unlock_record":
+            if result == "executed":
+                def remember_unlock_card(res):
+                    if not res or not res.get("message_id"):
+                        return
+                    with self._lock:
+                        if self.mode == "record_unlock_pattern":
+                            self.active_message_id = res["message_id"]
+                send_message_with_callback(
+                    self.ui,
+                    chat_id,
+                    text,
+                    remember_unlock_card,
+                    reply_markup=markup,
+                    message_id=pending_msg_id,
+                )
+            else:
+                self.ui.send_message(
+                    chat_id,
+                    f"❌ ESP не включила режим записи жеста: {result}",
+                    reply_markup=self.physical_control_markup(),
+                    message_id=pending_msg_id,
+                )
+            return
 
         if result == "executed":
             if on_state_change_cb:
@@ -517,18 +639,61 @@ class PhysicalButtonManager:
             )
             self.ui.send_message(chat_id, msg, reply_markup=self.physical_control_markup())
 
+        elif event_type == "one_click":
+            LOG.info("Physical button 1-click relay triggered")
+            return
+
+        elif event_type == "test_timeout":
+            with self._lock:
+                if self.mode != "test":
+                    return
+                target_msg_id = self.input_message_id or self.active_message_id
+                self.mode = None
+                self.mode_started_at = 0.0
+                self.input_message_id = None
+                self.active_message_id = None
+                self.input_entries = []
+                markup = self.physical_control_markup()
+            self.ui.send_message(
+                chat_id,
+                "⌛ Диагностика физической кнопки завершена по таймауту (120 сек).",
+                reply_markup=markup,
+                message_id=target_msg_id,
+            )
+
+        elif event_type == "unlock_record_timeout":
+            with self._lock:
+                if self.mode != "record_unlock_pattern":
+                    return
+                target_msg_id = self.active_message_id
+                self.mode = None
+                self.mode_started_at = 0.0
+                self.active_message_id = None
+                markup = self.physical_control_markup()
+            self.ui.send_message(
+                chat_id,
+                "⌛ Сессия записи жеста разблокировки на ESP завершена по таймауту (120 сек).",
+                reply_markup=markup,
+                message_id=target_msg_id,
+            )
+
         elif event_type == "recorded":
             raw_seq = event_data.get("sequence")
             seq = raw_seq if isinstance(raw_seq, str) else ""
             with self._lock:
+                if self.mode != "record_password" and self.active_message_id is None:
+                    LOG.info("Ignoring late physical 'recorded' event after recording session closed")
+                    return
                 if seq:
                     self.password_draft = list(seq)
                 target_seq = "".join(self.password_draft) or seq
                 labels = self.format_password_display(target_seq)
                 self.mode = None
+                self.mode_started_at = 0.0
                 self.last_press_info = None
                 msg_id = self.active_message_id or None
                 self.active_message_id = None
+            draft_token = self.store_recorded_draft(target_seq)
             text = (
                 f"<b>🎙 Пароль на кнопке зафиксирован ({len(target_seq)} шагов):</b>\n\n"
                 f"<blockquote><b>{labels}</b></blockquote>\n\n"
@@ -536,7 +701,7 @@ class PhysicalButtonManager:
             )
             markup = {
                 "inline_keyboard": [
-                    [{"text": "💾 Сохранить в ESP", "callback_data": f"physical_record_save:{target_seq}"}],
+                    [{"text": "💾 Сохранить в ESP", "callback_data": f"physical_record_save:{draft_token}"}],
                     [{"text": "🔁 Натикать заново", "callback_data": "physical_record_begin"}],
                     self.ui.back_button("physical_button"),
                 ]
@@ -545,10 +710,7 @@ class PhysicalButtonManager:
 
         elif event_type == "failed":
             with self._lock:
-                suppress = (
-                    self.mode in ("test", "record_password", "record_unlock_pattern")
-                    or (now - getattr(self, "last_unlock_gesture_at", 0.0) <= 10.0)
-                )
+                suppress = self._is_error_suppression_active_locked(now=now)
             if suppress:
                 LOG.info("Suppressing ESP failed event caused by active diagnostic/record mode or recent unlock gesture, resetting ESP lock")
                 self.mqtt.publish_esp_action("UNLOCK_PHYSICAL_INPUT")
@@ -574,10 +736,7 @@ class PhysicalButtonManager:
         elif event_type in {"locked", "record_too_short", "record_timeout"}:
             if event_type == "locked":
                 with self._lock:
-                    suppress = (
-                        self.mode in ("test", "record_password", "record_unlock_pattern")
-                        or (now - getattr(self, "last_unlock_gesture_at", 0.0) <= 10.0)
-                    )
+                    suppress = self._is_error_suppression_active_locked(now=now)
                 if suppress:
                     LOG.info("Suppressing ESP locked event caused by active diagnostic/record mode, resetting lock")
                     self.mqtt.publish_esp_action("UNLOCK_PHYSICAL_INPUT")
@@ -588,7 +747,11 @@ class PhysicalButtonManager:
                     self.on_state_change_cb()
             elif event_type in ("record_too_short", "record_timeout"):
                 with self._lock:
+                    if self.mode != "record_password" and self.active_message_id is None:
+                        LOG.info("Ignoring late physical %s event after recording session closed", event_type)
+                        return
                     self.mode = None
+                    self.mode_started_at = 0.0
                     self.active_message_id = None
 
             messages = {

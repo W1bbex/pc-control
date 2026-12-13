@@ -2,6 +2,9 @@
 """Physical Router: handles callbacks for hardware button password management and Morse unlock patterns."""
 
 import logging
+import time
+
+from vds_bot.physical_button import PHYSICAL_TEST_TIMEOUT_SECONDS
 
 LOG = logging.getLogger("pc-control-bot.routers.physical")
 
@@ -17,7 +20,9 @@ def route_physical_callback(app, data: str, chat_id: int, message_id: int, callb
             cur_mode = getattr(pbtn, "mode", None)
             was_test = cur_mode == "test"
             was_record = cur_mode == "record_password"
+            was_unlock_record = cur_mode == "record_unlock_pattern"
             pbtn.mode = None
+            pbtn.mode_started_at = 0.0
             pbtn.active_message_id = None
             pbtn.input_message_id = None
             if was_record:
@@ -29,6 +34,8 @@ def route_physical_callback(app, data: str, chat_id: int, message_id: int, callb
             app.mqtt.publish_esp_action("STOP_PHYSICAL_TEST")
         elif was_record:
             app.mqtt.publish_esp_action("CANCEL_PHYSICAL_RECORDING")
+        elif was_unlock_record:
+            app.mqtt.publish_esp_action("STOP_PHYSICAL_UNLOCK_RECORDING")
         app.ui.send_message(chat_id, text, reply_markup=markup, message_id=message_id)
         return True
 
@@ -39,11 +46,13 @@ def route_physical_callback(app, data: str, chat_id: int, message_id: int, callb
             return True
         with pbtn._lock:
             pbtn.mode = "test"
+            pbtn.mode_started_at = time.time()
             pbtn.input_entries = ["Ожидаю нажатия на кнопку..."]
         if not app.mqtt.publish_esp_action("START_PHYSICAL_TEST"):
             with pbtn._lock:
                 if pbtn.mode == "test":
                     pbtn.mode = None
+                    pbtn.mode_started_at = 0.0
                     pbtn.input_entries = []
             app.ui.answer_callback(callback_id, "Не удалось запустить диагностику. MQTT недоступен.", alert=True)
             return True
@@ -73,6 +82,7 @@ def route_physical_callback(app, data: str, chat_id: int, message_id: int, callb
         app.ui.answer_callback(callback_id)
         with pbtn._lock:
             pbtn.mode = "record_password"
+            pbtn.mode_started_at = time.time()
             pbtn.password_draft = []
             pbtn.last_press_info = None
             text = pbtn.password_record_text()
@@ -85,16 +95,18 @@ def route_physical_callback(app, data: str, chat_id: int, message_id: int, callb
 
     # 4. Save Hardware Recording
     if data.startswith("physical_record_save:"):
-        seq = data.split(":", 1)[1]
+        token = data.split(":", 1)[1]
         if getattr(app.mqtt, "esp_status", None) != "online":
             app.ui.answer_callback(callback_id, "❌ Контроллер ESP8266 не в сети!", alert=True)
             return True
-        if not (4 <= len(seq) <= 12 and all(ch in {"C", "H"} for ch in seq)):
-            app.ui.answer_callback(callback_id, "⚠️ Некорректная комбинация пароля.", alert=True)
+        seq = pbtn.resolve_recorded_draft(token)
+        if not isinstance(seq, str) or not (4 <= len(seq) <= 12 and all(ch in {"C", "H"} for ch in seq)):
+            app.ui.answer_callback(callback_id, "⚠️ Черновик пароля устарел или некорректен.", alert=True)
             return True
         app.ui.answer_callback(callback_id, "Сохраняю...")
         with pbtn._lock:
             pbtn.mode = None
+            pbtn.mode_started_at = 0.0
             pbtn.active_message_id = None
         pbtn.start_save_password(seq, chat_id, message_id=message_id)
         return True
@@ -154,6 +166,7 @@ def route_physical_callback(app, data: str, chat_id: int, message_id: int, callb
                 app.ui.answer_callback(callback_id, "⚠️ Минимум 4 нажатия для физического пароля.", alert=True)
                 return True
             pbtn.mode = None
+            pbtn.mode_started_at = 0.0
             pbtn.active_message_id = None
         app.ui.answer_callback(callback_id, "Сохраняю...")
         pbtn.start_save_password(seq, chat_id, message_id=message_id)
@@ -166,6 +179,7 @@ def route_physical_callback(app, data: str, chat_id: int, message_id: int, callb
             app.mqtt.publish_esp_action("CANCEL_PHYSICAL_RECORDING")
         with pbtn._lock:
             pbtn.mode = None
+            pbtn.mode_started_at = 0.0
             pbtn.active_message_id = None
             pbtn.password_draft = []
             pbtn.last_press_info = None
@@ -211,31 +225,28 @@ def route_physical_callback(app, data: str, chat_id: int, message_id: int, callb
         pbtn.start_unlock_input(chat_id, message_id=message_id)
         return True
 
-    # 12. Begin Morse Unlock Pattern
+    # 12. Begin Morse Unlock Pattern (confirmed safe mode on ESP8266)
     if data == "physical_unlock_pattern_begin":
-        app.ui.answer_callback(callback_id)
-        with pbtn._lock:
-            pbtn.mode = "record_unlock_pattern"
-            pbtn.unlock_draft = list(pbtn.saved_unlock_pattern or "CC")
-            pbtn.last_press_info = None
-            text = pbtn.unlock_builder_text()
-            markup = pbtn.unlock_builder_markup()
-        res = app.ui.send_message(chat_id, text, reply_markup=markup, message_id=message_id)
-        if res and res.get("message_id"):
-            with pbtn._lock:
-                pbtn.active_message_id = res["message_id"]
+        if getattr(app.mqtt, "esp_status", None) != "online":
+            app.ui.answer_callback(callback_id, "❌ Контроллер ESP8266 не в сети!", alert=True)
+            return True
+        app.ui.answer_callback(callback_id, "Включаю режим записи...")
+        pbtn.start_unlock_pattern_session(chat_id, message_id=message_id)
         return True
 
     # 13. Add Symbol to Unlock Pattern
     if data.startswith("unlock_pat_add:"):
-        app.ui.answer_callback(callback_id)
         symbol = data.split(":", 1)[1]
         with pbtn._lock:
+            if not pbtn._is_timed_mode_active_locked("record_unlock_pattern", PHYSICAL_TEST_TIMEOUT_SECONDS):
+                app.ui.answer_callback(callback_id, "⚠️ Сессия записи жеста истекла. Открой настройку заново.", alert=True)
+                return True
             if len(pbtn.unlock_draft) < 8:
                 pbtn.unlock_draft.append(symbol)
                 pbtn.last_press_info = "Введено в боте"
             text = pbtn.unlock_builder_text()
             markup = pbtn.unlock_builder_markup()
+        app.ui.answer_callback(callback_id)
         res = app.ui.send_message(chat_id, text, reply_markup=markup, message_id=message_id)
         if res and res.get("message_id"):
             with pbtn._lock:
@@ -244,12 +255,15 @@ def route_physical_callback(app, data: str, chat_id: int, message_id: int, callb
 
     # 14. Backspace Symbol in Unlock Pattern
     if data == "unlock_pat_back":
-        app.ui.answer_callback(callback_id)
         with pbtn._lock:
+            if not pbtn._is_timed_mode_active_locked("record_unlock_pattern", PHYSICAL_TEST_TIMEOUT_SECONDS):
+                app.ui.answer_callback(callback_id, "⚠️ Сессия записи жеста истекла. Открой настройку заново.", alert=True)
+                return True
             if pbtn.unlock_draft:
                 pbtn.unlock_draft.pop()
             text = pbtn.unlock_builder_text()
             markup = pbtn.unlock_builder_markup()
+        app.ui.answer_callback(callback_id)
         res = app.ui.send_message(chat_id, text, reply_markup=markup, message_id=message_id)
         if res and res.get("message_id"):
             with pbtn._lock:
@@ -258,12 +272,15 @@ def route_physical_callback(app, data: str, chat_id: int, message_id: int, callb
 
     # 15. Reset Unlock Pattern
     if data == "unlock_pat_reset":
-        app.ui.answer_callback(callback_id)
         with pbtn._lock:
+            if not pbtn._is_timed_mode_active_locked("record_unlock_pattern", PHYSICAL_TEST_TIMEOUT_SECONDS):
+                app.ui.answer_callback(callback_id, "⚠️ Сессия записи жеста истекла. Открой настройку заново.", alert=True)
+                return True
             pbtn.unlock_draft = ["C", "C"]
             pbtn.last_press_info = "Сброс"
             text = pbtn.unlock_builder_text()
             markup = pbtn.unlock_builder_markup()
+        app.ui.answer_callback(callback_id)
         res = app.ui.send_message(chat_id, text, reply_markup=markup, message_id=message_id)
         if res and res.get("message_id"):
             with pbtn._lock:
@@ -277,12 +294,16 @@ def route_physical_callback(app, data: str, chat_id: int, message_id: int, callb
             if len(seq) < 2:
                 app.ui.answer_callback(callback_id, "⚠️ Минимум 2 нажатия для жеста разблокировки.", alert=True)
                 return True
+            was_unlock_record = getattr(pbtn, "mode", None) == "record_unlock_pattern"
             pbtn.mode = None
+            pbtn.mode_started_at = 0.0
             pbtn.active_message_id = None
             pbtn.saved_unlock_pattern = seq
             markup = pbtn.physical_control_markup()
             pat_disp = pbtn.format_password_display(seq)
         app.ui.answer_callback(callback_id, "Сохраняю...")
+        if was_unlock_record and getattr(app.mqtt, "esp_status", None) == "online":
+            app.mqtt.publish_esp_action("STOP_PHYSICAL_UNLOCK_RECORDING")
         app.save_state()
         text = (
             f"<b>✅ Жест разблокировки сохранён!</b>\n\n<blockquote><b>{pat_disp}</b></blockquote>\n"

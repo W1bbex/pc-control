@@ -576,32 +576,47 @@ class PcControlBotApp:
                 "physical_save",
                 "physical_cancel_record",
             } or data.startswith(("physical_add:", "physical_record_save:"))
+            is_unlock_record_action = data in {
+                "physical_unlock_pattern_begin",
+                "unlock_pat_back",
+                "unlock_pat_reset",
+                "unlock_pat_save",
+            } or data.startswith("unlock_pat_add:")
 
             def _clear_active_phys_mode():
                 mode = getattr(phys, "mode", None)
                 stop_test = mode == "test" and data != "physical_test"
                 cancel_record = mode == "record_password" and not is_record_action
+                stop_unlock_record = mode == "record_unlock_pattern" and not is_unlock_record_action
                 if stop_test:
                     phys.mode = None
                     phys.input_message_id = None
+                    phys.mode_started_at = 0.0
                 elif cancel_record:
                     phys.mode = None
                     phys.active_message_id = None
+                    phys.mode_started_at = 0.0
                     phys.password_draft = []
                     phys.last_press_info = None
-                return stop_test, cancel_record
+                elif stop_unlock_record:
+                    phys.mode = None
+                    phys.active_message_id = None
+                    phys.mode_started_at = 0.0
+                return stop_test, cancel_record, stop_unlock_record
 
             phys_lock = getattr(phys, "_lock", None)
             if phys_lock is not None:
                 with phys_lock:
-                    was_test, was_record = _clear_active_phys_mode()
+                    was_test, was_record, was_unlock_record = _clear_active_phys_mode()
             else:
-                was_test, was_record = _clear_active_phys_mode()
+                was_test, was_record, was_unlock_record = _clear_active_phys_mode()
             if hasattr(self.mqtt, "publish_esp_action"):
                 if was_test:
                     self.mqtt.publish_esp_action("STOP_PHYSICAL_TEST")
                 elif was_record:
                     self.mqtt.publish_esp_action("CANCEL_PHYSICAL_RECORDING")
+                elif was_unlock_record:
+                    self.mqtt.publish_esp_action("STOP_PHYSICAL_UNLOCK_RECORDING")
 
         # Modular Router Delegation
         if route_power_callback(self, data, chat_id, message_id, callback_id):

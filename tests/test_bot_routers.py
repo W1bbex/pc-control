@@ -627,17 +627,24 @@ def test_physical_router_record_save_and_save_validate_esp_and_symbols():
     mqtt = MagicMock(esp_status="offline")
     pbtn = PhysicalButtonManager(ui, mqtt)
     pbtn.password_draft = ["C", "H", "C", "H"]
+    token_ok = pbtn.store_recorded_draft("CHCH")
+    token_bad = pbtn.store_recorded_draft("CHX!")
     app = PcControlBotApp.create_for_tests(ui=ui, mqtt=mqtt, physical_btn=pbtn, allowed_user_id=123)
 
-    assert route_physical_callback(app, "physical_record_save:CHCH", 123, 10, "cb1") is True
+    assert route_physical_callback(app, f"physical_record_save:{token_ok}", 123, 10, "cb1") is True
     assert ui.answer_callback.call_args.kwargs["alert"] is True
     assert route_physical_callback(app, "physical_save", 123, 10, "cb2") is True
     assert ui.answer_callback.call_args.kwargs["alert"] is True
 
     mqtt.esp_status = "online"
-    assert route_physical_callback(app, "physical_record_save:CHX!", 123, 10, "cb3") is True
+    assert route_physical_callback(app, f"physical_record_save:{token_bad}", 123, 10, "cb3") is True
     assert ui.answer_callback.call_args.kwargs["alert"] is True
     mqtt.publish_esp_action.assert_not_called()
+
+    assert route_physical_callback(app, f"physical_record_save:{token_ok}", 123, 10, "cb4") is True
+    mqtt.publish_esp_action.assert_called_once()
+    assert mqtt.publish_esp_action.call_args.args[0] == "SET_PHYSICAL_PASSWORD"
+    assert mqtt.publish_esp_action.call_args.kwargs["value"] == "CHCH"
 
 
 def test_player_router_preserves_photo_flag_and_alerts_volume_failure():
