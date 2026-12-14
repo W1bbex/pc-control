@@ -155,7 +155,11 @@ class AntigravityAccountManager:
                 quota_dict = self._decrypt_optional_json(item.get("quota_json"), f"quota for {raw_email}")
                 parsed_quota = self._parse_quota_payload(quota_dict) if quota_dict else empty_quota_summary()
                 token_dict = self._decrypt_optional_json(item.get("token_json"), f"token for {raw_email}") or {}
-                has_valid_token = bool(token_dict.get("refresh_token") or token_dict.get("access_token"))
+                expiry_ts = _coerce_expiry_timestamp(token_dict.get("expiry_timestamp"), 0.0)
+                has_unexpired_access = bool(token_dict.get("access_token")) and not (
+                    expiry_ts > 0.0 and expiry_ts <= time.time()
+                )
+                has_valid_token = bool(token_dict.get("refresh_token")) or has_unexpired_access
 
                 accounts.append({
                     "id": item["id"],

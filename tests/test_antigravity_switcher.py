@@ -758,3 +758,28 @@ def test_select_best_account_scores_dynamic_models_and_visible_config(tmp_path, 
     best_mgr = mgr.find_best_account()
     assert best_mgr is not None
     assert best_mgr["id"] == "acc_future_high"
+
+
+def test_expired_token_without_refresh_is_rejected_and_excluded(temp_environment):
+    mgr = temp_environment["mgr"]
+    conn = sqlite3.connect(str(mgr.get_cloud_db_path()))
+    try:
+        expired_tok = mgr.crypto.encrypt_payload({"access_token": "dead_at", "expiry_timestamp": 1})
+        conn.execute(
+            "INSERT INTO accounts (id, provider, email, name, token_json, quota_json, created_at, is_active, status) "
+            "VALUES ('acc_exp_noref', 'google', 'exp@example.com', 'Exp', ?, '{}', 1700000000, 0, 'active')",
+            (expired_tok,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    # list_accounts marks it invalid so fallback excludes it
+    listed = {a["id"]: a for a in mgr.list_accounts()}
+    assert listed["acc_exp_noref"]["has_valid_token"] is False
+
+    # switch_account rejects before killing IDE
+    mgr.kill_ide = MagicMock()
+    with pytest.raises(ValueError, match="expired"):
+        mgr.switch_account("acc_exp_noref", restart_ide=False)
+    mgr.kill_ide.assert_not_called()

@@ -70,6 +70,10 @@ def refresh_account_token(
 
     if not refresh_token:
         if access_token:
+            if expiry > 0.0 and expiry <= now:
+                raise ValueError(
+                    f"Access token for {account_row.get('email')} is expired and no refresh_token is available"
+                )
             LOG.warning("No refresh token for %s; returning existing access token", account_row.get("email"))
             return token_obj
         raise ValueError(f"No refresh_token found for {account_row.get('email')}")
