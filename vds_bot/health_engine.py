@@ -261,33 +261,82 @@ class HealthEngine:
                 self.shutdown_observed_at = 0.0
                 self._record_log(logging.INFO, "Clearing shutdown observed state")
 
-    def set_graceful_shutdown(self, ts=None, ttl=2592000.0, reason="windows_shutdown"):
+    def set_graceful_shutdown(
+        self,
+        ts=None,
+        ttl=2592000.0,
+        reason="windows_shutdown",
+        *,
+        component=None,
+        boot_id=None,
+        is_retained=False,
+    ) -> bool:
         now = time.time()
+        parsed_ts = _parse_ts(ts) if ts is not None else None
         if ts is None:
             now_ts = now
+        elif parsed_ts is None:
+            LOG.warning("Ignoring non-numeric graceful_shutdown ts=%r; using local time", ts)
+            now_ts = now
+        elif parsed_ts <= 0:
+            LOG.debug("Pre-NTP graceful_shutdown ts=%.2f mapped to local time %.2f", parsed_ts, now)
+            now_ts = now
         else:
-            parsed_ts = _parse_ts(ts)
-            if parsed_ts is None:
-                LOG.warning("Ignoring non-numeric graceful_shutdown ts=%r; using local time", ts)
-                now_ts = now
-            elif parsed_ts <= 0:
-                LOG.debug("Pre-NTP graceful_shutdown ts=%.2f mapped to local time %.2f", parsed_ts, now)
-                now_ts = now
-            else:
-                now_ts = parsed_ts
+            now_ts = parsed_ts
+
         with self.transaction():
+            check_components = (
+                [component] if component and component in self.components else ["windows_system", "windows_desktop"]
+            )
+            for name in check_components:
+                comp = self.components.get(name)
+                if comp is None:
+                    continue
+                comp_active = comp.status in ("online", "unlocked", "locked", "fresh")
+                if is_retained and comp_active:
+                    self._record_log(
+                        logging.INFO,
+                        "Ignoring retained graceful_shutdown for active %s",
+                        name,
+                    )
+                    return False
+                if boot_id and comp.boot_id and boot_id != comp.boot_id and (comp_active or comp.last_ts > 0):
+                    self._record_log(
+                        logging.INFO,
+                        "Ignoring graceful_shutdown from previous boot (%s != %s)",
+                        boot_id,
+                        comp.boot_id,
+                    )
+                    return False
+                if parsed_ts is not None and parsed_ts > 0 and comp.last_ts > 0 and parsed_ts < comp.last_ts:
+                    self._record_log(
+                        logging.INFO,
+                        "Ignoring stale graceful_shutdown for %s (ts=%.2f < last_ts=%.2f)",
+                        name,
+                        parsed_ts,
+                        comp.last_ts,
+                    )
+                    return False
+
+            if parsed_ts is not None and parsed_ts > now + 300.0:
+                self._record_log(logging.WARNING, "Clamping future graceful_shutdown ts=%.2f to now=%.2f", parsed_ts, now)
+                now_ts = now
+
             self.graceful_shutdown_at = now_ts
             self.graceful_shutdown_until = now_ts + ttl
             self.graceful_shutdown_reason = reason
             if "windows_system" in self.components:
                 self.components["windows_system"].status = "offline"
-                self.components["windows_system"].last_ts = now_ts
+                self.components["windows_system"].last_ts = max(self.components["windows_system"].last_ts, now_ts)
+                if boot_id:
+                    self.components["windows_system"].boot_id = boot_id
             if "windows_desktop" in self.components:
                 self.components["windows_desktop"].status = "offline"
-                self.components["windows_desktop"].last_ts = now_ts
+                self.components["windows_desktop"].last_ts = max(self.components["windows_desktop"].last_ts, now_ts)
             if "windows_session" in self.components:
                 self.components["windows_session"].status = "unknown"
             self._record_log(logging.INFO, "Graceful shutdown recorded at %.2f (reason=%s)", now_ts, reason)
+            return True
 
     def clear_graceful_shutdown(self):
         with self.transaction():

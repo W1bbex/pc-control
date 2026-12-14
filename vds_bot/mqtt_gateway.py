@@ -77,8 +77,11 @@ class MqttGateway:
         self.client.reconnect_delay_set(min_delay=1, max_delay=120)
         self.client.username_pw_set(self.username, self.password)
         self.client.on_connect = self._on_connect
+        self.client.on_subscribe = self._on_subscribe
         self.client.on_disconnect = self._on_disconnect
         self.client.on_message = self._on_message
+        self._pending_subscribe_mid = None
+        self.last_publish_outcome = "rejected"
 
     def start(self):
         self._stop_event.clear()
@@ -134,10 +137,6 @@ class MqttGateway:
 
     def _on_connect(self, client, userdata, flags, reason_code, properties=None):
         if reason_code == 0:
-            LOG.info("MQTT connected successfully")
-            self.mqtt_online = True
-            self.health.update("mqtt_broker", "online")
-
             topics = [
                 (TOPIC_SYSTEM_STATUS, 1),
                 (TOPIC_DESKTOP_STATUS, 1),
@@ -153,14 +152,54 @@ class MqttGateway:
                 (TOPIC_MEDIA_STATUS, 1),
                 (TOPIC_ACTIVITY_RESPONSE, 1),
             ]
-            self.client.subscribe(topics)
+            try:
+                sub_res = self.client.subscribe(topics)
+            except Exception:
+                LOG.exception("MQTT subscribe failed after connect")
+                self.mqtt_online = False
+                self.health.update("mqtt_broker", "offline")
+                return
+
+            if isinstance(sub_res, tuple) and len(sub_res) >= 2:
+                sub_rc, sub_mid = sub_res[0], sub_res[1]
+            else:
+                sub_rc, sub_mid = mqtt.MQTT_ERR_SUCCESS, None
+            if sub_rc != mqtt.MQTT_ERR_SUCCESS:
+                LOG.warning("MQTT subscribe returned error code: %s", sub_rc)
+                self.mqtt_online = False
+                self.health.update("mqtt_broker", "offline")
+                return
+
+            self._pending_subscribe_mid = sub_mid
+            LOG.info("MQTT connected, awaiting SUBACK (mid=%s)", sub_mid)
         else:
             LOG.warning("MQTT connection failed with code: %s", reason_code)
+
+    def _on_subscribe(self, client, userdata, mid, reason_code_list, properties=None):
+        if self._pending_subscribe_mid is not None and mid != self._pending_subscribe_mid:
+            return
+        codes = reason_code_list if isinstance(reason_code_list, (list, tuple)) else [reason_code_list]
+        failed = []
+        for code in codes:
+            if getattr(code, "is_failure", False):
+                failed.append(code)
+            elif isinstance(code, int) and code >= 128:
+                failed.append(code)
+        if failed:
+            LOG.warning("MQTT SUBACK rejected subscriptions: %s", failed)
+            self.mqtt_online = False
+            self.health.update("mqtt_broker", "offline")
+            return
+        self._pending_subscribe_mid = None
+        self.mqtt_online = True
+        self.health.update("mqtt_broker", "online")
+        LOG.info("MQTT connected and subscribed successfully")
 
     def _on_disconnect(self, client, userdata, flags, reason_code, properties=None):
         LOG.warning("MQTT disconnected: %s", reason_code)
         self.mqtt_online = False
         self._unlock_candidate = None
+        self._esp_pbtn_locked = None
         with self.health.transaction():
             self.health.update("mqtt_broker", "unknown")
             self.health.set_all_unknown(exclude=["telegram"])
@@ -200,6 +239,7 @@ class MqttGateway:
         return data
 
     def _on_esp_status_message(self, payload: str, retain: bool) -> None:
+        pbtn_locked = None
         try:
             data = self._parse_json_dict(payload, "ESP status payload")
             if "event" in data and "state" not in data:
@@ -209,12 +249,16 @@ class MqttGateway:
             current = str(raw_state) if raw_state is not None else "unknown"
             boot_id = data.get("boot_id")
             ts = data.get("ts")
+            if isinstance(data.get("pbtn_locked"), bool):
+                pbtn_locked = data["pbtn_locked"]
             LOG.info("ESP status retained=%s data=%s", retain, payload[:1024])
         except Exception:
             current, boot_id, ts = payload, None, None
 
         try:
-            self.health.update("esp", current, boot_id=boot_id, ts=ts, is_retained=retain)
+            updated = self.health.update("esp", current, boot_id=boot_id, ts=ts, is_retained=retain)
+            if pbtn_locked is not None and (updated or not retain):
+                self._esp_pbtn_locked = pbtn_locked
             self._emit_health_state()
         except Exception as e:
             LOG.warning("Failed to update esp health: %s", e)
@@ -233,7 +277,15 @@ class MqttGateway:
             event = data.get("event")
             with self.health.transaction():
                 if event == "graceful_shutdown" or data.get("state") in ("shutdown", "graceful_shutdown"):
-                    self.health.set_graceful_shutdown(ts=ts, reason=data.get("reason", "windows_shutdown"))
+                    accepted = self.health.set_graceful_shutdown(
+                        ts=ts,
+                        reason=data.get("reason", "windows_shutdown"),
+                        component="windows_system",
+                        boot_id=boot_id,
+                        is_retained=retain,
+                    )
+                    if not accepted:
+                        return
                     event = "graceful_shutdown"
                 self.health.update("windows_system", current, boot_id=boot_id, ts=ts, is_retained=retain)
                 self._record_windows_session(session, current, boot_id, ts, retain, data.get("session_source"))
@@ -256,7 +308,15 @@ class MqttGateway:
             event = data.get("event")
             with self.health.transaction():
                 if event == "graceful_shutdown" or data.get("state") in ("shutdown", "graceful_shutdown"):
-                    self.health.set_graceful_shutdown(ts=ts, reason=data.get("reason", "windows_shutdown"))
+                    accepted = self.health.set_graceful_shutdown(
+                        ts=ts,
+                        reason=data.get("reason", "windows_shutdown"),
+                        component="windows_desktop",
+                        boot_id=boot_id,
+                        is_retained=retain,
+                    )
+                    if not accepted:
+                        return
                     event = "graceful_shutdown"
                 self.health.update("windows_desktop", current, boot_id=boot_id, ts=ts, is_retained=retain)
             if event in ("graceful_shutdown", "stealth_exit"):
@@ -414,12 +474,31 @@ class MqttGateway:
                 LOG.exception("Error in event callback for %s", event_name)
 
     def publish(self, topic, payload, qos=1):
+        self.last_publish_outcome = "rejected"
         if not self.mqtt_online:
             LOG.warning("Cannot publish to %s: MQTT offline", topic)
             return False
+        if not self.client:
+            return False
         try:
             msg_info = self.client.publish(topic, payload, qos=qos)
-            return msg_info.rc == mqtt.MQTT_ERR_SUCCESS
+            if msg_info.rc == mqtt.MQTT_ERR_SUCCESS:
+                self.last_publish_outcome = "sent"
+                return True
+            if (
+                msg_info.rc == mqtt.MQTT_ERR_NO_CONN
+                and qos >= 1
+                and getattr(msg_info, "mid", None) is not None
+                and isinstance(getattr(self.client, "_out_messages", None), dict)
+                and msg_info.mid in self.client._out_messages
+            ):
+                self.last_publish_outcome = "queued_uncertain"
+                LOG.warning(
+                    "Publish to %s queued in Paho outbox while disconnected (mid=%s)",
+                    topic,
+                    msg_info.mid,
+                )
+            return False
         except Exception:
             LOG.exception("Publish to %s failed", topic)
             return False
@@ -436,8 +515,9 @@ class MqttGateway:
 
         success = self.publish(TOPIC_ESP_COMMAND, payload)
         if not success:
-            with self.pending_lock:
-                self.pending_commands.pop(action_id, None)
+            if self.last_publish_outcome != "queued_uncertain":
+                with self.pending_lock:
+                    self.pending_commands.pop(action_id, None)
             return None
 
         return action_id
@@ -467,8 +547,9 @@ class MqttGateway:
 
         success = self.publish(TOPIC_SYSTEM_COMMAND, json.dumps(payload_data))
         if not success:
-            with self.pending_lock:
-                self.pending_commands.pop(action_id, None)
+            if self.last_publish_outcome != "queued_uncertain":
+                with self.pending_lock:
+                    self.pending_commands.pop(action_id, None)
             return None
 
         return action_id
@@ -496,8 +577,9 @@ class MqttGateway:
 
         success = self.publish(TOPIC_DESKTOP_COMMAND, json.dumps(payload_data))
         if not success:
-            with self.pending_lock:
-                self.pending_commands.pop(action_id, None)
+            if self.last_publish_outcome != "queued_uncertain":
+                with self.pending_lock:
+                    self.pending_commands.pop(action_id, None)
             return None
 
         return action_id

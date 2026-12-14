@@ -596,3 +596,87 @@ def test_send_media_command_includes_id_and_expires():
     assert payload["source"] == "player"
     assert str(payload["id"]).startswith("media-")
     assert int(payload["expires"]) >= before + 25
+
+
+def test_mqtt_gateway_ignores_retained_and_old_boot_graceful_shutdown():
+    """Verify retained or previous-boot graceful_shutdown never overrides active PC state."""
+    from vds_bot.health_engine import HealthEngine
+    from vds_bot.mqtt_gateway import MqttGateway
+
+    gw = MqttGateway.__new__(MqttGateway)
+    gw.health = HealthEngine()
+    gw._emit_lifecycle_event = MagicMock()
+    gw._emit_health_state = MagicMock()
+
+    now = time.time()
+    gw.health.update("windows_system", "online", boot_id="boot-new", ts=now)
+    gw._record_windows_session = lambda *args, **kwargs: None
+
+    # Retained graceful_shutdown for already active PC must be ignored
+    gw._on_system_status_message(
+        json.dumps({"state": "offline", "event": "graceful_shutdown", "boot_id": "boot-new", "ts": now + 1}),
+        retain=True,
+    )
+    assert gw.health.get_status("windows_system") == "online"
+    gw._emit_lifecycle_event.assert_not_called()
+
+    # Non-retained graceful_shutdown from previous boot must also be ignored
+    gw._on_system_status_message(
+        json.dumps({"state": "offline", "event": "graceful_shutdown", "boot_id": "boot-old", "ts": now + 2}),
+        retain=False,
+    )
+    assert gw.health.get_status("windows_system") == "online"
+    gw._emit_lifecycle_event.assert_not_called()
+
+
+def test_mqtt_gateway_qos1_no_conn_queued_preserves_pending_command():
+    """Verify QoS 1 publish returning MQTT_ERR_NO_CONN while queued in _out_messages retains pending_commands entry."""
+    import paho.mqtt.client as mqtt_client
+
+    from vds_bot.mqtt_gateway import MqttGateway
+
+    gw = MqttGateway.__new__(MqttGateway)
+    gw.mqtt_online = True
+    gw.pending_lock = threading.Lock()
+    gw.pending_commands = {}
+    gw.last_publish_outcome = "rejected"
+
+    fake_client = MagicMock()
+    fake_client._out_messages = {77: object()}
+    fake_client.publish.return_value = MagicMock(rc=mqtt_client.MQTT_ERR_NO_CONN, mid=77)
+    gw.client = fake_client
+
+    with patch("vds_bot.mqtt_gateway.sign_command_payload", side_effect=lambda payload, topic=None: payload):
+        cmd_id = gw.publish_system_action("shutdown", command_id="sys-queued-1")
+
+    assert cmd_id is None
+    assert gw.last_publish_outcome == "queued_uncertain"
+    assert "sys-queued-1" in gw.pending_commands
+
+
+def test_mqtt_gateway_suback_controls_mqtt_online():
+    """Verify mqtt_online stays False until SUBACK succeeds and remains False when SUBACK fails."""
+    from vds_bot.health_engine import HealthEngine
+    from vds_bot.mqtt_gateway import MqttGateway
+
+    gw = MqttGateway.__new__(MqttGateway)
+    gw.health = HealthEngine()
+    gw.mqtt_online = False
+    gw._pending_subscribe_mid = None
+    gw.client = MagicMock()
+    gw.client.subscribe.return_value = (0, 42)
+
+    gw._on_connect(gw.client, None, {}, 0)
+    assert gw.mqtt_online is False
+
+    # Rejection SUBACK (QoS >= 128) keeps broker offline
+    gw._on_subscribe(gw.client, None, 42, [128])
+    assert gw.mqtt_online is False
+    assert gw.health.get_status("mqtt_broker") == "offline"
+
+    # Retry and receive granted QoS 1
+    gw.client.subscribe.return_value = (0, 43)
+    gw._on_connect(gw.client, None, {}, 0)
+    gw._on_subscribe(gw.client, None, 43, [1, 1])
+    assert gw.mqtt_online is True
+    assert gw.health.get_status("mqtt_broker") == "online"

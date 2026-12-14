@@ -351,3 +351,35 @@ def test_history_render_chart_returns_measured_point_count_excluding_empty_bucke
     assert point_count == 2
     plot_times = mock_axes[0].plot.call_args[0][0]
     assert len(plot_times) > point_count
+
+
+def test_history_insert_stores_null_when_drive_c_missing(tmp_path):
+    from vds_bot.history import TelemetryHistory
+
+    hm = TelemetryHistory(tmp_path / "disks.db")
+    hm.insert({
+        "ts": time.time(),
+        "disks": [{"drive": "D:", "used_percent": 93.2}],
+    })
+    conn = hm._connect()
+    row = conn.execute("SELECT disk_c_percent FROM telemetry").fetchone()
+    assert row[0] is None
+
+
+def test_history_rejects_far_future_ts_and_bounds_rows_upper_limit(tmp_path):
+    """Verify far-future telemetry timestamps are clamped and excluded from bounded rows()."""
+    from vds_bot.history import TelemetryHistory
+
+    hm = TelemetryHistory(tmp_path / "future_guard.db")
+    now = int(time.time())
+    with patch("vds_bot.history.time.time", return_value=float(now)):
+        hm.insert({"ts": now + 10000, "cpu": {"load_percent": 50.0}})
+        conn = hm._connect()
+        stored_ts = conn.execute("SELECT ts FROM telemetry").fetchone()[0]
+        assert stored_ts == now
+
+        # Even if a bogus future row was already in SQLite, rows() caps upper limit to now + 300
+        conn.execute("INSERT INTO telemetry (ts, cpu_load) VALUES (?, ?)", (now + 7200, 99.0))
+        conn.commit()
+        fetched = hm.rows(3600)
+        assert all(r[0] <= now + 300 for r in fetched)

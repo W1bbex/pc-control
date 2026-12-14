@@ -103,7 +103,7 @@ class TelemetryHistory:
             return fallback
         if not math.isfinite(ts_val):
             return fallback
-        if ts_val < _MIN_VALID_TS or ts_val > _MAX_VALID_TS:
+        if ts_val < _MIN_VALID_TS or ts_val > min(_MAX_VALID_TS, fallback + 300):
             return fallback
         return int(ts_val)
 
@@ -125,7 +125,7 @@ class TelemetryHistory:
                 for disk in disks
                 if str(disk.get("drive", "")).upper().startswith("C:")
             ),
-            disks[0] if disks else {},
+            {},
         )
 
         raw_ts = payload.get("ts") if isinstance(payload, dict) else None
@@ -213,7 +213,9 @@ class TelemetryHistory:
 
     def rows(self, period_seconds):
         period = max(1, int(period_seconds))
-        start = max(_MIN_VALID_TS, int(time.time()) - period)
+        now_sec = int(time.time())
+        start = max(_MIN_VALID_TS, now_sec - period)
+        end = now_sec + 300
         bucket = self._bucket_size(period)
         with self.lock:
             conn = self._connect()
@@ -237,7 +239,7 @@ class TelemetryHistory:
                     GROUP BY bucket_ts
                     ORDER BY bucket_ts
                     """,
-                    (bucket, bucket, start, _MAX_VALID_TS),
+                    (bucket, bucket, start, end),
                 ).fetchall()
             finally:
                 conn.close()
