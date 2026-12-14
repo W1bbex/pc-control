@@ -148,6 +148,15 @@ class MqttDispatcher:
         sys_status = data.get("system_status") or app.mqtt.system_status
         desk_status = data.get("desktop_status") or app.mqtt.desktop_status
         esp_status = data.get("esp_status") or getattr(app.mqtt, "esp_status", "unknown")
+        esp_pbtn_locked = data.get("esp_pbtn_locked")
+        pbtn = getattr(app, "physical_btn", None)
+        if pbtn is not None and esp_status == "online" and isinstance(esp_pbtn_locked, bool):
+            with pbtn._lock:
+                lock_changed = getattr(pbtn, "esp_locked", False) != esp_pbtn_locked
+                if lock_changed:
+                    pbtn.esp_locked = esp_pbtn_locked
+            if lock_changed and hasattr(app, "save_state"):
+                app.save_state()
         pc_online, _ = is_pc_online_for_auto_led(app, sys_status, desk_status, session)
 
         with get_app_state_lock(app):

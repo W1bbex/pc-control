@@ -24,7 +24,7 @@ def render_physical_control_text(
 ) -> str:
     game_id = ICONS.get("game")
     game_tag = f'<tg-emoji emoji-id="{game_id}">🎮</tg-emoji> ' if game_id else ""
-    pwd_display = format_password_display(saved_password)
+    pwd_display = "••••" if saved_password else "<i>Не задан</i>"
     count_str = f" ({len(saved_password)} шагов)" if saved_password else ""
     unlock_display = format_password_display(saved_unlock_pattern or "CC")
     unlock_count = f" ({len(saved_unlock_pattern)} шага)" if saved_unlock_pattern else " (по умолчанию)"

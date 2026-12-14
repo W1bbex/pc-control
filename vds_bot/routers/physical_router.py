@@ -2,7 +2,6 @@
 """Physical Router: handles callbacks for hardware button password management and Morse unlock patterns."""
 
 import logging
-import time
 
 from vds_bot.physical_button import PHYSICAL_TEST_TIMEOUT_SECONDS
 
@@ -27,6 +26,7 @@ def route_physical_callback(app, data: str, chat_id: int, message_id: int, callb
             pbtn.input_message_id = None
             if was_record:
                 pbtn.password_draft = []
+                pbtn.password_draft_edited_in_bot = False
                 pbtn.last_press_info = None
             text = pbtn.physical_control_text()
             markup = pbtn.physical_control_markup()
@@ -44,30 +44,10 @@ def route_physical_callback(app, data: str, chat_id: int, message_id: int, callb
         if getattr(app.mqtt, "esp_status", None) != "online":
             app.ui.answer_callback(callback_id, "❌ Контроллер ESP8266 не в сети!", alert=True)
             return True
-        with pbtn._lock:
-            pbtn.mode = "test"
-            pbtn.mode_started_at = time.time()
-            pbtn.input_entries = ["Ожидаю нажатия на кнопку..."]
-        if not app.mqtt.publish_esp_action("START_PHYSICAL_TEST"):
-            with pbtn._lock:
-                if pbtn.mode == "test":
-                    pbtn.mode = None
-                    pbtn.mode_started_at = 0.0
-                    pbtn.input_entries = []
+        if not pbtn.start_test_session(chat_id, message_id=message_id):
             app.ui.answer_callback(callback_id, "Не удалось запустить диагностику. MQTT недоступен.", alert=True)
             return True
-        app.ui.answer_callback(callback_id)
-        text = "<b>🕹 Физическая кнопка — диагностика</b>\n\nОжидаю нажатия..."
-        res = app.ui.send_message(
-            chat_id,
-            text,
-            reply_markup={"inline_keyboard": [app.ui.back_button("physical_button")]},
-            message_id=message_id,
-        )
-        if res and res.get("message_id"):
-            with pbtn._lock:
-                pbtn.input_message_id = res["message_id"]
-                pbtn.active_message_id = res["message_id"]
+        app.ui.answer_callback(callback_id, "Включаю диагностику...")
         return True
 
     # 3. Begin Password Recording
@@ -75,22 +55,10 @@ def route_physical_callback(app, data: str, chat_id: int, message_id: int, callb
         if getattr(app.mqtt, "esp_status", None) != "online":
             app.ui.answer_callback(callback_id, "❌ Контроллер ESP8266 не в сети!", alert=True)
             return True
-        cmd_id = app.mqtt.publish_esp_action("START_PHYSICAL_RECORDING")
-        if not cmd_id:
+        if not pbtn.start_password_record_session(chat_id, message_id=message_id):
             app.ui.answer_callback(callback_id, "❌ Не удалось отправить команду в ESP: MQTT недоступен.", alert=True)
             return True
-        app.ui.answer_callback(callback_id)
-        with pbtn._lock:
-            pbtn.mode = "record_password"
-            pbtn.mode_started_at = time.time()
-            pbtn.password_draft = []
-            pbtn.last_press_info = None
-            text = pbtn.password_record_text()
-            markup = pbtn.password_record_markup()
-        res = app.ui.send_message(chat_id, text, reply_markup=markup, message_id=message_id)
-        if res and res.get("message_id"):
-            with pbtn._lock:
-                pbtn.active_message_id = res["message_id"]
+        app.ui.answer_callback(callback_id, "Включаю запись...")
         return True
 
     # 4. Save Hardware Recording
@@ -115,12 +83,17 @@ def route_physical_callback(app, data: str, chat_id: int, message_id: int, callb
     if data.startswith("physical_add:"):
         app.ui.answer_callback(callback_id)
         symbol = data.split(":", 1)[1]
+        cancel_esp_record = False
         with pbtn._lock:
+            cancel_esp_record = not getattr(pbtn, "password_draft_edited_in_bot", False)
+            pbtn.password_draft_edited_in_bot = True
             if len(pbtn.password_draft) < 12:
                 pbtn.password_draft.append(symbol)
                 pbtn.last_press_info = "Введено в боте"
             text = pbtn.password_record_text()
             markup = pbtn.password_record_markup()
+        if cancel_esp_record and getattr(app.mqtt, "esp_status", None) == "online":
+            app.mqtt.publish_esp_action("CANCEL_PHYSICAL_RECORDING")
         res = app.ui.send_message(chat_id, text, reply_markup=markup, message_id=message_id)
         if res and res.get("message_id"):
             with pbtn._lock:
@@ -130,11 +103,16 @@ def route_physical_callback(app, data: str, chat_id: int, message_id: int, callb
     # 6. Backspace Password Symbol
     if data == "physical_back":
         app.ui.answer_callback(callback_id)
+        cancel_esp_record = False
         with pbtn._lock:
+            cancel_esp_record = not getattr(pbtn, "password_draft_edited_in_bot", False)
+            pbtn.password_draft_edited_in_bot = True
             if pbtn.password_draft:
                 pbtn.password_draft.pop()
             text = pbtn.password_record_text()
             markup = pbtn.password_record_markup()
+        if cancel_esp_record and getattr(app.mqtt, "esp_status", None) == "online":
+            app.mqtt.publish_esp_action("CANCEL_PHYSICAL_RECORDING")
         res = app.ui.send_message(chat_id, text, reply_markup=markup, message_id=message_id)
         if res and res.get("message_id"):
             with pbtn._lock:
@@ -144,11 +122,16 @@ def route_physical_callback(app, data: str, chat_id: int, message_id: int, callb
     # 7. Clear Password Draft
     if data == "physical_clear":
         app.ui.answer_callback(callback_id, "Очищено")
+        cancel_esp_record = False
         with pbtn._lock:
+            cancel_esp_record = not getattr(pbtn, "password_draft_edited_in_bot", False)
+            pbtn.password_draft_edited_in_bot = True
             pbtn.password_draft = []
             pbtn.last_press_info = None
             text = pbtn.password_record_text()
             markup = pbtn.password_record_markup()
+        if cancel_esp_record and getattr(app.mqtt, "esp_status", None) == "online":
+            app.mqtt.publish_esp_action("CANCEL_PHYSICAL_RECORDING")
         res = app.ui.send_message(chat_id, text, reply_markup=markup, message_id=message_id)
         if res and res.get("message_id"):
             with pbtn._lock:
@@ -168,6 +151,7 @@ def route_physical_callback(app, data: str, chat_id: int, message_id: int, callb
             pbtn.mode = None
             pbtn.mode_started_at = 0.0
             pbtn.active_message_id = None
+            pbtn.password_draft_edited_in_bot = False
         app.ui.answer_callback(callback_id, "Сохраняю...")
         pbtn.start_save_password(seq, chat_id, message_id=message_id)
         return True
@@ -182,6 +166,7 @@ def route_physical_callback(app, data: str, chat_id: int, message_id: int, callb
             pbtn.mode_started_at = 0.0
             pbtn.active_message_id = None
             pbtn.password_draft = []
+            pbtn.password_draft_edited_in_bot = False
             pbtn.last_press_info = None
             text = pbtn.physical_control_text()
             markup = pbtn.physical_control_markup()

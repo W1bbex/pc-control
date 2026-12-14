@@ -172,7 +172,7 @@ def test_bot_callback_workflow():
     )
     app.save_state = MagicMock()
 
-    # 1. Start unified recording via physical_record_begin
+    # 1. Start unified recording via physical_record_begin (waits for ESP ACK)
     app.ui.send_message.return_value = {"message_id": 555}
     cb = {
         "id": "cb1",
@@ -181,7 +181,10 @@ def test_bot_callback_workflow():
         "message": {"chat": {"id": user_id}, "message_id": 500},
     }
     app.handle_callback(cb)
-    app.mqtt.publish_esp_action.assert_called_with("START_PHYSICAL_RECORDING")
+    assert app.mqtt.publish_esp_action.call_args[0][0] == "START_PHYSICAL_RECORDING"
+    rec_cmd_id = app.mqtt.publish_esp_action.call_args.kwargs["command_id"]
+    assert app.physical_btn.mode is None
+    app.physical_btn.handle_ack({"id": rec_cmd_id, "result": "executed"}, chat_id=user_id)
     assert app.physical_btn.mode == "record_password"
     assert app.physical_btn.active_message_id == 555
 
@@ -342,6 +345,7 @@ def test_late_recording_events_ignored_after_manual_save():
     app.physical_btn = pbtn
 
     assert route_physical_callback(app, "physical_record_begin", 123, 500, "cb1") is True
+    pbtn.handle_ack({"id": pbtn.pending_command_id, "result": "executed"}, chat_id=123)
     pbtn.password_draft = ["C", "H", "C", "H"]
     assert route_physical_callback(app, "physical_save", 123, 999, "cb2") is True
     assert pbtn.mode is None
@@ -386,4 +390,50 @@ def test_esp_timeout_and_one_click_events():
     pbtn.physical_morse_unlock_eligible = False
     pbtn.handle_event({"event": "one_click"}, chat_id=123)
     assert pbtn.physical_morse_unlock_eligible is False
+    ui.send_message.assert_not_called()
+
+
+def test_late_recorded_event_cannot_hijack_other_active_mode():
+    ui = MagicMock()
+    mqtt = MagicMock()
+    pbtn = PhysicalButtonManager(ui, mqtt)
+    pbtn.mode = "test"
+    pbtn.mode_started_at = 10**12
+    pbtn.active_message_id = 777
+    pbtn.input_message_id = 777
+
+    pbtn.handle_event({"event": "recorded", "sequence": "CHCH"}, chat_id=123)
+    assert pbtn.mode == "test"
+    assert pbtn.active_message_id == 777
+    ui.send_message.assert_not_called()
+
+
+def test_bot_draft_edits_prevent_late_esp_recorded_overwrite():
+    from vds_bot.routers.physical_router import route_physical_callback
+
+    ui = MagicMock()
+    ui.send_message.return_value = {"message_id": 999}
+    mqtt = MagicMock()
+    mqtt.esp_status = "online"
+    mqtt.publish_esp_action.return_value = "cmd-rec-1"
+    app = MagicMock()
+    app.ui = ui
+    app.mqtt = mqtt
+    pbtn = PhysicalButtonManager(ui, mqtt)
+    app.physical_btn = pbtn
+
+    assert route_physical_callback(app, "physical_record_begin", 123, 500, "cb1") is True
+    pbtn.handle_ack({"id": pbtn.pending_command_id, "result": "executed"}, chat_id=123)
+    assert pbtn.mode == "record_password"
+    mqtt.publish_esp_action.reset_mock()
+
+    assert route_physical_callback(app, "physical_add:C", 123, 999, "cb2") is True
+    assert route_physical_callback(app, "physical_add:H", 123, 999, "cb3") is True
+    mqtt.publish_esp_action.assert_called_once_with("CANCEL_PHYSICAL_RECORDING")
+    ui.send_message.reset_mock()
+
+    # Even if a late ESP recorded packet arrives in flight, it must not overwrite the bot draft
+    pbtn.handle_event({"event": "recorded", "sequence": "CCCC"}, chat_id=123)
+    assert pbtn.password_draft == ["C", "H"]
+    assert pbtn.mode == "record_password"
     ui.send_message.assert_not_called()

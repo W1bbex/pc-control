@@ -192,8 +192,12 @@ class TestPhysicalButtonManager(unittest.TestCase):
         app.physical_btn = self.mgr
 
         self.assertTrue(route_physical_callback(app, "physical_test", 123456, 999, "cb_test"))
+        self.mock_mqtt.publish_esp_action.assert_called_with(
+            "START_PHYSICAL_TEST", value=None, command_id=self.mgr.pending_command_id
+        )
+        self.assertIsNone(self.mgr.mode)
+        self.mgr.handle_ack({"id": self.mgr.pending_command_id, "result": "executed"}, chat_id=123456)
         self.assertEqual(self.mgr.mode, "test")
-        self.mock_mqtt.publish_esp_action.assert_called_with("START_PHYSICAL_TEST")
 
         self.mock_mqtt.publish_esp_action.reset_mock()
         self.assertTrue(route_physical_callback(app, "physical_button", 123456, 999, "cb_back"))
@@ -362,8 +366,70 @@ def test_physical_button_handles_non_dict_payloads_and_null_sequence():
     btn.handle_ack("not-a-dict", 123)
     btn.handle_event(["not-a-dict"], 123)
 
+    btn.mode = "record_password"
     btn.password_draft = []
     btn.active_message_id = 55
     btn.handle_event({"event": "recorded", "sequence": None}, 123)
     ui.send_message.assert_called_once()
     assert "(0 шагов)" in ui.send_message.call_args[0][1]
+
+
+def test_physical_control_menu_masks_saved_password():
+    ui = MagicMock()
+    btn = PhysicalButtonManager(ui, MagicMock())
+    btn.set_saved_password("CHCH")
+    rendered = btn.physical_control_text()
+    assert "Пароль включения: •••• (4 шагов)" in rendered
+    pwd_line = next(line for line in rendered.splitlines() if "Пароль включения:" in line)
+    assert "CLICK" not in pwd_line and "HOLD" not in pwd_line
+
+
+def test_physical_test_and_record_require_positive_ack_before_entering_mode():
+    ui = MagicMock()
+    ui.send_message.return_value = {"message_id": 70}
+    mqtt = MagicMock()
+    mqtt.esp_status = "online"
+    mqtt.publish_esp_action.return_value = "cmd-test-1"
+    app = MagicMock()
+    app.ui = ui
+    app.mqtt = mqtt
+    btn = PhysicalButtonManager(ui, mqtt)
+    app.physical_btn = btn
+
+    assert route_physical_callback(app, "physical_test", 123, 55, "cb-t") is True
+    assert btn.mode is None
+    btn.handle_ack({"id": btn.pending_command_id, "result": "cooldown"}, chat_id=123)
+    assert btn.mode is None
+    assert "cooldown" in ui.send_message.call_args[0][1]
+
+    assert route_physical_callback(app, "physical_record_begin", 123, 55, "cb-r") is True
+    assert btn.mode is None
+    btn.handle_ack({"id": btn.pending_command_id, "result": "expired"}, chat_id=123)
+    assert btn.mode is None
+    assert "expired" in ui.send_message.call_args[0][1]
+
+
+def test_esp_status_heartbeat_syncs_pbtn_locked_after_reconnect():
+    from vds_bot.mqtt_dispatcher import MqttDispatcher
+    from vds_bot.mqtt_gateway import MqttGateway
+
+    gw = MqttGateway("127.0.0.1", 1883, "u", "p")
+    gw._on_esp_status_message('{"state":"online","ts":1800000000,"pbtn_locked":true}', retain=False)
+    assert gw._esp_pbtn_locked is True
+
+    app = MagicMock()
+    app.mqtt = gw
+    app.physical_btn = PhysicalButtonManager(MagicMock(), gw)
+    app.power_flow = MagicMock()
+    app.scheduler = MagicMock()
+    app.scheduler.check_shutdown_confirmation.return_value = False
+    dispatcher = MqttDispatcher(app)
+    dispatcher.on_mqtt_event("health_update", {
+        "esp_status": "online",
+        "esp_pbtn_locked": gw._esp_pbtn_locked,
+        "system_status": "offline",
+        "system_session": "unknown",
+        "desktop_status": "offline",
+    })
+    assert app.physical_btn.esp_locked is True
+    app.save_state.assert_called_once()

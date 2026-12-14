@@ -91,6 +91,7 @@ class PhysicalButtonManager:
         self.last_press_info = None
         self.esp_locked = False
         self.pending_recorded_drafts = {}
+        self.password_draft_edited_in_bot = False
 
         # Security constraints:
         # Only active if unlocked/powered on via physical Morse password within 5 minutes.
@@ -276,6 +277,26 @@ class PhysicalButtonManager:
             "⏳ Включаю защищённый режим записи жеста на ESP...",
         )
 
+    def start_test_session(self, chat_id, message_id=None):
+        return self._start_password_action(
+            "START_PHYSICAL_TEST",
+            None,
+            "start_test",
+            chat_id,
+            message_id,
+            "⏳ Включаю диагностику физической кнопки на ESP...",
+        )
+
+    def start_password_record_session(self, chat_id, message_id=None):
+        return self._start_password_action(
+            "START_PHYSICAL_RECORDING",
+            None,
+            "start_record_password",
+            chat_id,
+            message_id,
+            "⏳ Включаю режим записи пароля на ESP...",
+        )
+
     def _start_password_action(self, action, value, kind, chat_id, message_id, status):
         cmd_id = f"esp-{uuid.uuid4().hex}"
         with self._lock:
@@ -377,6 +398,7 @@ class PhysicalButtonManager:
                     self.mode_started_at = 0.0
                     self.active_message_id = None
                     self.password_draft = []
+                    self.password_draft_edited_in_bot = False
                 elif action_kind == "unlock_input":
                     self.esp_locked = False
                 elif action_kind == "start_unlock_record":
@@ -386,21 +408,43 @@ class PhysicalButtonManager:
                     self.last_press_info = None
                     text = self.unlock_builder_text()
                     markup = self.unlock_builder_markup()
+                elif action_kind == "start_test":
+                    self.mode = "test"
+                    self.mode_started_at = time.time()
+                    self.input_entries = ["Ожидаю нажатия на кнопку..."]
+                    self.last_press_info = None
+                    text = "<b>🕹 Физическая кнопка — диагностика</b>\n\nОжидаю нажатия..."
+                    markup = {"inline_keyboard": [self.ui.back_button("physical_button")]}
+                elif action_kind == "start_record_password":
+                    self.mode = "record_password"
+                    self.mode_started_at = time.time()
+                    self.password_draft = []
+                    self.password_draft_edited_in_bot = False
+                    self.last_press_info = None
+                    text = self.password_record_text()
+                    markup = self.password_record_markup()
 
-        if action_kind == "start_unlock_record":
+        if action_kind in ("start_unlock_record", "start_test", "start_record_password"):
+            mode_by_kind = {
+                "start_unlock_record": ("record_unlock_pattern", False, "режим записи жеста"),
+                "start_test": ("test", True, "диагностику кнопки"),
+                "start_record_password": ("record_password", False, "режим записи пароля"),
+            }
+            target_mode, upd_input, label = mode_by_kind[action_kind]
             if result == "executed":
                 self._send_mode_card(
                     chat_id,
                     text,
                     markup,
                     pending_msg_id,
-                    "record_unlock_pattern",
+                    target_mode,
+                    update_input_id=upd_input,
                     match_active_id=False,
                 )
             else:
                 self.ui.send_message(
                     chat_id,
-                    f"❌ ESP не включила режим записи жеста: {result}",
+                    f"❌ ESP не включила {label}: {result}",
                     reply_markup=self.physical_control_markup(),
                     message_id=pending_msg_id,
                 )
@@ -508,8 +552,18 @@ class PhysicalButtonManager:
         with self._lock:
             self.last_press_info = f"{kind.title()} ({duration} ms)"
             cur_mode = self.mode
+            mode_timeouts = {
+                "test": PHYSICAL_TEST_TIMEOUT_SECONDS,
+                "record_password": PHYSICAL_RECORD_TIMEOUT_SECONDS,
+                "record_unlock_pattern": PHYSICAL_TEST_TIMEOUT_SECONDS,
+            }
+            active_interactive = (
+                cur_mode in mode_timeouts
+                and self._is_timed_mode_active_locked(cur_mode, mode_timeouts[cur_mode], now=now)
+                and not (cur_mode == "record_password" and getattr(self, "password_draft_edited_in_bot", False))
+            )
 
-        if cur_mode in ("test", "record_password", "record_unlock_pattern"):
+        if active_interactive and cur_mode is not None:
             if self._on_press_mode_update(cur_mode, symbol, kind, duration, chat_id):
                 return
 
@@ -578,7 +632,11 @@ class PhysicalButtonManager:
         raw_seq = event_data.get("sequence")
         seq = raw_seq if isinstance(raw_seq, str) else ""
         with self._lock:
-            if self.mode != "record_password" and self.active_message_id is None:
+            if (
+                getattr(self, "password_draft_edited_in_bot", False)
+                or not self._is_timed_mode_active_locked("record_password", PHYSICAL_RECORD_TIMEOUT_SECONDS)
+                or self.active_message_id is None
+            ):
                 LOG.info("Ignoring late physical 'recorded' event after recording session closed")
                 return
             if seq:
@@ -632,7 +690,11 @@ class PhysicalButtonManager:
                 self.on_state_change_cb()
         else:
             with self._lock:
-                if self.mode != "record_password" and self.active_message_id is None:
+                if (
+                    getattr(self, "password_draft_edited_in_bot", False)
+                    or not self._is_timed_mode_active_locked("record_password", PHYSICAL_RECORD_TIMEOUT_SECONDS)
+                    or self.active_message_id is None
+                ):
                     LOG.info("Ignoring late physical %s event after recording session closed", event_type)
                     return
                 self.mode = None

@@ -376,6 +376,7 @@ class MqttGateway:
         statuses = self.health.get_statuses()
         self._emit("health_update", {
             "esp_status": statuses["esp"],
+            "esp_pbtn_locked": getattr(self, "_esp_pbtn_locked", None),
             "system_status": statuses["windows_system"],
             "system_session": statuses["windows_session"],
             "desktop_status": statuses["windows_desktop"],
