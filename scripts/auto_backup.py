@@ -50,7 +50,7 @@ CODE_EXTENSIONS = {
     ".py", ".json", ".example", ".txt", ".ini", ".cfg", ".toml",
     ".cs", ".csproj", ".sln", ".config",
     ".ino", ".h", ".hpp", ".c", ".cpp",
-    ".bat", ".ps1", ".sh", ".service", ".yaml", ".yml", ".md"
+    ".bat", ".cmd", ".ps1", ".sh", ".service", ".yaml", ".yml", ".md"
 }
 
 # Directories and patterns strictly excluded from code backup
@@ -158,12 +158,43 @@ def is_excluded_file(path: Path) -> bool:
     return False
 
 
+def _collect_git_unignored_files(base_path: Path) -> list[Path] | None:
+    if not (base_path / ".git").exists():
+        return None
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(base_path), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            capture_output=True,
+            timeout=15,
+        )
+    except Exception:
+        return None
+    if proc.returncode != 0:
+        return None
+    out: list[Path] = []
+    for raw_rel in proc.stdout.split(b"\x00"):
+        if not raw_rel:
+            continue
+        rel_str = raw_rel.decode("utf-8", errors="surrogateescape")
+        rel_path = Path(rel_str)
+        if not is_excluded_file(rel_path):
+            cand = base_path / rel_path
+            if cand.is_file():
+                out.append(cand)
+    out.sort(key=lambda p: str(p.relative_to(base_path)))
+    return out
+
+
 def collect_local_code_files(
     base_path: Path,
     *,
     walk_errors: list[str] | None = None,
     logger: logging.Logger | None = None,
 ) -> list[Path]:
+    git_files = _collect_git_unignored_files(base_path)
+    if git_files is not None and walk_errors is None:
+        return git_files
+
     def _on_walk_error(exc: OSError) -> None:
         detail = f"{exc.filename or base_path}: {exc}"
         if walk_errors is not None:
@@ -179,11 +210,14 @@ def collect_local_code_files(
             p = root_path / f
             if not is_excluded_file(p.relative_to(base_path)):
                 code_files.append(p)
+    if git_files is not None:
+        allowed = set(git_files)
+        code_files = [p for p in code_files if p in allowed]
     code_files.sort(key=lambda p: str(p.relative_to(base_path)))
     return code_files
 
 
-def run_ssh_command(cmd: str, timeout: int = 15) -> tuple[int, str, str]:
+def run_ssh_command(cmd: str, timeout: int = 15, *, decode: bool = True) -> tuple[int, str | bytes, str]:
     try:
         kwargs = {}
         if sys.platform == "win32":
@@ -195,11 +229,12 @@ def run_ssh_command(cmd: str, timeout: int = 15) -> tuple[int, str, str]:
             timeout=timeout,
             **kwargs,
         )
-        stdout = proc.stdout.decode("utf-8", errors="replace") if proc.stdout else ""
+        raw_out = proc.stdout or b""
+        stdout: str | bytes = raw_out.decode("utf-8", errors="replace") if decode else raw_out
         stderr = proc.stderr.decode("utf-8", errors="replace") if proc.stderr else ""
         return proc.returncode, stdout, stderr
     except Exception as e:
-        return 1, "", str(e)
+        return 1, "" if decode else b"", str(e)
 
 
 def collect_vds_code_files(logger: logging.Logger) -> dict[str, bytes]:
@@ -240,10 +275,11 @@ def collect_vds_code_files(logger: logging.Logger) -> dict[str, bytes]:
     missing_required = [fn for fn in VDS_MANIFEST_FILES if fn not in vds_files]
     fallback_targets = missing_required if vds_files else all_targets
     for fn in fallback_targets:
-        code, stdout, _stderr = run_ssh_command(f"cat {REMOTE_VDS_DIR}/{fn} 2>/dev/null", timeout=10)
+        code, stdout, _stderr = run_ssh_command(f"cat {REMOTE_VDS_DIR}/{fn} 2>/dev/null", timeout=10, decode=False)
         if code == 0 and stdout is not None:
-            vds_files[fn] = stdout.encode("utf-8")
-            logger.debug("Fetched remote %s (%d bytes)", fn, len(stdout))
+            raw_bytes = stdout if isinstance(stdout, bytes) else stdout.encode("utf-8")
+            vds_files[fn] = raw_bytes
+            logger.debug("Fetched remote %s (%d bytes)", fn, len(raw_bytes))
         else:
             logger.debug("Remote file %s not present on VDS", fn)
 
@@ -321,6 +357,35 @@ def verify_existing_backup_archive(
             if not isinstance(arc_manifest, dict) or arc_manifest.get("combined_sha256") != previous_manifest.get("combined_sha256"):
                 logger.warning("Existing backup archive %s manifest hash mismatch.", candidate.name)
                 return False
+            expected_files = previous_manifest.get("files")
+            if not isinstance(expected_files, dict) or arc_manifest.get("files") != expected_files:
+                logger.warning("Existing backup archive %s manifest file map mismatch.", candidate.name)
+                return False
+            archive_members = set(zf.namelist())
+            expected_archive_paths: set[str] = {"backup_manifest.json"}
+            for key, meta in expected_files.items():
+                if not isinstance(meta, dict):
+                    return False
+                if key.startswith("local:"):
+                    arc_name = f"local/{key[len('local:'):]}"
+                elif key.startswith("vds:"):
+                    arc_name = f"vds_server_live/{key[len('vds:'):]}"
+                else:
+                    return False
+                if arc_name not in archive_members:
+                    logger.warning("Backup archive %s is missing expected file %s.", candidate.name, arc_name)
+                    return False
+                info = zf.getinfo(arc_name)
+                if info.file_size != meta.get("size"):
+                    logger.warning("Backup archive %s size mismatch for %s.", candidate.name, arc_name)
+                    return False
+                if hashlib.sha256(zf.read(arc_name)).hexdigest() != meta.get("sha256"):
+                    logger.warning("Backup archive %s SHA-256 mismatch for %s.", candidate.name, arc_name)
+                    return False
+                expected_archive_paths.add(arc_name)
+            if archive_members != expected_archive_paths:
+                logger.warning("Backup archive %s contains unexpected or stray entries.", candidate.name)
+                return False
         return True
     except Exception as exc:
         logger.warning("Failed integrity check for existing backup archive %s: %s", candidate.name, exc)
@@ -371,7 +436,7 @@ def build_manifest(
 
 
 def compare_manifests(current: dict, previous: dict) -> tuple[bool, list[str], int]:
-    if not previous:
+    if not isinstance(previous, dict) or not previous:
         return True, ["Initial backup (no previous state found)"], current["total_code_bytes"]
 
     if current["combined_sha256"] == previous.get("combined_sha256"):
@@ -397,16 +462,32 @@ def compare_manifests(current: dict, previous: dict) -> tuple[bool, list[str], i
     return True, changes, size_delta
 
 
+def _is_full_backup_archive(arc_path: Path) -> bool:
+    try:
+        with zipfile.ZipFile(arc_path, "r") as zf:
+            if "backup_manifest.json" not in zf.namelist():
+                return False
+            manifest = json.loads(zf.read("backup_manifest.json").decode("utf-8"))
+            files = manifest.get("files") if isinstance(manifest, dict) else None
+            if not isinstance(files, dict):
+                return False
+            return any(k.startswith("vds:") for k in files)
+    except Exception:
+        return False
+
+
 def rotate_backups(backups_dir: Path, logger: logging.Logger, keep: int = MAX_BACKUP_RETENTION):
-    archives = sorted(backups_dir.glob("pc_control_backup_*.zip"), key=lambda p: p.stat().st_mtime)
-    if len(archives) > keep:
-        to_delete = archives[:-keep]
-        for arc in to_delete:
-            try:
-                arc.unlink()
-                logger.info("Rotated old backup archive: %s", arc.name)
-            except Exception as e:
-                logger.warning("Could not delete old archive %s: %s", arc.name, e)
+    archives = sorted(backups_dir.glob("pc_control_backup_*.zip"), key=lambda p: (p.stat().st_mtime, p.name))
+    full_archives = [arc for arc in archives if _is_full_backup_archive(arc)]
+    local_archives = [arc for arc in archives if not _is_full_backup_archive(arc)]
+    for bucket in (full_archives, local_archives):
+        if len(bucket) > keep:
+            for arc in bucket[:-keep]:
+                try:
+                    arc.unlink()
+                    logger.info("Rotated old backup archive: %s", arc.name)
+                except Exception as e:
+                    logger.warning("Could not delete old archive %s: %s", arc.name, e)
 
 
 def create_backup_archive(
@@ -505,10 +586,14 @@ def run_backup(force: bool = False, dry_run: bool = False, skip_vds: bool = Fals
                 current_size, current_size / 1024, current_manifest["total_files"])
 
     # 4. Compare with last state
-    previous_manifest = {}
+    previous_manifest: dict = {}
     if STATE_FILE.exists():
         try:
-            previous_manifest = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+            loaded_state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+            if isinstance(loaded_state, dict):
+                previous_manifest = loaded_state
+            else:
+                logger.warning("Ignoring non-object previous state in %s", STATE_FILE.name)
         except Exception as e:
             logger.warning("Failed to read previous state file: %s", e)
 
@@ -535,13 +620,27 @@ def run_backup(force: bool = False, dry_run: bool = False, skip_vds: bool = Fals
         logger.info("[DRY-RUN] Archive creation skipped.")
         return 0
 
-    # 5. Create Archive (set archive_name BEFORE writing archive so zip manifest == state file)
+    # 5. Create Archive with collision-safe unique naming (even for concurrent or sub-second runs)
     tag = datetime.now().strftime("%Y%m%d_%H%M%S")
     archive_name = f"pc_control_backup_{tag}.zip"
     archive_path = BACKUPS_DIR / archive_name
+    for attempt in range(1, 1000):
+        try:
+            fd = os.open(archive_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            os.close(fd)
+            break
+        except FileExistsError:
+            archive_name = f"pc_control_backup_{tag}_{attempt}_{uuid.uuid4().hex[:6]}.zip"
+            archive_path = BACKUPS_DIR / archive_name
+    else:
+        raise RuntimeError("Could not allocate unique backup archive filename")
     current_manifest["archive_name"] = archive_name
 
-    create_backup_archive(archive_path, local_blobs, vds_files, current_manifest, BASE_DIR, logger)
+    try:
+        create_backup_archive(archive_path, local_blobs, vds_files, current_manifest, BASE_DIR, logger)
+    except BaseException:
+        archive_path.unlink(missing_ok=True)
+        raise
 
     # 6-7. Update state file and rotate backups ONLY when the snapshot is complete
     is_complete_snapshot = (not local_fetch_failed) and (skip_vds or not vds_fetch_failed)

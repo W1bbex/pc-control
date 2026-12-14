@@ -266,3 +266,90 @@ def test_auto_backup_includes_toml_and_blocks_rotation_on_walk_error(tmp_path, m
     archive_path, = backups.glob("pc_control_backup_*.zip")
     with ZipFile(archive_path) as archive:
         assert "local/pyproject.toml" in archive.namelist()
+
+
+def test_auto_backup_verifies_member_completeness_and_separates_rotation_pools(tmp_path, monkeypatch):
+    backups = tmp_path / "backups"
+    backups.mkdir(parents=True, exist_ok=True)
+    logger = logging.getLogger(__name__)
+    monkeypatch.setattr(auto_backup, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(auto_backup, "BACKUPS_DIR", backups)
+    monkeypatch.setattr(auto_backup, "STATE_FILE", backups / ".backup_state.json")
+    monkeypatch.setattr(auto_backup, "setup_logger", lambda _scheduled=False: logger)
+
+    # 1. Incomplete ZIP missing a declared manifest member must fail verify_existing_backup_archive
+    (tmp_path / "a.py").write_bytes(b"a = 1\n")
+    (tmp_path / "b.py").write_bytes(b"b = 2\n")
+    manifest = auto_backup.build_manifest([tmp_path / "a.py", tmp_path / "b.py"], {}, tmp_path)
+    manifest["archive_name"] = "pc_control_backup_20260101_000001.zip"
+    incomplete_zip = backups / manifest["archive_name"]
+    with ZipFile(incomplete_zip, "w") as zf:
+        zf.writestr("local/a.py", b"a = 1\n")
+        zf.writestr("backup_manifest.json", json.dumps(manifest))
+    assert auto_backup.verify_existing_backup_archive(backups, manifest, logger) is False
+
+    # 2. Rotation preserves the full VDS+local backup even when 12 local-only backups exist
+    full_zip = backups / "pc_control_backup_20260101_000002.zip"
+    full_manifest = auto_backup.build_manifest([tmp_path / "a.py"], {"vds_bot/bot.py": b"bot"}, tmp_path)
+    with ZipFile(full_zip, "w") as zf:
+        zf.writestr("local/a.py", b"a = 1\n")
+        zf.writestr("vds_server_live/vds_bot/bot.py", b"bot")
+        zf.writestr("backup_manifest.json", json.dumps(full_manifest))
+    for idx in range(12):
+        loc_zip = backups / f"pc_control_backup_20260102_0000{idx:02d}.zip"
+        loc_manifest = auto_backup.build_manifest([tmp_path / "a.py"], {}, tmp_path)
+        with ZipFile(loc_zip, "w") as zf:
+            zf.writestr("local/a.py", b"a = 1\n")
+            zf.writestr("backup_manifest.json", json.dumps(loc_manifest))
+    auto_backup.rotate_backups(backups, logger, keep=10)
+    assert full_zip.exists()
+
+    # 3. Non-UTF8 VDS bytes are preserved verbatim without replacement chars and .cmd is included
+    (tmp_path / "run.cmd").write_bytes(b"@echo off\r\n")
+    assert (tmp_path / "run.cmd") in auto_backup.collect_local_code_files(tmp_path)
+    cp1251_bytes = "# Комм\n".encode("cp1251")
+    with patch.object(auto_backup.subprocess, "run", return_value=MagicMock(returncode=1, stdout=b"", stderr=b"no")), \
+         patch.object(auto_backup, "VDS_MANIFEST_FILES", ["vds_bot/bot.py"]), \
+         patch.object(auto_backup, "VDS_OPTIONAL_FILES", []), \
+         patch.object(auto_backup, "run_ssh_command", return_value=(0, cp1251_bytes, "")):
+        fetched = auto_backup.collect_vds_code_files(logger)
+        assert fetched["vds_bot/bot.py"] == cp1251_bytes
+
+    # 4. List-shaped state file does not crash run_backup
+    (backups / ".backup_state.json").write_text('["bad-shape"]', encoding="utf-8")
+    assert auto_backup.run_backup(skip_vds=True) == 0
+
+
+def test_auto_backup_unique_names_and_gitignore_respect(tmp_path, monkeypatch):
+    import subprocess
+    from datetime import datetime as real_dt
+
+    backups = tmp_path / "backups"
+    logger = logging.getLogger(__name__)
+    monkeypatch.setattr(auto_backup, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(auto_backup, "BACKUPS_DIR", backups)
+    monkeypatch.setattr(auto_backup, "STATE_FILE", backups / ".backup_state.json")
+    monkeypatch.setattr(auto_backup, "setup_logger", lambda _scheduled=False: logger)
+
+    class FixedDT:
+        @staticmethod
+        def now():
+            return real_dt(2026, 12, 14, 12, 0, 0)
+
+    monkeypatch.setattr(auto_backup, "datetime", FixedDT)
+    (tmp_path / "app.py").write_bytes(b"print(1)\n")
+    assert auto_backup.run_backup(skip_vds=True, force=True) == 0
+    assert auto_backup.run_backup(skip_vds=True, force=True) == 0
+    assert len(list(backups.glob("pc_control_backup_*.zip"))) == 2
+
+    # Verify gitignore filtering when .git exists
+    if subprocess.run(["git", "--version"], capture_output=True).returncode == 0:
+        repo = tmp_path / "gitrepo"
+        repo.mkdir()
+        subprocess.run(["git", "-C", str(repo), "init"], capture_output=True, check=True)
+        (repo / ".gitignore").write_text("private_local.json\n", encoding="utf-8")
+        (repo / "private_local.json").write_text('{"token":"secret"}', encoding="utf-8")
+        (repo / "pub.py").write_text("x=1\n", encoding="utf-8")
+        names = {p.name for p in auto_backup.collect_local_code_files(repo)}
+        assert "pub.py" in names
+        assert "private_local.json" not in names
