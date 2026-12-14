@@ -44,8 +44,22 @@ class PremiumChecker:
                         self._memory_cache[int(k)] = v
                     except (ValueError, TypeError):
                         pass
+                if self._prune_expired_locked():
+                    self._save_cache()
         except Exception as e:
             LOG.warning("Failed to load premium cache from %s: %s", self.cache_path, e)
+
+    def _prune_expired_locked(self, now: Optional[float] = None) -> bool:
+        """Remove entries expired past the retention window (expires_at + ttl <= now)."""
+        cur = time.time() if now is None else float(now)
+        removed = False
+        for uid in list(self._memory_cache.keys()):
+            entry = self._memory_cache[uid]
+            exp = entry.get("expires_at")
+            if isinstance(exp, (int, float)) and not isinstance(exp, bool) and exp > 0 and (exp + self.ttl) <= cur:
+                self._memory_cache.pop(uid, None)
+                removed = True
+        return removed
 
     def _save_cache(self) -> None:
         try:
@@ -75,6 +89,7 @@ class PremiumChecker:
 
         is_premium = bool(user_obj.get("is_premium", False))
         with self._lock:
+            self._prune_expired_locked()
             self._memory_cache[int(user_id)] = {
                 "is_premium": is_premium,
                 "expires_at": time.time() + self.ttl,

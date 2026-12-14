@@ -691,3 +691,69 @@ def test_monitoring_async_history_does_not_block_acks_on_sqlite_stall_or_error(t
         release_insert.set()
         mgr.stop(timeout=2.0)
         gw.stop()
+
+
+def test_monitoring_ack_updates_metrics_without_overwriting_navigated_screen():
+    """Verify delayed telemetry ACK updates monitoring state but skips editing card after user went back to main."""
+    from vds_bot.bot import PcControlBotApp
+    from vds_bot.routers.monitoring_router import route_monitoring_callback
+
+    ui = MagicMock()
+    mqtt = MagicMock(desktop_status="online", system_status="online")
+    mqtt.publish_desktop_action.side_effect = lambda _a, command_id=None: command_id
+    monitoring = MonitoringManager(ui, mqtt)
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        monitoring=monitoring,
+        power_flow=MagicMock(),
+        physical_btn=MagicMock(),
+        allowed_user_id=123,
+        current_menu_view="monitoring_menu",
+        active_main_menu_message_id=50,
+    )
+    app._main_menu_markup = MagicMock(return_value={"inline_keyboard": []})
+    app.save_state = MagicMock()
+
+    assert route_monitoring_callback(app, "telemetry_now", 123, 50, "cb-telem") is True
+    cmd_id = next(iter(app.pending_telemetry_cmd_ids))
+
+    # User presses Back -> returns to main menu before telemetry ACK arrives
+    app.handle_callback({
+        "id": "cb-back",
+        "data": "menu",
+        "from": {"id": 123},
+        "message": {"chat": {"id": 123}, "message_id": 50},
+    })
+    assert app.current_menu_view == "main"
+    ui.send_message.reset_mock()
+
+    app.mqtt_dispatcher.on_mqtt_event("ack", {
+        "id": cmd_id,
+        "result": "executed",
+        "data": {"cpu": {"load_percent": 37.0}},
+    })
+    assert monitoring.latest_telemetry["cpu"]["load_percent"] == 37.0
+    ui.send_message.assert_not_called()
+
+
+def test_dashboard_auto_refresh_persists_replaced_message_id():
+    """Verify background dashboard auto-refresh saves replacement message_id so ticks don't spawn duplicates."""
+    ui = MagicMock()
+    ui.send_message.return_value = {"message_id": 1001}
+    app = PcControlBotApp.create_for_tests(
+        mqtt=MagicMock(),
+        monitoring=MagicMock(),
+        ui=ui,
+        active_main_menu_message_id=999,
+        current_menu_view="main",
+        last_dashboard_auto_refresh=100.0,
+    )
+    app.save_state = MagicMock()
+    app._main_menu_markup = MagicMock(return_value={"inline_keyboard": []})
+    app.scheduler.is_user_in_telegram_on_pc = MagicMock(return_value=True)
+    app.monitoring.dashboard_text.return_value = "Dashboard"
+
+    app.scheduler.check_dashboard_auto_refresh(120.0)
+    assert app.active_main_menu_message_id == 1001
+    app.save_state.assert_called_once()

@@ -399,3 +399,69 @@ def test_get_delivery_rejects_magicmock_and_bot_api_composes_templates():
 
     uninit = TelegramBotApi.__new__(TelegramBotApi)
     assert isinstance(uninit.workspace_vpn_choice_markup(), dict)
+
+
+def test_player_card_replacement_with_real_delivery_does_not_deadlock():
+    """Verify render_and_send_player inside TelegramDelivery worker does not deadlock with send_player_card."""
+    from vds_bot.bot import PcControlBotApp
+
+    ui = TelegramBotApi("123:TOKEN")
+    ui.send_photo = MagicMock(return_value={"message_id": 201})
+    ui.send_message = MagicMock(return_value={"message_id": 202})
+    ui.delete_message = MagicMock(return_value=True)
+    ui.player_card_markup = MagicMock(return_value={"inline_keyboard": []})
+    ui.player_card_caption = MagicMock(return_value="cap")
+    ui.player_card_text = MagicMock(return_value="txt")
+
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=MagicMock(),
+        allowed_user_id=123,
+        active_player_message_id=200,
+        active_player_chat_id=123,
+        active_player_is_photo=False,
+    )
+    app.save_state = MagicMock()
+
+    finished = threading.Event()
+    errors = []
+
+    def worker():
+        try:
+            app.player.render_and_send_player(
+                123,
+                200,
+                {"active": True, "title": "Track", "artist": "Artist", "cover_url": "https://img/1.jpg"},
+            )
+            app.player.send_player_card(123, {"active": True, "title": "Track 2", "cover_url": "https://img/2.jpg"})
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            finished.set()
+
+    try:
+        t1 = threading.Thread(target=worker)
+        t2 = threading.Thread(target=lambda: app.player.send_player_card(123, {"active": True, "title": "Direct"}))
+        t1.start()
+        t2.start()
+        assert finished.wait(timeout=3.0)
+        t2.join(timeout=3.0)
+        assert not t1.is_alive() and not t2.is_alive()
+        assert errors == []
+    finally:
+        ui.close_sessions()
+
+
+def test_telegram_ui_business_delete_uses_delete_business_messages():
+    """Verify deleting a business chat message uses Telegram deleteBusinessMessages API method."""
+    ui = TelegramBotApi("123:TOKEN")
+    calls = []
+    ui.call = lambda method, payload=None, timeout=25: calls.append((method, payload)) or True
+    try:
+        ui._delete_message(999, 55, business_connection_id="bc-xyz")
+        assert calls == [(
+            "deleteBusinessMessages",
+            {"business_connection_id": "bc-xyz", "message_ids": [55]},
+        )]
+    finally:
+        ui.close_sessions()

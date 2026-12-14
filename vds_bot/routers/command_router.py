@@ -234,11 +234,19 @@ def route_message(app, message: dict) -> None:
         req_id = f"act-{uuid.uuid4().hex[:12]}"
         res = app.ui.send_message(chat_id, f"📊 Запрашиваю статистику за {today_str}...")
         msg_id = res["message_id"] if res and isinstance(res, dict) and "message_id" in res else None
+        now_ts = time.time()
         app_lock = get_app_state_lock(app)
         with app_lock:
+            if not isinstance(getattr(app, "pending_activity_requests", None), dict):
+                app.pending_activity_requests = {}
+            app.pending_activity_requests[req_id] = {
+                "chat_id": chat_id,
+                "msg_id": msg_id,
+                "requested_at": now_ts,
+            }
             app.pending_activity_chat_id = chat_id
             app.pending_activity_msg_id = msg_id
-            app.pending_activity_requested_at = time.time()
+            app.pending_activity_requested_at = now_ts
             app.pending_activity_req_id = req_id
         sent = app.mqtt.query_activity(
             "summary",
@@ -249,6 +257,7 @@ def route_message(app, message: dict) -> None:
         )
         if not sent:
             with app_lock:
+                getattr(app, "pending_activity_requests", {}).pop(req_id, None)
                 if getattr(app, "pending_activity_req_id", None) == req_id:
                     app.pending_activity_chat_id = None
                     app.pending_activity_msg_id = None

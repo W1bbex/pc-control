@@ -127,42 +127,81 @@ class PlayerManager:
         else:
             _send_update()
 
-    def delete_old_player_card(self):
+    def delete_old_player_card(self, *, defer_cross_chat_delete: bool = False):
         app = self.app
 
-        def _reset_fields():
+        def _snapshot_fields():
             timer = getattr(app, "_player_timer", None)
             if timer is not None:
                 timer.cancel()
             app._player_timer_running = False
             app._pending_player_data = None
-            old_msg_id = getattr(app, "active_player_message_id", None)
-            old_chat_id = getattr(app, "active_player_chat_id", None)
-            old_conn_id = getattr(app, "active_player_business_connection_id", None)
+            return (
+                getattr(app, "active_player_message_id", None),
+                getattr(app, "active_player_chat_id", None),
+                getattr(app, "active_player_business_connection_id", None),
+            )
+
+        def _clear_fields_if_match(expected_msg_id):
+            if getattr(app, "active_player_message_id", None) != expected_msg_id:
+                return
             app.active_player_message_id = None
             app.active_player_chat_id = None
             app.active_player_business_connection_id = None
             app.active_player_is_photo = False
             app.active_player_cover_url = None
-            return old_msg_id, old_chat_id, old_conn_id
 
         lock = getattr(app, "player_edit_lock", None)
         if lock is not None:
             with lock:
-                old_msg_id, old_chat_id, old_conn_id = _reset_fields()
+                old_msg_id, old_chat_id, old_conn_id = _snapshot_fields()
         else:
-            old_msg_id, old_chat_id, old_conn_id = _reset_fields()
+            old_msg_id, old_chat_id, old_conn_id = _snapshot_fields()
 
         target_user_id = getattr(app, "allowed_user_id", ALLOWED_USER_ID)
         if old_chat_id == target_user_id:
             old_conn_id = None
-        if old_msg_id and old_chat_id:
-            try:
-                app.ui.delete_message(old_chat_id, old_msg_id, business_connection_id=old_conn_id)
-            except Exception as e:
-                LOG.warning("Could not delete old player card %s in chat %s: %s", old_msg_id, old_chat_id, e)
+        if not old_msg_id or not old_chat_id:
+            return True
+
+        delivery = get_delivery(app.ui)
+        if defer_cross_chat_delete and delivery is not None:
+            def _async_del():
+                res = app.ui.delete_message(old_chat_id, old_msg_id, business_connection_id=old_conn_id)
+                if res is not None and res is not False:
+                    if lock is not None:
+                        with lock:
+                            _clear_fields_if_match(old_msg_id)
+                    else:
+                        _clear_fields_if_match(old_msg_id)
+            delivery.submit(old_chat_id, _async_del)
+            return True
+
+        try:
+            res = app.ui.delete_message(old_chat_id, old_msg_id, business_connection_id=old_conn_id)
+        except Exception as e:
+            LOG.warning("Could not delete old player card %s in chat %s: %s", old_msg_id, old_chat_id, e)
+            return False
+
+        if res is None or res is False:
+            LOG.warning("Old player card %s in chat %s was not deleted; preserving tracked reference", old_msg_id, old_chat_id)
+            return False
+
+        if lock is not None:
+            with lock:
+                _clear_fields_if_match(old_msg_id)
+        else:
+            _clear_fields_if_match(old_msg_id)
+        return True
 
     def send_player_card(self, chat_id, media_state, business_connection_id=None):
+        app = self.app
+        delivery = get_delivery(app.ui)
+        if delivery is not None:
+            return delivery.run(
+                chat_id,
+                lambda: self._send_player_card_serialized(chat_id, media_state, business_connection_id=business_connection_id),
+            )
         with self._send_card_lock:
             return self._send_player_card_serialized(chat_id, media_state, business_connection_id=business_connection_id)
 
@@ -171,7 +210,13 @@ class PlayerManager:
         target_user_id = getattr(app, "allowed_user_id", ALLOWED_USER_ID)
         if chat_id == target_user_id:
             business_connection_id = None
-        self.delete_old_player_card()
+        lock = getattr(app, "player_edit_lock", None)
+        if lock is not None:
+            with lock:
+                old_chat_id = getattr(app, "active_player_chat_id", None)
+        else:
+            old_chat_id = getattr(app, "active_player_chat_id", None)
+        self.delete_old_player_card(defer_cross_chat_delete=bool(old_chat_id and old_chat_id != chat_id))
         cover_url = media_state.get("cover_url") if media_state else None
         markup = app.ui.player_card_markup(media_state)
 
@@ -272,12 +317,19 @@ class PlayerManager:
                 )
             else:
                 text = app.ui.player_card_text(safe_data)
-                app.ui.send_message(
+                edit_res = app.ui.send_message(
                     chat_id,
                     text,
                     reply_markup=markup,
                     message_id=msg_id,
                     business_connection_id=conn_id,
                 )
+                if isinstance(edit_res, dict) and edit_res.get("message_id") and not edit_res.get("not_modified"):
+                    new_mid = edit_res["message_id"]
+                    if new_mid != msg_id:
+                        with lock:
+                            if getattr(app, "active_player_message_id", None) == msg_id:
+                                app.active_player_message_id = new_mid
+                        app.save_state()
         except Exception as e:
             LOG.warning("Failed updating player card %s: %s", msg_id, e)

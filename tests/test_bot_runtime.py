@@ -845,3 +845,121 @@ def test_business_connection_reads_rights_can_reply_without_false_warning():
     ui.send_message.assert_called_once()
     assert "can_reply=false" in ui.send_message.call_args.args[1]
 
+
+
+def test_poller_respects_full_retry_after_over_60_and_stops_when_not_running():
+    """Verify 429 retry_after=180 is not capped at 60s and halts promptly once is_running flips False."""
+    from vds_bot.telegram_poller import poll_telegram_updates
+
+    sleeps = []
+    sess = MagicMock()
+    resp = MagicMock(status_code=429, headers={})
+    resp.json.return_value = {"ok": False, "error_code": 429, "parameters": {"retry_after": 180}}
+    sess.post.return_value = resp
+
+    poll_telegram_updates(
+        sess,
+        "123:ABC",
+        0,
+        is_running=lambda: True,
+        on_update=lambda _u: None,
+        on_offset=lambda _o: None,
+        sleep_fn=sleeps.append,
+        sanitize_error=str,
+    )
+    assert sum(sleeps) == 180.0
+
+    # Interruptible sleep exits early when is_running turns False
+    interrupt_sleeps = []
+    poll_telegram_updates(
+        sess,
+        "123:ABC",
+        0,
+        is_running=lambda: len(interrupt_sleeps) < 2,
+        on_update=lambda _u: None,
+        on_offset=lambda _o: None,
+        sleep_fn=interrupt_sleeps.append,
+        sanitize_error=str,
+    )
+    assert len(interrupt_sleeps) == 2
+
+
+def test_unauthorized_user_metadata_not_recorded_and_expired_cache_pruned(tmp_path):
+    """Verify unauthorized callbacks/messages never write to PremiumChecker and expired entries prune."""
+    from core.premium_checker import PremiumChecker
+    from vds_bot.bot import PcControlBotApp
+
+    checker = PremiumChecker(cache_path=tmp_path / "premium.json", ttl_seconds=60)
+    with checker._lock:
+        checker._memory_cache[777] = {"is_premium": True, "expires_at": time.time() - 120}
+        checker._save_cache()
+
+    reloaded = PremiumChecker(cache_path=tmp_path / "premium.json", ttl_seconds=60)
+    assert 777 not in reloaded._memory_cache
+
+    app = PcControlBotApp.create_for_tests(ui=MagicMock(), mqtt=MagicMock(), allowed_user_id=100, premium_checker=reloaded)
+    app.handle_message({"chat": {"id": 999, "type": "private"}, "from": {"id": 999, "is_premium": True}, "text": "/menu"})
+    app.handle_callback({"id": "cb-1", "from": {"id": 999, "is_premium": True}, "message": {"chat": {"id": 999}, "message_id": 1}, "data": "menu"})
+    assert 999 not in reloaded._memory_cache
+
+    app.handle_message({"chat": {"id": 100, "type": "private"}, "from": {"id": 100, "is_premium": True}, "text": "/unknown"})
+    assert reloaded.get_cached_status(100, allow_stale=False) is True
+
+
+def test_register_commands_warns_when_api_returns_none(caplog):
+    """Verify register_commands does not log success when Telegram returns None."""
+    import logging
+
+    from vds_bot.bot import PcControlBotApp
+
+    ui = MagicMock()
+    ui.call.return_value = None
+    app = PcControlBotApp.create_for_tests(ui=ui, mqtt=MagicMock(), allowed_user_id=100)
+    with caplog.at_level(logging.INFO):
+        app.register_commands()
+    assert "successfully registered" not in caplog.text
+    assert "failed or returned empty result" in caplog.text
+
+
+def test_save_app_state_uses_0600_mode_and_aborts_on_chmod_failure(tmp_path, monkeypatch):
+    """Verify save_app_state aborts atomic replace when chmod raises OSError."""
+    import json
+
+    from vds_bot import bot_state as bot_state_mod
+    from vds_bot.bot import PcControlBotApp
+
+    state_file = tmp_path / "state.json"
+    state_file.write_text('{"telegram_offset": 7}', encoding="utf-8")
+    app = PcControlBotApp.create_for_tests(ui=MagicMock(), mqtt=MagicMock(), allowed_user_id=100, offset=99)
+
+    def fail_chmod(path, mode):
+        if state_file.stem in str(path) and ".tmp." in str(path):
+            raise PermissionError("chmod blocked")
+
+    monkeypatch.setattr(bot_state_mod.os, "chmod", fail_chmod)
+    ok = bot_state_mod.save_app_state(app, state_file, threading.RLock())
+    assert ok is False
+    assert json.loads(state_file.read_text(encoding="utf-8")) == {"telegram_offset": 7}
+
+
+def test_group_player_callback_preserves_private_menu_view():
+    """Verify player_* callback in a group chat does not overwrite private dashboard current_menu_view."""
+    from vds_bot.bot import PcControlBotApp
+
+    ui = MagicMock()
+    mqtt = MagicMock()
+    mqtt.send_media_command.return_value = True
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        allowed_user_id=100,
+        current_menu_view="main",
+        latest_media_state={"active": True, "title": "Song", "artist": "Artist"},
+    )
+    app.handle_callback({
+        "id": "cb-grp-player",
+        "data": "player_next",
+        "from": {"id": 100},
+        "message": {"chat": {"id": -100555}, "message_id": 77},
+    })
+    assert app.current_menu_view == "main"

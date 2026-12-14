@@ -268,12 +268,19 @@ class TelegramBotApi:
     def _delete_message(self, chat_id, message_id, business_connection_id=None):
         if not chat_id or not message_id:
             return None
+        if business_connection_id:
+            return self.call(
+                "deleteBusinessMessages",
+                {
+                    "business_connection_id": business_connection_id,
+                    "message_ids": [message_id],
+                },
+                timeout=10,
+            )
         payload = {
             "chat_id": chat_id,
             "message_id": message_id,
         }
-        if business_connection_id:
-            payload["business_connection_id"] = business_connection_id
         return self.call("deleteMessage", payload, timeout=10)
 
     def _post_multipart(self, method, data, files=None, timeout=15, message_id=None, warn_on_error=False):

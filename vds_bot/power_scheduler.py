@@ -435,13 +435,28 @@ class PowerScheduler:
 
         def _send_refresh():
             try:
+                with app_lock:
+                    expected_mid = getattr(app, "active_main_menu_message_id", None)
+                    if not expected_mid or getattr(app, "current_menu_view", "main") != "main":
+                        return
                 target_user = getattr(app, "allowed_user_id", ALLOWED_USER_ID)
                 text = app.monitoring.dashboard_text(getattr(app, "latest_media_state", None) or getattr(app.mqtt, "last_media_state", {}))
-                res = app.ui.send_message(target_user, text, reply_markup=app._main_menu_markup(), message_id=app.active_main_menu_message_id)
-                if res and not res.get("not_modified"):
-                    pass
+                res = app.ui.send_message(target_user, text, reply_markup=app._main_menu_markup(), message_id=expected_mid)
+                if isinstance(res, dict) and res.get("message_id") and not res.get("not_modified"):
+                    new_mid = res["message_id"]
+                    if new_mid != expected_mid:
+                        updated = False
+                        with app_lock:
+                            if (
+                                getattr(app, "active_main_menu_message_id", None) == expected_mid
+                                and getattr(app, "current_menu_view", "main") == "main"
+                            ):
+                                app.active_main_menu_message_id = new_mid
+                                updated = True
+                        if updated:
+                            app.save_state()
                 elif not res:
-                    LOG.debug("Auto-refresh of main menu message %s returned None", app.active_main_menu_message_id)
+                    LOG.debug("Auto-refresh of main menu message %s returned None", expected_mid)
             except Exception:
                 LOG.exception("Failed to auto-refresh main menu")
             finally:
@@ -488,15 +503,30 @@ class PowerScheduler:
                 cmd_timestamps.pop(cmd_id, None)
                 cmd_deadlines.pop(cmd_id, None)
                 pending_telem.pop(cmd_id, None)
+                getattr(app, "pending_telemetry_views", {}).pop(cmd_id, None)
                 ag_pending = pending_ag.pop(cmd_id, None)
                 if ag_pending:
                     timed_out_ag.append(ag_pending)
 
-        timed_out_activity = None
+        timed_out_activity = []
+        act_requests = getattr(app, "pending_activity_requests", None)
+        if isinstance(act_requests, dict):
+            for req_id, entry in list(act_requests.items()):
+                req_ts = entry.get("requested_at") if isinstance(entry, dict) else None
+                if req_ts is not None and (now - float(req_ts) >= 15.0):
+                    act_requests.pop(req_id, None)
+                    if isinstance(entry, dict) and entry.get("chat_id"):
+                        timed_out_activity.append((entry["chat_id"], entry.get("msg_id")))
+                    if getattr(app, "pending_activity_req_id", None) == req_id:
+                        app.pending_activity_chat_id = None
+                        app.pending_activity_msg_id = None
+                        app.pending_activity_requested_at = None
+                        app.pending_activity_req_id = None
+
         act_chat = getattr(app, "pending_activity_chat_id", None)
         act_ts = getattr(app, "pending_activity_requested_at", None)
         if act_chat and act_ts is not None and (now - float(act_ts) >= 15.0):
-            timed_out_activity = (act_chat, getattr(app, "pending_activity_msg_id", None))
+            timed_out_activity.append((act_chat, getattr(app, "pending_activity_msg_id", None)))
             app.pending_activity_chat_id = None
             app.pending_activity_msg_id = None
             app.pending_activity_requested_at = None
@@ -532,8 +562,7 @@ class PowerScheduler:
                 except Exception as exc:
                     LOG.debug("Antigravity timeout notify failed: %s", exc)
 
-        if timed_out_activity:
-            act_chat, act_msg = timed_out_activity
+        for act_chat, act_msg in (timed_out_activity or []):
             try:
                 text, markup = get_activity_timeout_card(app.ui.back_button)
                 app.ui.send_message(act_chat, text, reply_markup=markup, message_id=act_msg)

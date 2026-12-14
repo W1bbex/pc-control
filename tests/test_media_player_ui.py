@@ -388,3 +388,31 @@ def test_player_manager_ignores_non_dict_and_guards_cover_url_under_lock():
     ui.edit_message_media.side_effect = replace_active_card
     app.player.render_and_send_player(123, 77, {"title": "T", "cover_url": "https://stale.jpg"})
     assert app.active_player_cover_url == "https://newer-card.jpg"
+
+
+def test_delete_old_player_card_preserves_id_on_failure_and_updates_replaced_text_card_id():
+    """Verify failed deletion keeps old card tracking and fallback replacement updates active_player_message_id."""
+    from vds_bot.bot import PcControlBotApp
+
+    ui = MagicMock()
+    ui.delete_message.return_value = False
+    ui.player_card_markup.return_value = {"inline_keyboard": []}
+    ui.player_card_text.return_value = "Updated Player"
+    ui.send_message.return_value = {"message_id": 902}
+
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=MagicMock(),
+        allowed_user_id=123,
+        active_player_message_id=901,
+        active_player_chat_id=123,
+        active_player_is_photo=False,
+    )
+    app.save_state = MagicMock()
+
+    assert app.player.delete_old_player_card() is False
+    assert app.active_player_message_id == 901
+
+    app.player.render_and_send_player(123, 901, {"active": True, "title": "New Song"})
+    assert app.active_player_message_id == 902
+    assert app.save_state.called

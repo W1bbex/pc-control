@@ -487,21 +487,35 @@ class MqttDispatcher:
         with get_app_state_lock(app):
             pending_telemetry = getattr(app, "pending_telemetry_cmd_ids", {})
             target = pending_telemetry.pop(cmd_id, None)
+            view_info = getattr(app, "pending_telemetry_views", {}).pop(cmd_id, None)
             if target is not None:
                 getattr(app, "pending_cmd_timestamps", {}).pop(cmd_id, None)
+            current_view = getattr(app, "current_menu_view", None)
+            current_nav_gen = getattr(app, "_menu_nav_gen", 0)
+            active_menu_mid = getattr(app, "active_main_menu_message_id", None)
         if target is None:
             return
         req_chat_id, req_msg_id = target if isinstance(target, tuple) else (target, None)
+        if isinstance(view_info, tuple):
+            expected_nav_gen, expected_view = view_info
+        else:
+            expected_nav_gen, expected_view = view_info, None
         if result == "executed" and isinstance(ack_data, dict):
             alerts = app.monitoring.process_telemetry(ack_data)
             for alert_text in alerts:
                 app.ui.send_message(target_user, alert_text)
-            app.ui.send_message(
-                req_chat_id,
-                app.monitoring.dashboard_text(),
-                reply_markup=app.ui.monitoring_menu_markup(),
-                message_id=req_msg_id,
+            same_screen = (
+                (expected_view is None or current_view == expected_view)
+                and (expected_nav_gen is None or current_nav_gen == expected_nav_gen)
+                and (active_menu_mid is None or req_msg_id is None or active_menu_mid == req_msg_id)
             )
+            if same_screen:
+                app.ui.send_message(
+                    req_chat_id,
+                    app.monitoring.dashboard_text(),
+                    reply_markup=app.ui.monitoring_menu_markup(),
+                    message_id=req_msg_id,
+                )
 
     def _store_antigravity_id_hashes(self, ack_data):
         app = self.app
@@ -736,18 +750,33 @@ class MqttDispatcher:
         resp_req_id = str(raw_req_id).strip() if raw_req_id is not None else ""
 
         with get_app_state_lock(app):
-            chat_id = getattr(app, "pending_activity_chat_id", None)
-            msg_id = getattr(app, "pending_activity_msg_id", None)
-            pending_req_id = getattr(app, "pending_activity_req_id", None)
+            requests_map = getattr(app, "pending_activity_requests", None)
+            entry = requests_map.pop(resp_req_id, None) if isinstance(requests_map, dict) and resp_req_id else None
+            if entry is not None:
+                chat_id = entry.get("chat_id")
+                msg_id = entry.get("msg_id")
+                if getattr(app, "pending_activity_req_id", None) == resp_req_id:
+                    app.pending_activity_chat_id = None
+                    app.pending_activity_msg_id = None
+                    app.pending_activity_requested_at = None
+                    app.pending_activity_req_id = None
+            else:
+                chat_id = getattr(app, "pending_activity_chat_id", None)
+                msg_id = getattr(app, "pending_activity_msg_id", None)
+                pending_req_id = getattr(app, "pending_activity_req_id", None)
+                if not chat_id:
+                    return
+                if pending_req_id and resp_req_id and resp_req_id != str(pending_req_id).strip():
+                    LOG.debug("Ignoring stale activity response req_id=%s (expected %s)", resp_req_id, pending_req_id)
+                    return
+                if pending_req_id and isinstance(requests_map, dict):
+                    requests_map.pop(str(pending_req_id), None)
+                app.pending_activity_chat_id = None
+                app.pending_activity_msg_id = None
+                app.pending_activity_requested_at = None
+                app.pending_activity_req_id = None
             if not chat_id:
                 return
-            if pending_req_id and resp_req_id and resp_req_id != str(pending_req_id).strip():
-                LOG.debug("Ignoring stale activity response req_id=%s (expected %s)", resp_req_id, pending_req_id)
-                return
-            app.pending_activity_chat_id = None
-            app.pending_activity_msg_id = None
-            app.pending_activity_requested_at = None
-            app.pending_activity_req_id = None
 
         date_str = str(req.get("val") or datetime.now(MOSCOW).strftime("%Y-%m-%d"))
         error = data.get("error")

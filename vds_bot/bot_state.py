@@ -67,7 +67,6 @@ _PREFIX_MENU_VIEWS = (
     ("direct_game", "game_menu"),
     ("workspace_vpn:", "workspace_menu"),
     ("physical_", "physical_menu"),
-    ("player_", "player_menu"),
 )
 
 
@@ -112,6 +111,7 @@ def init_app_runtime_state(app: Any) -> None:
 
     app.pending_screenshots = {}
     app.pending_telemetry_cmd_ids = {}
+    app.pending_telemetry_views = {}
     app.pending_antigravity_cmd_ids = {}
     app.pending_cmd_timestamps = {}
     app.pending_cmd_deadlines = {}
@@ -145,11 +145,13 @@ def init_app_runtime_state(app: Any) -> None:
     app.pending_activity_msg_id = None
     app.pending_activity_requested_at = None
     app.pending_activity_req_id = None
+    app.pending_activity_requests = {}
 
     app._chart_render_lock = threading.Lock()
     app._chart_render_slots = {}
     app.active_main_menu_message_id = None
     app.current_menu_view = "main"
+    app._menu_nav_gen = 0
     app.last_dashboard_auto_refresh = 0.0
     app._dashboard_refresh_in_flight = False
     app.last_esp_status = None
@@ -249,7 +251,9 @@ def save_app_state(app: Any, state_path: Path, lock: threading.RLock) -> bool:
     with lock:
         temp = state_path.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}")
         try:
-            state_path.parent.mkdir(parents=True, exist_ok=True)
+            state_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if os.name != "nt":
+                os.chmod(state_path.parent, 0o700)
             phys_btn = getattr(app, "physical_btn", None)
             raw_hashes = getattr(app, "antigravity_id_hashes", None)
             data = {
@@ -282,11 +286,12 @@ def save_app_state(app: Any, state_path: Path, lock: threading.RLock) -> bool:
                 "user_led_brightness": getattr(app, "user_led_brightness", 160),
                 "antigravity_id_hashes": dict(raw_hashes) if isinstance(raw_hashes, dict) else {},
             }
-            temp.write_text(json.dumps(data, indent=2, allow_nan=False), encoding="utf-8")
-            try:
-                os.chmod(temp, 0o600)
-            except OSError as exc:
-                LOG.debug("chmod skipped for %s: %s", temp, exc)
+            if temp.exists():
+                temp.unlink(missing_ok=True)
+            fd = os.open(str(temp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, indent=2, allow_nan=False)
+            os.chmod(temp, 0o600)
             os.replace(temp, state_path)
             return True
         except Exception:

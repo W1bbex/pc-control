@@ -163,19 +163,26 @@ class ConsoleService:
                 raw_limit = max(50, raw_limit - 50)
                 preview = full_output[:raw_limit]
             escaped_preview = html.escape(preview)
-            summary_text = (
-                f"{header}\n"
-                f"⚠️ <i>Вывод слишком большой ({len(full_output)} симв.). Полный вывод прикреплён файлом.</i>\n\n"
-                f"<pre><code>{escaped_preview}\n... [см. вложенный файл]</code></pre>"
-            )
-            res = None
-            if status_msg_id:
-                res = app.ui.send_message(chat_id, summary_text, message_id=status_msg_id)
-            if not res:
-                app.ui.send_message(chat_id, summary_text)
-            app.ui.send_document(
+            doc_res = app.ui.send_document(
                 chat_id,
                 full_output.encode("utf-8"),
                 filename="console_output.txt",
                 caption=f"📄 Вывод: {html.escape(cmd_text[:40])}",
             )
+            if doc_res:
+                summary_text = (
+                    f"{header}\n"
+                    f"⚠️ <i>Вывод слишком большой ({len(full_output)} симв.). Полный вывод прикреплён файлом.</i>\n\n"
+                    f"<pre><code>{escaped_preview}\n... [см. вложенный файл]</code></pre>"
+                )
+            else:
+                summary_text = (
+                    f"{header}\n"
+                    f"⚠️ <i>Вывод слишком большой ({len(full_output)} симв.), но прикрепить файл не удалось. Показан сокращённый фрагмент:</i>\n\n"
+                    f"<pre><code>{escaped_preview}\n... [обрезано]</code></pre>"
+                )
+            res = None
+            if status_msg_id:
+                res = app.ui.send_message(chat_id, summary_text, message_id=status_msg_id)
+            if not res:
+                app.ui.send_message(chat_id, summary_text)

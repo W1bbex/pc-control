@@ -630,3 +630,19 @@ def test_console_open_and_close_update_state_before_answer_callback():
     assert route_console_callback(app, "console_open", chat_id=777, message_id=50, callback_id="cb1") is True
     assert route_console_callback(app, "console_close", chat_id=777, message_id=50, callback_id="cb2") is True
     assert observed == [(777, "console"), (None, "main")]
+
+
+def test_console_long_output_reports_truthfully_when_send_document_fails():
+    """Verify console handler does not claim file attachment succeeded when send_document returns None."""
+    from vds_bot.console_service import ConsoleService
+
+    ui = MagicMock()
+    ui.send_document.return_value = None
+    app = SimpleNamespace(ui=ui, mqtt=MagicMock(), pending_console_cmds={}, state_lock=threading.RLock())
+    pending = {"chat_id": 123, "message_id": 50, "command": "dir C:\\", "target": "desktop", "shell": "cmd"}
+    ack_data = {"id": "c-long", "result": "executed", "data": {"exit_code": 0, "stdout": "X" * 4500, "stderr": ""}}
+
+    ConsoleService(app).handle_console_ack(pending, ack_data)
+    sent_text = ui.send_message.call_args[0][1]
+    assert "прикрепить файл не удалось" in sent_text
+    assert "полный вывод прикреплён файлом" not in sent_text.lower()

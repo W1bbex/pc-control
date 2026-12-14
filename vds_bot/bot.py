@@ -372,7 +372,6 @@ class PcControlBotApp:
             LOG.debug("Ignoring premium_checker error: %s", exc)
 
     def handle_callback(self, callback):
-        self._record_premium_user(callback.get("from"))
         callback_id = callback["id"]
         msg = callback.get("message") or {}
         chat_obj = msg.get("chat") if isinstance(msg, dict) else None
@@ -393,12 +392,14 @@ class PcControlBotApp:
             self.ui.answer_callback(callback_id, "Доступ запрещён", alert=True)
             return
 
+        self._record_premium_user(callback.get("from"))
         LOG.info("Callback received: %s", _sanitize_callback_for_log(data))
 
         new_view = resolve_menu_view(data)
-        if new_view is not None:
+        if new_view is not None and chat_id == target_user and not business_connection_id:
             with get_app_state_lock(self):
                 self.current_menu_view = new_view
+                self._menu_nav_gen = getattr(self, "_menu_nav_gen", 0) + 1
                 if new_view != "stealth_menu":
                     self.active_stealth_card = None
 
@@ -425,7 +426,18 @@ class PcControlBotApp:
 
     def handle_message(self, message):
         if isinstance(message, dict):
-            self._record_premium_user(message.get("from"))
+            chat_obj = message.get("chat") if isinstance(message.get("chat"), dict) else {}
+            chat_id = chat_obj.get("id")
+            chat_type = chat_obj.get("type", "private")
+            from_id = message.get("from", {}).get("id") if isinstance(message.get("from"), dict) else None
+            allowed_id = getattr(self, "allowed_user_id", ALLOWED_USER_ID)
+            is_authorized = bool(
+                allowed_id
+                and from_id == allowed_id
+                and (chat_type != "private" or chat_id == allowed_id)
+            )
+            if is_authorized:
+                self._record_premium_user(message.get("from"))
         route_message(self, message)
 
     def handle_business_message(self, message):
@@ -602,8 +614,11 @@ class PcControlBotApp:
 
     def register_commands(self):
         try:
-            self.ui.call("setMyCommands", {"commands": BOT_COMMANDS_SPEC})
-            LOG.info("Telegram setMyCommands successfully registered")
+            res = self.ui.call("setMyCommands", {"commands": BOT_COMMANDS_SPEC})
+            if res:
+                LOG.info("Telegram setMyCommands successfully registered")
+            else:
+                LOG.warning("Telegram setMyCommands failed or returned empty result: %r", res)
         except Exception as e:
             LOG.warning("Failed to register Telegram commands: %s", e)
 

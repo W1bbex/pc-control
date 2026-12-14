@@ -718,3 +718,27 @@ def test_heal_antigravity_uses_120s_timeout_and_survives_60s_scheduler_sweep(mon
     assert cmd_id in app.pending_antigravity_cmd_ids
     assert cmd_id in app.pending_cmd_timestamps
 
+
+
+def test_concurrent_activity_queries_correlate_independently():
+    """Verify second activity query does not strand the first pending card."""
+    from vds_bot.routers.command_router import route_message
+
+    ui = MagicMock()
+    msg_ids = iter([{"message_id": 501}, {"message_id": 502}])
+    ui.send_message.side_effect = lambda *args, **kwargs: next(msg_ids) if kwargs.get("message_id") is None else {"message_id": kwargs["message_id"]}
+    mqtt = MagicMock(desktop_status="online")
+    sent_req_ids = []
+    mqtt.query_activity.side_effect = lambda _t, _v, request_id=None, **_kw: sent_req_ids.append(request_id) or True
+
+    app = PcControlBotApp.create_for_tests(ui=ui, mqtt=mqtt, allowed_user_id=123)
+    route_message(app, {"chat": {"id": 123, "type": "private"}, "from": {"id": 123}, "text": "/activity"})
+    route_message(app, {"chat": {"id": 123, "type": "private"}, "from": {"id": 123}, "text": "/activity"})
+    assert len(sent_req_ids) == 2
+    req1, req2 = sent_req_ids
+    assert req1 in app.pending_activity_requests and req2 in app.pending_activity_requests
+
+    app.mqtt_dispatcher.handle_activity_response_event({"req": {"id": req1, "val": "2026-12-14"}, "total_seconds": 120})
+    edited_mids = [call.kwargs.get("message_id") for call in ui.send_message.call_args_list if call.kwargs.get("message_id")]
+    assert 501 in edited_mids
+    assert req1 not in app.pending_activity_requests and req2 in app.pending_activity_requests

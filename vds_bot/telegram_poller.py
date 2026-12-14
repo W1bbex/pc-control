@@ -32,14 +32,34 @@ BOT_COMMANDS_SPEC = [
 ]
 
 
-def _extract_retry_after(payload: Any, default: float = 5.0) -> float:
+def _extract_retry_after(payload: Any, default: float = 5.0, headers: Any = None) -> float:
     try:
-        retry_val = (payload.get("parameters") or {}).get("retry_after")
+        retry_val = (payload.get("parameters") or {}).get("retry_after") if isinstance(payload, dict) else None
+        if retry_val is None and headers is not None and hasattr(headers, "get"):
+            retry_val = headers.get("Retry-After")
         if retry_val is not None:
-            return min(max(float(retry_val), 1.0), 60.0)
+            return max(float(retry_val), 1.0)
     except (AttributeError, TypeError, ValueError):
         pass
     return default
+
+
+def _sleep_interruptible(
+    seconds: float,
+    sleep_fn: Callable[[float], None],
+    is_running: Callable[[], bool],
+    *,
+    slice_seconds: float = 1.0,
+) -> None:
+    remaining = max(0.0, float(seconds))
+    if remaining <= 10.0:
+        if remaining > 0.0 and is_running():
+            sleep_fn(seconds)
+        return
+    while remaining > 0.0 and is_running():
+        chunk = min(slice_seconds, remaining)
+        sleep_fn(chunk)
+        remaining -= chunk
 
 
 def poll_telegram_updates(
@@ -66,26 +86,26 @@ def poll_telegram_updates(
                 body = res.json()
             except ValueError:
                 body = {}
-            retry_after = _extract_retry_after(body)
+            retry_after = _extract_retry_after(body, headers=getattr(res, "headers", None))
             LOG.warning("Telegram getUpdates rate-limited (429); sleeping %.1fs", retry_after)
-            sleep_fn(retry_after)
+            _sleep_interruptible(retry_after, sleep_fn, is_running)
             return
         if res.status_code == 409:
             LOG.error("Telegram getUpdates 409 Conflict (another poller active); backing off 5s")
-            sleep_fn(5)
+            _sleep_interruptible(5.0, sleep_fn, is_running)
             return
         if res.status_code != 200:
-            sleep_fn(2)
+            _sleep_interruptible(2.0, sleep_fn, is_running)
             return
 
         data = res.json()
         if not data.get("ok"):
             if data.get("error_code") == 429:
-                retry_after = _extract_retry_after(data)
+                retry_after = _extract_retry_after(data, headers=getattr(res, "headers", None))
                 LOG.warning("Telegram API 429; sleeping %.1fs", retry_after)
-                sleep_fn(retry_after)
+                _sleep_interruptible(retry_after, sleep_fn, is_running)
             else:
-                sleep_fn(2)
+                _sleep_interruptible(2.0, sleep_fn, is_running)
             return
 
         for update in data.get("result", []):

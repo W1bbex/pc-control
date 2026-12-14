@@ -117,11 +117,19 @@ def _handle_menu_activity(app, data: str, chat_id: int, message_id: int, callbac
         message_id=message_id,
     )
     req_id = f"act-{uuid.uuid4().hex[:12]}"
+    now = time.time()
     app_lock = get_app_state_lock(app)
     with app_lock:
+        if not isinstance(getattr(app, "pending_activity_requests", None), dict):
+            app.pending_activity_requests = {}
+        app.pending_activity_requests[req_id] = {
+            "chat_id": chat_id,
+            "msg_id": message_id,
+            "requested_at": now,
+        }
         app.pending_activity_chat_id = chat_id
         app.pending_activity_msg_id = message_id
-        app.pending_activity_requested_at = time.time()
+        app.pending_activity_requested_at = now
         app.pending_activity_req_id = req_id
     sent = app.mqtt.query_activity(
         "summary",
@@ -132,6 +140,7 @@ def _handle_menu_activity(app, data: str, chat_id: int, message_id: int, callbac
     )
     if not sent:
         with app_lock:
+            getattr(app, "pending_activity_requests", {}).pop(req_id, None)
             if getattr(app, "pending_activity_req_id", None) == req_id:
                 app.pending_activity_chat_id = None
                 app.pending_activity_msg_id = None
@@ -295,6 +304,9 @@ def _handle_telemetry_now(app, data: str, chat_id: int, message_id: int, callbac
     cmd_id = f"desk-{uuid.uuid4().hex}"
     with get_app_state_lock(app):
         app.pending_telemetry_cmd_ids[cmd_id] = (chat_id, message_id)
+        if not isinstance(getattr(app, "pending_telemetry_views", None), dict):
+            app.pending_telemetry_views = {}
+        app.pending_telemetry_views[cmd_id] = getattr(app, "_menu_nav_gen", 0)
         if not hasattr(app, "pending_cmd_timestamps"):
             app.pending_cmd_timestamps = {}
         app.pending_cmd_timestamps[cmd_id] = time.time()
@@ -304,6 +316,7 @@ def _handle_telemetry_now(app, data: str, chat_id: int, message_id: int, callbac
     else:
         with get_app_state_lock(app):
             app.pending_telemetry_cmd_ids.pop(cmd_id, None)
+            getattr(app, "pending_telemetry_views", {}).pop(cmd_id, None)
             app.pending_cmd_timestamps.pop(cmd_id, None)
         app.ui.answer_callback(callback_id, "❌ Не удалось запросить телеметрию: сбой MQTT", alert=True)
     return True
