@@ -209,13 +209,19 @@ def _handle_game_start_direct(app, data: str, chat_id: int, message_id: int, cal
 
     app.current_menu_view = "game_menu"
     pc_state = app.mqtt.health.evaluate_pc_state(app.monitoring.telemetry_age())
-    if pc_state.session_status == "unlocked":
+    if (pc_state.state != PCState.DEGRADED or getattr(pc_state, "system_status", None) == "online") and pc_state.session_status == "unlocked":
         app.ui.answer_callback(callback_id)
         game_icon = ICONS.get("game")
         game_tag = f'<tg-emoji emoji-id="{game_icon}">🎮</tg-emoji> ' if game_icon else ""
         text = f"<b>{game_tag}Запуск игрового сетапа</b>\n\nВыберите игру для запуска:"
         app.ui.send_message(chat_id, text, reply_markup=app.ui.game_choice_markup("direct_game"), message_id=message_id)
-    elif pc_state.state in (PCState.LOCKED, PCState.BOOTING, PCState.DEGRADED):
+    elif pc_state.state == PCState.DEGRADED:
+        app.ui.answer_callback(callback_id)
+        safe_label = html.escape(str(pc_state.label or "Ограниченная работа"))
+        safe_reason = html.escape(str(pc_state.reason or "Системный агент не подтверждает состояние ПК"))
+        text = f"<b>{safe_label}</b>\n\n{safe_reason}\n\nДождитесь восстановления системного агента перед запуском."
+        app.ui.send_message(chat_id, text, reply_markup=app.ui.back_button("menu"), message_id=message_id)
+    elif pc_state.state in (PCState.LOCKED, PCState.BOOTING):
         app.ui.answer_callback(callback_id)
         _prompt_locked_screen(
             app,
@@ -291,14 +297,20 @@ def _handle_workspace_start_direct(app, data: str, chat_id: int, message_id: int
 
     app.current_menu_view = "workspace_menu"
     pc_state = app.mqtt.health.evaluate_pc_state(app.monitoring.telemetry_age())
-    if pc_state.session_status == "unlocked":
+    if (pc_state.state != PCState.DEGRADED or getattr(pc_state, "system_status", None) == "online") and pc_state.session_status == "unlocked":
         app.ui.answer_callback(callback_id)
         text = app.ui.workspace_vpn_choice_text() if hasattr(app.ui, "workspace_vpn_choice_text") else ""
         if not isinstance(text, str) or not text:
             text = "<b>Запуск рабочего сетапа</b>\n\nВыберите VPN для подключения:"
         markup = app.ui.workspace_vpn_choice_markup(active_vpn=getattr(app, "chosen_vpn", "incy"))
         app.ui.send_message(chat_id, text, reply_markup=markup, message_id=message_id)
-    elif pc_state.state in (PCState.LOCKED, PCState.BOOTING, PCState.DEGRADED):
+    elif pc_state.state == PCState.DEGRADED:
+        app.ui.answer_callback(callback_id)
+        safe_label = html.escape(str(pc_state.label or "Ограниченная работа"))
+        safe_reason = html.escape(str(pc_state.reason or "Системный агент не подтверждает состояние ПК"))
+        text = f"<b>{safe_label}</b>\n\n{safe_reason}\n\nДождитесь восстановления системного агента перед запуском."
+        app.ui.send_message(chat_id, text, reply_markup=app.ui.back_button("menu"), message_id=message_id)
+    elif pc_state.state in (PCState.LOCKED, PCState.BOOTING):
         app.ui.answer_callback(callback_id)
         _prompt_locked_screen(
             app,

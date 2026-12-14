@@ -463,6 +463,8 @@ class MqttDispatcher:
                 app.app_statuses[step_id] = "⏳ Подключение VPN..."
             elif state_val == "starting":
                 app.app_statuses[step_id] = "⏳ Запуск..."
+            elif state_val == "skipped_optional":
+                app.app_statuses[step_id] = "⚠️ Пропущено"
             elif state_val == "failed":
                 app.app_statuses[step_id] = "❌"
                 if step_id in {"happ_vpn", "incy_vpn"}:

@@ -781,3 +781,69 @@ def test_workspace_router_atomic_rejects_duplicate_direct_setup_and_targets_chat
     app.workspace_card_chat_id = 999
     app.workspace.update_workspace_card_ui()
     assert ui.send_message.call_args[0][0] == 999
+
+
+def test_workspace_runner_dispatch_skips_launch_app_when_cancelled_and_preserves_newer_flow():
+    """Verify cancellation before dispatch skips launch_app and scoped reset keeps a newer flow intact."""
+    app = PcControlBotApp.create_for_tests(
+        ui=MagicMock(),
+        mqtt=MagicMock(desktop_status="online"),
+        power_flow=PowerFlowManager(MagicMock(), MagicMock()),
+        allowed_user_id=123,
+    )
+    app.power_flow.stage = PowerFlowStage.WORKSPACE_RUNNING
+    app.power_flow.active_workspace_id = "ws-new"
+    app.workspace_cancel_event = threading.Event()
+    app.workspace_cancel_event.set()
+    app.current_scenario_title = "Test"
+    app.current_workspace_steps = []
+    app.app_statuses = {}
+    app.workspace_execution_result = None
+
+    ok = app.workspace._dispatch_and_wait_vpn(
+        123,
+        55,
+        lambda: "card",
+        launch_app_name="Рабочий сетап",
+        ws_id="ws-old",
+        active_vpn="incy",
+        retry_label="Retry",
+        retry_callback="workspace_start_direct",
+        vpn_fail_note="note",
+    )
+    assert ok is False
+    app.mqtt.publish_desktop_action.assert_not_called()
+    assert app.power_flow.stage == PowerFlowStage.WORKSPACE_RUNNING
+    assert app.power_flow.active_workspace_id == "ws-new"
+
+
+def test_workspace_runner_optional_step_skipped_does_not_fail_setup():
+    """Verify optional steps missing checkmarks warn instead of aborting setup execution."""
+    app = PcControlBotApp.create_for_tests(
+        ui=MagicMock(),
+        mqtt=MagicMock(),
+        power_flow=MagicMock(),
+        allowed_user_id=123,
+    )
+    app.current_scenario_title = "Test"
+    app.current_workspace_steps = [
+        {"id": "antigravity", "label": "Antigravity", "required": True},
+        {"id": "chatgpt", "label": "ChatGPT", "required": False},
+    ]
+    app.app_statuses = {"antigravity": "✅", "chatgpt": "⚠️ Пропущено"}
+    app.workspace_execution_result = "executed"
+    app.workspace_executed_event = threading.Event()
+    app.workspace_executed_event.set()
+
+    ok = app.workspace._wait_and_verify_setup_execution(
+        123,
+        55,
+        lambda: "card",
+        ws_id="ws-opt",
+        retry_label="Retry",
+        retry_callback="workspace_start_direct",
+        cancelled_header="Cancelled",
+        exec_fail_header="Failed",
+        incomplete_header="Incomplete",
+    )
+    assert ok is True

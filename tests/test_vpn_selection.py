@@ -705,3 +705,43 @@ def test_power_flow_on_unlock_success_calls_workspace_cb_with_vpn():
 
 
 
+
+def test_workspace_and_game_direct_reject_degraded_with_offline_system():
+    """Verify workspace and game direct callbacks refuse unlocked shortcut in DEGRADED state when system agent is offline."""
+    from vds_bot.health_engine import PCState, PCStateInfo
+
+    ui = MagicMock()
+    mqtt = MagicMock()
+    mqtt.health.evaluate_pc_state.return_value = PCStateInfo(
+        state=PCState.DEGRADED,
+        label="🟡 Ограниченная работа",
+        reason="ПК включён (desktop: online), но системный агент offline",
+        telemetry_age=5.0,
+        system_status="offline",
+        desktop_status="online",
+        session_status="unlocked",
+        esp_status="online",
+        mqtt_online=True,
+    )
+    monitoring = MagicMock()
+    monitoring.telemetry_age.return_value = 5.0
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        monitoring=monitoring,
+        power_flow=PowerFlowManager(ui, mqtt),
+        allowed_user_id=ALLOWED_USER_ID,
+    )
+    app.save_state = MagicMock()
+
+    for cb in ("workspace_start_direct", "game_start_direct"):
+        ui.send_message.reset_mock()
+        app.handle_callback({
+            "id": f"cb-{cb}",
+            "data": cb,
+            "from": {"id": ALLOWED_USER_ID},
+            "message": {"message_id": 700, "chat": {"id": ALLOWED_USER_ID}},
+        })
+        sent_text = ui.send_message.call_args[0][1]
+        assert "Ограниченная работа" in sent_text
+        assert "системный агент offline" in sent_text
