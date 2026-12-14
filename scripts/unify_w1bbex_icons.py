@@ -14,7 +14,6 @@ import time
 from pathlib import Path
 
 import requests
-import resvg_py
 from dotenv import load_dotenv
 from PIL import Image
 
@@ -197,6 +196,8 @@ ORDER_INDEX = [
 
 
 def render_svg_to_webp_bytes(svg_code: str) -> io.BytesIO:
+    import resvg_py
+
     png_bytes = resvg_py.svg_to_bytes(svg_code)
     img = Image.open(io.BytesIO(png_bytes))
     buf = io.BytesIO()
