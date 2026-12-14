@@ -25,6 +25,7 @@ from core.hardware_utils import (
     get_local_ip as resolve_local_ip,
 )
 from core.process_utils import get_top_processes
+from core.runtime_config import activity_privacy_flags
 from desktop.constants import (
     AGENT_BOOT_ID,
     AGENT_START_TIME,
@@ -328,6 +329,10 @@ class TelemetryMixin:
         active_app, active_emoji, active_title = self.get_active_application_info()
 
         is_pc_control = is_telegram_control_chat(active_app, active_title)
+        act_enabled, include_titles, _ = activity_privacy_flags(getattr(self, "config", None))
+        pub_app = active_app if act_enabled else None
+        pub_emoji = active_emoji if act_enabled else None
+        pub_title = active_title if include_titles else None
 
         telemetry = {
             "timestamp": int(now),
@@ -357,9 +362,9 @@ class TelemetryMixin:
             "volume": self.get_volume(),
             "idle_seconds": idle_seconds,
             "session_seconds": self.get_session_seconds(),
-            "active_application": active_app,
-            "active_application_emoji_id": active_emoji,
-            "active_window_title": active_title,
+            "active_application": pub_app,
+            "active_application_emoji_id": pub_emoji,
+            "active_window_title": pub_title,
             "in_pc_control_chat": is_pc_control,
             "user_active": (
                 idle_seconds is not None and idle_seconds < 300
@@ -394,10 +399,19 @@ class TelemetryMixin:
             retain=False,
         )
 
-    def publish_active_app_update(self, proc_name, emoji_id, title=None):
+    def publish_active_app_update(self, proc_name, emoji_id, title=None, *, is_pc_control=None):
         if not getattr(self, "mqtt_online", False):
             return
         try:
+            act_enabled, include_titles, _ = activity_privacy_flags(getattr(self, "config", None))
+            if is_pc_control is None:
+                is_pc_control = is_telegram_control_chat(proc_name, title)
+            if not act_enabled:
+                with self._get_state_lock():
+                    self.in_pc_control_chat = is_pc_control
+                return
+            pub_title = title if include_titles else None
+
             lock = self._get_state_lock()
             with lock:
                 need_collect = not bool(getattr(self, "last_telemetry", None))
@@ -409,9 +423,8 @@ class TelemetryMixin:
                 self._active_app_seq = getattr(self, "_active_app_seq", 0) + 1
                 self.last_telemetry["active_application"] = proc_name
                 self.last_telemetry["active_application_emoji_id"] = emoji_id
-                self.last_telemetry["active_window_title"] = title
+                self.last_telemetry["active_window_title"] = pub_title
 
-                is_pc_control = is_telegram_control_chat(proc_name, title)
                 self.last_telemetry["in_pc_control_chat"] = is_pc_control
                 self.in_pc_control_chat = is_pc_control
 
@@ -421,7 +434,7 @@ class TelemetryMixin:
                 payload = json.dumps(self.last_telemetry, ensure_ascii=False)
 
             self.mqtt.publish(TOPIC_TELEMETRY, payload=payload, qos=0, retain=False)
-            LOG.info("Instant active app telemetry published: %s (title: %r, emoji: %s)", proc_name, title, emoji_id)
+            LOG.info("Instant active app telemetry published: %s (title: %r, emoji: %s)", proc_name, pub_title, emoji_id)
         except Exception:
             LOG.exception("Failed to publish instant active app telemetry")
 
@@ -452,13 +465,14 @@ class TelemetryMixin:
     def _close_active_session(self):
         from core.activity_db import get_activity_db
 
+        act_enabled, include_titles, include_paths = activity_privacy_flags(getattr(self, "config", None))
         with self._get_state_lock():
             if not self.current_session_app or not self.current_session_start:
                 return
             session = {
                 "app_name": self.current_session_app,
-                "window_title": self.current_session_title,
-                "exe_path": self.current_session_exe,
+                "window_title": self.current_session_title if include_titles else "",
+                "exe_path": self.current_session_exe if include_paths else None,
                 "started_at": self.current_session_start,
                 "ended_at": time.time(),
                 "emoji_id": self.current_session_emoji_id,
@@ -468,6 +482,8 @@ class TelemetryMixin:
             self.current_session_exe = None
             self.current_session_start = None
             self.current_session_emoji_id = None
+        if not act_enabled:
+            return
         try:
             get_activity_db().record_session(**session)
         except Exception:
@@ -482,29 +498,36 @@ class TelemetryMixin:
             self._close_active_session()
             return
 
+        act_enabled, include_titles, include_paths = activity_privacy_flags(getattr(self, "config", None))
+        if not act_enabled:
+            self._close_active_session()
+            return
+        stored_title = title if include_titles else ""
+        stored_exe = exe_path if include_paths else None
+
         state_lock = self._get_state_lock()
         emoji_id = read_cached_emoji_id(self.emoji_manager, key)
 
         session_to_record = None
         with state_lock:
             if self.current_session_app and key == self.current_session_app.lower():
-                self.current_session_title = title
+                self.current_session_title = stored_title
                 return
 
             now = time.time()
             if self.current_session_app and self.current_session_start:
                 session_to_record = {
                     "app_name": self.current_session_app,
-                    "window_title": self.current_session_title,
-                    "exe_path": self.current_session_exe,
+                    "window_title": self.current_session_title if include_titles else "",
+                    "exe_path": self.current_session_exe if include_paths else None,
                     "started_at": self.current_session_start,
                     "ended_at": now,
                     "emoji_id": self.current_session_emoji_id,
                 }
 
             self.current_session_app = exe_name
-            self.current_session_title = title
-            self.current_session_exe = exe_path
+            self.current_session_title = stored_title
+            self.current_session_exe = stored_exe
             self.current_session_start = now
             self.current_session_emoji_id = emoji_id
 
@@ -514,7 +537,12 @@ class TelemetryMixin:
             except Exception:
                 LOG.exception("Failed to record session to SQLite")
 
-        self.publish_active_app_update(exe_name, emoji_id, title)
+        is_pc_control = is_telegram_control_chat(exe_name, title)
+        with state_lock:
+            self.in_pc_control_chat = is_pc_control
+        self.publish_active_app_update(
+            exe_name, emoji_id, title if include_titles else None, is_pc_control=is_pc_control,
+        )
 
         if not emoji_id and exe_path:
             def _bg_notify():

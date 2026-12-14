@@ -86,19 +86,19 @@ def handle_activity_query(agent: Any, payload_str: str) -> None:
             if bounds is not None:
                 b_start, b_end = bounds
                 if qtype == "summary":
-                    res = merge_live_session_into_summary(
-                        db.get_day_summary(qval, day_start_ts=b_start, day_end_ts=b_end),
-                        live_session,
-                        b_start,
-                        b_end,
-                    )
+                    rows = db.get_day_summary(qval, day_start_ts=b_start, day_end_ts=b_end)
+                    if live_session and hasattr(db, "has_recorded_session") and db.has_recorded_session(
+                        live_session["app_name"], live_session["started_at"]
+                    ):
+                        live_session = None
+                    res = merge_live_session_into_summary(rows, live_session, b_start, b_end)
                 else:
-                    res = merge_live_session_into_timeline(
-                        db.get_day_timeline(qval, day_start_ts=b_start, day_end_ts=b_end),
-                        live_session,
-                        b_start,
-                        b_end,
-                    )
+                    rows = db.get_day_timeline(qval, day_start_ts=b_start, day_end_ts=b_end)
+                    if live_session and hasattr(db, "has_recorded_session") and db.has_recorded_session(
+                        live_session["app_name"], live_session["started_at"]
+                    ):
+                        live_session = None
+                    res = merge_live_session_into_timeline(rows, live_session, b_start, b_end)
         elif qtype == "at":
             target_ts = float(qval)
             res = db.get_activity_at(target_ts)

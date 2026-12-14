@@ -97,6 +97,17 @@ def load_json_config_file(path: Path) -> Dict[str, Any]:
     return raw if isinstance(raw, dict) else {}
 
 
+def activity_privacy_flags(config: Any) -> tuple[bool, bool, bool]:
+    """Return (enabled, include_window_titles, include_process_paths) from agent config."""
+    cfg = config if isinstance(config, dict) else {}
+    act = cfg.get("activity_logging")
+    act_cfg = act if isinstance(act, dict) else {}
+    enabled = bool(act_cfg.get("enabled", True))
+    include_titles = enabled and bool(act_cfg.get("include_window_titles", True))
+    include_paths = enabled and bool(act_cfg.get("include_process_paths", True))
+    return enabled, include_titles, include_paths
+
+
 def resolve_state_path(filename: str, *, require_data_dir: bool = False) -> Path:
     """Resolve persistent JSON state path inside data/ with legacy root fallback."""
     data_state = DATA_DIR / filename

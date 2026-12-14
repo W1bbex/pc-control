@@ -10,6 +10,7 @@ import math
 import sqlite3
 import threading
 import time
+from collections import deque
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -31,6 +32,7 @@ class ActivityDB:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._conn: Optional[sqlite3.Connection] = None
+        self._recent_session_keys: deque[tuple[str, float]] = deque(maxlen=64)
         self._init_db()
 
     def _get_connection(self) -> sqlite3.Connection:
@@ -147,10 +149,28 @@ class ActivityDB:
                             emoji_id or ""
                         )
                     )
+                    self._recent_session_keys.append((app_name or "unknown", round(float(started_at), 3)))
                     return cursor.lastrowid
             except Exception as e:
                 LOG.exception("Failed to record session for %s: %s", app_name, e)
                 raise
+
+    def has_recorded_session(self, app_name: str, started_at: float) -> bool:
+        """Return True if a session with matching app_name and started_at was already persisted."""
+        try:
+            started_val = float(started_at)
+        except (TypeError, ValueError):
+            return False
+        target_key = (app_name or "unknown", round(started_val, 3))
+        with self._lock:
+            if target_key in self._recent_session_keys:
+                return True
+            conn = self._get_connection()
+            row = conn.execute(
+                "SELECT 1 FROM app_sessions WHERE app_name = ? AND ABS(started_at - ?) < 0.01 LIMIT 1",
+                (app_name or "unknown", started_val),
+            ).fetchone()
+            return row is not None
 
     def get_activity_at(self, target_ts: float) -> Optional[Dict[str, Any]]:
         """Find the active app and window at an exact timestamp."""
@@ -393,6 +413,12 @@ def merge_live_session_into_timeline(
     clipped = _clip_live_session(live_session, day_start_ts, day_end_ts)
     if clipped is None:
         return merged[:limit] if limit >= 0 else merged
+    for item in merged:
+        if (
+            item.get("app_name") == clipped["app_name"]
+            and abs(float(item.get("started_at") or 0.0) - clipped["started_at"]) < 0.01
+        ):
+            return merged[:limit] if limit >= 0 else merged
 
     s_dt = datetime.fromtimestamp(clipped["started_at"], tz=timezone.utc).astimezone()
     e_dt = datetime.fromtimestamp(clipped["ended_at"], tz=timezone.utc).astimezone()

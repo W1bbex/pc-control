@@ -684,6 +684,24 @@ def test_fast_foreground_watcher_skips_ignored_process_on_title_change():
     assert agent_inst.current_session_title == "Title 2"
     agent_inst.publish_active_app_update.assert_not_called()
 
+
+def test_sensor_helper_expires_stale_cache_even_while_process_alive(monkeypatch):
+    from desktop.sensors import SensorHelper
+
+    sh = SensorHelper.__new__(SensorHelper)
+    sh.executable = MagicMock()
+    sh.lock = threading.Lock()
+    sh.latest = [{"type": "Temperature", "value": 71}]
+    sh.latest_updated_at = 100.0
+    sh._exit_logged = False
+    sh.process = MagicMock()
+    sh.process.poll.return_value = None  # Hung live process
+
+    monkeypatch.setattr(sh, "_find_admin_snapshot", lambda: Path("nonexistent-snapshot.json"))
+    with patch("desktop.sensors.time.monotonic", return_value=200.0):
+        assert sh.snapshot() == []
+
+
 def test_desktop_agent_run_cleans_up_services_on_pre_connect_exception():
     import agent
 
@@ -710,6 +728,84 @@ def test_desktop_agent_run_cleans_up_services_on_pre_connect_exception():
     inst.sensor_helper.stop.assert_called_once()
     inst.media_manager.stop.assert_called_once()
     inst.activity_tracker.stop.assert_called_once()
+
+
+def test_foreground_watcher_retries_after_transient_resolve_failure():
+    import agent
+
+    agent_inst = agent.PCControlAgent.__new__(agent.PCControlAgent)
+    agent_inst.stop_event = threading.Event()
+    agent_inst.state_lock = threading.Lock()
+    agent_inst.config = {}
+    agent_inst.mqtt_online = True
+    agent_inst.in_pc_control_chat = False
+    agent_inst.current_session_app = None
+    agent_inst.current_session_title = None
+    agent_inst.emoji_manager = None
+    agent_inst._handle_active_app_change = MagicMock()
+    agent_inst._close_active_session = MagicMock()
+    agent_inst.publish_active_app_update = MagicMock()
+    agent_inst.get_foreground_window_safe = MagicMock(return_value=777)
+
+    ticks = {"count": 0}
+
+    def _stop_after_three(_timeout=None):
+        ticks["count"] += 1
+        if ticks["count"] >= 3:
+            agent_inst.stop_event.set()
+        return False
+
+    agent_inst.stop_event.wait = _stop_after_three
+    with patch.object(
+        agent,
+        "resolve_hwnd_app_info",
+        side_effect=[("", "", ""), ("C:\\code.exe", "code.exe", "Repo")],
+    ), patch.object(agent, "get_window_title", return_value="Repo"), patch.object(
+        agent, "is_telegram_control_chat", return_value=False
+    ):
+        agent_inst._fast_foreground_watcher_loop()
+
+    agent_inst._handle_active_app_change.assert_called_once_with("C:\\code.exe", "code.exe", "Repo")
+
+
+def test_activity_privacy_flags_suppress_sqlite_and_titles(monkeypatch):
+    import agent
+
+    telem = agent.PCControlAgent.__new__(agent.PCControlAgent)
+    telem.config = {
+        "activity_logging": {
+            "enabled": True,
+            "include_window_titles": False,
+            "include_process_paths": False,
+        }
+    }
+    telem.state_lock = threading.Lock()
+    telem.mqtt = MagicMock()
+    telem.mqtt_online = True
+    telem.emoji_manager = None
+    telem.current_session_app = None
+    telem.current_session_title = None
+    telem.current_session_exe = None
+    telem.current_session_start = None
+    telem.current_session_emoji_id = None
+    telem._active_app_seq = 0
+    telem.last_telemetry = {"cpu": {}}
+    telem.in_pc_control_chat = False
+
+    fake_db = MagicMock()
+    with patch("core.activity_db.get_activity_db", return_value=fake_db), patch(
+        "core.app_emoji_manager.read_cached_emoji_id", return_value="em-1"
+    ), patch.object(telem, "get_active_application_info", return_value=("telegram.exe", "em-1", "PC Control @ Test")):
+        telem._handle_active_app_change("C:\\Secret\\telegram.exe", "telegram.exe", "PC Control @ Test")
+        telem._close_active_session()
+
+    fake_db.record_session.assert_called_once()
+    rec_kw = fake_db.record_session.call_args.kwargs
+    assert rec_kw["window_title"] == ""
+    assert rec_kw["exe_path"] is None
+    pub_payload = json.loads(telem.mqtt.publish.call_args.kwargs["payload"])
+    assert pub_payload["active_window_title"] is None
+    assert pub_payload["in_pc_control_chat"] is True
 
 
 def test_shutdown_watcher_distinguishes_logoff_from_shutdown():

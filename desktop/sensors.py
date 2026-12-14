@@ -123,8 +123,8 @@ class SensorHelper:
                 if not self._exit_logged:
                     LOG.debug("SensorHelper process exited with code %s", self.process.poll())
                     self._exit_logged = True
-                if self.latest_updated_at is not None and (time.monotonic() - self.latest_updated_at) > 60.0:
-                    return []
+            if self.latest_updated_at is not None and (time.monotonic() - self.latest_updated_at) > 60.0:
+                return []
             return list(self.latest)
 
     def stop(self):

@@ -277,3 +277,52 @@ def test_agent_handle_activity_query_includes_live_session_and_explicit_bounds(t
         assert "Code.exe" not in db_only
     finally:
         db.close()
+
+
+def test_handle_activity_query_does_not_double_count_flushed_live_session(tmp_path):
+    import json
+
+    from core.activity_db import ActivityDB
+    from desktop.mqtt_runtime import handle_activity_query
+
+    db_path = tmp_path / "race.db"
+    db = ActivityDB(db_path)
+    day_start = 1_765_065_600.0
+    day_end = day_start + 86400.0
+    sess_start = day_start + 300.0
+    sess_end = sess_start + 11.0
+    live_snap = {
+        "app_name": "Code.exe",
+        "window_title": "main.py",
+        "exe_path": "C:\\Code.exe",
+        "started_at": sess_start,
+        "ended_at": sess_end,
+        "emoji_id": "",
+    }
+
+    try:
+        class _RaceAgent:
+            def __init__(self):
+                self.mqtt = MagicMock()
+
+            def snapshot_active_session(self):
+                # Session gets flushed into SQLite right after snapshot, before DB summary query finishes
+                db.record_session("Code.exe", "main.py", "C:\\Code.exe", sess_start, sess_end, "")
+                return dict(live_snap)
+
+        agent = _RaceAgent()
+        req = json.dumps({
+            "id": "race-1",
+            "type": "summary",
+            "val": "2026-12-07",
+            "day_start_ts": day_start,
+            "day_end_ts": day_end,
+        })
+        with patch("core.activity_db.get_activity_db", return_value=db):
+            handle_activity_query(agent, req)
+
+        payload = json.loads(agent.mqtt.publish.call_args.kwargs["payload"])
+        assert payload["result"][0]["app_name"] == "Code.exe"
+        assert payload["result"][0]["total_duration"] == 11.0
+    finally:
+        db.close()

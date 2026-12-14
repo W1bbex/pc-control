@@ -8,6 +8,7 @@ import time
 from typing import Any, Optional
 
 from core.app_emoji_manager import IGNORED_PROCESSES
+from core.runtime_config import activity_privacy_flags
 from desktop.os_events import (
     get_window_title,
     is_telegram_control_chat,
@@ -26,19 +27,24 @@ def _resolve_os_fn(name: str, fallback: Any) -> Any:
 def _update_title_and_emoji(
     agent: Any, exe_key: Optional[str], target_app: Any, title: Optional[str], in_chat: bool, *, publish_now: bool
 ) -> None:
+    enabled, include_titles, _ = activity_privacy_flags(getattr(agent, "config", None))
+    stored_title = title if include_titles else ""
     with agent.state_lock:
         if exe_key is not None:
-            agent.current_session_title = title
+            agent.current_session_title = stored_title if enabled else ""
         agent.in_pc_control_chat = in_chat
         resolved_app = agent.current_session_app or target_app
 
-    if not publish_now or not exe_key or exe_key in IGNORED_PROCESSES:
+    if not enabled or not publish_now or not exe_key or exe_key in IGNORED_PROCESSES:
         return
     try:
         from core.app_emoji_manager import read_cached_emoji_id
 
         emoji_id = read_cached_emoji_id(agent.emoji_manager, exe_key)
-        agent.publish_active_app_update(resolved_app, emoji_id, title)
+        try:
+            agent.publish_active_app_update(resolved_app, emoji_id, title if include_titles else None, is_pc_control=in_chat)
+        except TypeError:
+            agent.publish_active_app_update(resolved_app, emoji_id, title if include_titles else None)
     except Exception as exc:
         LOG.debug("Active app title publish skipped for %s: %s", exe_key, exc)
 
@@ -47,13 +53,17 @@ def run_fast_foreground_watcher(agent: Any) -> None:
     last_hwnd = None
     last_exe_key = None
     last_title = None
+    unresolved_hwnd = None
+    unresolved_retries = 0
 
     while not agent.stop_event.is_set():
         try:
             hwnd = agent.get_foreground_window_safe()
             if hwnd != last_hwnd:
-                last_hwnd = hwnd
                 if not hwnd:
+                    last_hwnd = hwnd
+                    unresolved_hwnd = None
+                    unresolved_retries = 0
                     last_exe_key = None
                     last_title = None
                     agent._close_active_session()
@@ -62,16 +72,26 @@ def run_fast_foreground_watcher(agent: Any) -> None:
                     agent.stop_event.wait(0.5)
                     continue
 
+                if hwnd != unresolved_hwnd:
+                    unresolved_hwnd = hwnd
+                    unresolved_retries = 0
+
                 resolve_fn = _resolve_os_fn("resolve_hwnd_app_info", resolve_hwnd_app_info)
                 chat_fn = _resolve_os_fn("is_telegram_control_chat", is_telegram_control_chat)
                 exe_path, exe_name, title = resolve_fn(hwnd)
                 if not exe_name:
+                    unresolved_retries += 1
                     last_exe_key = None
                     last_title = None
                     agent._close_active_session()
                     with agent.state_lock:
                         agent.in_pc_control_chat = False
+                    if unresolved_retries >= 3:
+                        last_hwnd = hwnd
                 else:
+                    last_hwnd = hwnd
+                    unresolved_hwnd = None
+                    unresolved_retries = 0
                     exe_key = exe_name.lower()
                     in_chat = chat_fn(exe_key, title)
                     if exe_key != last_exe_key:
@@ -99,6 +119,7 @@ def run_fast_foreground_watcher(agent: Any) -> None:
 
 
 def flush_active_activity_session(agent: Any) -> None:
+    enabled, include_titles, include_paths = activity_privacy_flags(getattr(agent, "config", None))
     with agent.state_lock:
         app_name = agent.current_session_app
         start_time = agent.current_session_start
@@ -111,15 +132,15 @@ def flush_active_activity_session(agent: Any) -> None:
         agent.current_session_exe = None
         agent.current_session_emoji_id = None
 
-    if not (app_name and start_time):
+    if not enabled or not (app_name and start_time):
         return
     try:
         from core.activity_db import get_activity_db
 
         get_activity_db().record_session(
             app_name=app_name,
-            window_title=win_title,
-            exe_path=exe_p,
+            window_title=win_title if include_titles else "",
+            exe_path=exe_p if include_paths else None,
             started_at=start_time,
             ended_at=time.time(),
             emoji_id=emoji_id,
