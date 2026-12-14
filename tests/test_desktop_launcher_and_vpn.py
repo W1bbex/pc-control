@@ -585,3 +585,67 @@ def test_desktop_action_dispatcher_handles_null_ids_and_numeric_args():
     disp.execute_action("cmd-2", "press_esc", {"count": 1, "delay": float("inf")})
     assert disp.acked[0][1] == "executed"
     assert disp.acked[1][1] == "executed"
+
+
+def test_launcher_skips_missing_optional_app_and_strips_child_secrets(monkeypatch):
+    from desktop.launcher import LauncherMixin
+
+    monkeypatch.setenv("MQTT_PASSWORD", "super-secret-mqtt")
+    monkeypatch.setenv("WINDOWS_PASSWORD", "super-secret-win")
+    monkeypatch.setenv("CUSTOM_PUBLIC_FLAG", "visible-value")
+
+    class DummyLauncher(LauncherMixin):
+        def __init__(self):
+            self.config = {
+                "apps": {
+                    "combo": {
+                        "steps": [
+                            {
+                                "id": "opt_music",
+                                "label": "Optional Music",
+                                "command": [r"C:\NonExistent\YandexMusic.exe"],
+                                "required": False,
+                            },
+                            {
+                                "id": "notepad",
+                                "label": "Notepad",
+                                "command": [r"C:\Windows\notepad.exe"],
+                                "required": True,
+                            },
+                        ]
+                    }
+                }
+            }
+            self.workspace_cancellations = {}
+            self.workspace_lock = threading.Lock()
+
+    launcher = DummyLauncher()
+    with patch("pathlib.Path.exists", side_effect=lambda *a, **kw: False):
+        pass
+
+    orig_exists = Path.exists
+
+    def fake_exists(path_obj):
+        if str(path_obj).endswith("notepad.exe"):
+            return True
+        if "YandexMusic" in str(path_obj):
+            return False
+        return orig_exists(path_obj)
+
+    progress = []
+    with patch.object(Path, "exists", fake_exists), patch("subprocess.Popen") as mock_popen, patch(
+        "psutil.process_iter", return_value=[]
+    ):
+        mock_proc = MagicMock()
+        mock_proc.poll.return_value = None
+        mock_popen.return_value = mock_proc
+        res = launcher.launch_app("combo", progress_callback=progress.append)
+
+    assert res["success"] is True
+    assert "notepad" in res["verified_steps"]
+    assert res.get("warnings")
+    assert any(p.get("state") == "skipped_optional" for p in progress)
+    child_env = mock_popen.call_args.kwargs["env"]
+    assert "MQTT_PASSWORD" not in child_env
+    assert "WINDOWS_PASSWORD" not in child_env
+    assert child_env.get("CUSTOM_PUBLIC_FLAG") == "visible-value"

@@ -22,6 +22,7 @@ from core.process_utils import (
 from core.process_utils import (
     kill_process_by_pid as kill_process_pid,
 )
+from core.runtime_config import sanitized_child_env
 from desktop.codex_launch import diagnose_codex_launch
 from desktop.constants import PROTECTED_PROCESSES
 from desktop.window_utils import (
@@ -303,6 +304,7 @@ class LauncherMixin:
             process = None if is_vpn_managed else subprocess.Popen(
                 cmd, cwd=str(Path(executable).parent),
                 creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+                env=sanitized_child_env(),
             )
         except OSError as e:
             if getattr(e, "winerror", None) != 740:
@@ -483,16 +485,27 @@ class LauncherMixin:
             connect_vpn,
             bool(scenario),
         )
-        launched, verified_steps, codex_verified = [], [], False
+        launched, verified_steps, warnings, codex_verified = [], [], [], False
         try:
             for idx, step in enumerate(normalized_steps):
                 if cancel_event and cancel_event.is_set():
                     LOG.info("Workspace launch cancelled before step %s (%s)", idx + 1, step.get("id"))
                     return self._build_launch_result(app_key, launched, verified_steps, cancelled=True)
 
-                spec = self._resolve_launch_step(
-                    step, idx, app_key, selected_vpn, connect_vpn, total_steps=len(normalized_steps),
-                )
+                try:
+                    spec = self._resolve_launch_step(
+                        step, idx, app_key, selected_vpn, connect_vpn, total_steps=len(normalized_steps),
+                    )
+                except (FileNotFoundError, OSError) as err:
+                    if bool(step.get("required", True)):
+                        raise
+                    step_id = step.get("id") or f"step_{idx + 1}"
+                    label = step.get("label") or step_id
+                    LOG.warning("Skipping optional step %s (%s): %s", step_id, label, err)
+                    warnings.append(f"{label}: {err}")
+                    if progress_callback:
+                        progress_callback({"step_id": step_id, "app": label, "state": "skipped_optional", "reason": str(err)})
+                    continue
                 if spec is None:
                     continue
 
@@ -511,8 +524,9 @@ class LauncherMixin:
                 return self._build_launch_result(
                     app_key, launched, verified_steps, cancelled=True, desktop_minimized=desktop_minimized,
                 )
+            extra = {"warnings": warnings} if warnings else {}
             return self._build_launch_result(
-                app_key, launched, verified_steps, success=True, desktop_minimized=desktop_minimized,
+                app_key, launched, verified_steps, success=True, desktop_minimized=desktop_minimized, **extra,
             )
         finally:
             if cancel_event and workspace_id:

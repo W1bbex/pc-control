@@ -108,6 +108,35 @@ def activity_privacy_flags(config: Any) -> tuple[bool, bool, bool]:
     return enabled, include_titles, include_paths
 
 
+_SENSITIVE_CHILD_ENV_KEYS = frozenset({
+    "MQTT_PASSWORD",
+    "MQTT_USERNAME",
+    "TELEGRAM_BOT_TOKEN",
+    "TELEGRAM_ALLOWED_USER_ID",
+    "WINDOWS_PASSWORD",
+    "COMMAND_HMAC_SECRET",
+    "ANTIGRAVITY_CLIENT_SECRET",
+    "ANTIGRAVITY_CLIENT_ID",
+    "YANDEX_MUSIC_TOKEN",
+    "YANDEX_TOKEN",
+    "YANDEX_UID",
+    "API_HOSTS_IP",
+    "API_HOSTS_DOMAIN",
+})
+
+
+def sanitized_child_env(base_env: Any = None) -> Dict[str, str]:
+    """Return a copy of process environment stripped of pc-control credentials and secrets."""
+    source = os.environ if base_env is None else base_env
+    cleaned: Dict[str, str] = {}
+    for key, val in source.items():
+        upper = str(key).upper()
+        if upper in _SENSITIVE_CHILD_ENV_KEYS or upper.endswith(("_SECRET", "_TOKEN", "_PASSWORD", "_HMAC_KEY")):
+            continue
+        cleaned[key] = val
+    return cleaned
+
+
 def resolve_state_path(filename: str, *, require_data_dir: bool = False) -> Path:
     """Resolve persistent JSON state path inside data/ with legacy root fallback."""
     data_state = DATA_DIR / filename
