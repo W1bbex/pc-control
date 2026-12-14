@@ -8,6 +8,7 @@ Updates resources/icons.json.
 import io
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -32,12 +33,23 @@ def _resolve_telegram_config():
     return f"https://api.telegram.org/bot{token}", user_id, pack_name
 
 
+def _sanitize_telegram_error(exc: Exception) -> str:
+    return re.sub(r"bot\d+:[A-Za-z0-9_-]+", "bot<REDACTED>", str(exc))
+
+
 def _api_json(resp):
     resp.raise_for_status()
     data = resp.json()
     if not isinstance(data, dict):
         raise ValueError(f"Unexpected Telegram API JSON type: {type(data).__name__}")
     return data
+
+
+def _tg_call(method_fn, url, **kwargs):
+    try:
+        return _api_json(method_fn(url, **kwargs))
+    except requests.RequestException as exc:
+        raise RuntimeError(f"Telegram API error: {_sanitize_telegram_error(exc)}") from None
 
 # 17 Modernized thin-stroke SVGs (stroke-width: 1.8px, fill: none, round corners)
 REPLACEMENT_SVGS = {
@@ -198,7 +210,7 @@ def main():
         sys.stdout.reconfigure(encoding="utf-8")
     base_url, user_id, pack_name = _resolve_telegram_config()
     print(f"Fetching sticker set '{pack_name}' from Telegram...")
-    res = _api_json(requests.get(f"{base_url}/getStickerSet", params={"name": pack_name}, timeout=15))
+    res = _tg_call(requests.get, f"{base_url}/getStickerSet", params={"name": pack_name}, timeout=15)
     if not res.get("ok"):
         print("Failed to get sticker set:", res)
         sys.exit(1)
@@ -221,12 +233,13 @@ def main():
         webp_buf = render_svg_to_webp_bytes(svg_code)
 
         # Upload new sticker file
-        upload_resp = _api_json(requests.post(
+        upload_resp = _tg_call(
+            requests.post,
             f"{base_url}/uploadStickerFile",
             data={"user_id": user_id, "sticker_format": "static"},
             files={"sticker": (f"{name}.webp", webp_buf, "image/webp")},
             timeout=30,
-        ))
+        )
 
         if not upload_resp.get("ok"):
             print(f"  [-] Failed to upload file for {name}: {upload_resp}")
@@ -236,7 +249,8 @@ def main():
         new_file_id = upload_resp["result"]["file_id"]
 
         # Call replaceStickerInSet
-        replace_resp = _api_json(requests.post(
+        replace_resp = _tg_call(
+            requests.post,
             f"{base_url}/replaceStickerInSet",
             json={
                 "user_id": user_id,
@@ -250,7 +264,7 @@ def main():
                 },
             },
             timeout=30,
-        ))
+        )
 
         if not replace_resp.get("ok"):
             print(f"  [-] Failed to replace sticker for {name}: {replace_resp}")
@@ -265,7 +279,7 @@ def main():
 
     # 2. Delete duplicate lightning at index 18 if present
     # Re-fetch set to find duplicate lightning
-    res_after = _api_json(requests.get(f"{base_url}/getStickerSet", params={"name": pack_name}, timeout=15))
+    res_after = _tg_call(requests.get, f"{base_url}/getStickerSet", params={"name": pack_name}, timeout=15)
     if res_after.get("ok"):
         cur_stickers = res_after["result"]["stickers"]
         # In cur_stickers, check if index 18 is a duplicate lightning
@@ -273,15 +287,16 @@ def main():
             s18 = cur_stickers[18]
             if s18.get("emoji") == "⚡" and s18.get("custom_emoji_id") == "5330278899391705066":
                 print(f"Deleting unused duplicate lightning (custom_emoji_id: {s18.get('custom_emoji_id')})...")
-                del_res = _api_json(requests.post(
+                del_res = _tg_call(
+                    requests.post,
                     f"{base_url}/deleteStickerFromSet",
                     json={"sticker": s18["file_id"]},
                     timeout=15,
-                ))
+                )
                 print("Delete result:", del_res)
 
     # 3. Final fetch to get updated custom_emoji_id mapping
-    final_res = _api_json(requests.get(f"{base_url}/getStickerSet", params={"name": pack_name}, timeout=15))
+    final_res = _tg_call(requests.get, f"{base_url}/getStickerSet", params={"name": pack_name}, timeout=15)
     if not final_res.get("ok"):
         print("Failed to fetch final sticker set:", final_res)
         sys.exit(1)

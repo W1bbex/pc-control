@@ -137,7 +137,7 @@ def run_ssh(cmd, check=True, input_bytes=None):
     res.stdout = res.stdout.decode("utf-8", errors="replace") if isinstance(res.stdout, bytes) else (res.stdout or "")
     res.stderr = res.stderr.decode("utf-8", errors="replace") if isinstance(res.stderr, bytes) else (res.stderr or "")
 
-    if res.returncode != 0:
+    if res.returncode == 255:
         bind_ip = get_bind_ip()
         exclude_prefixes = tuple(
             p.strip() for p in os.getenv("VDS_BIND_SUBNET_EXCLUDE", "172.18.").split(",") if p.strip()
@@ -185,11 +185,11 @@ def run_ssh(cmd, check=True, input_bytes=None):
 
 def stage_release():
     manifest = compute_manifest()
-    release_tag = time.strftime("%Y%m%d-%H%M%S")
+    release_tag = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
     remote_release_dir = f"{REMOTE_BASE}/releases/{release_tag}"
 
     print(f"[*] Staging Release: {release_tag}")
-    run_ssh(f"mkdir -p {remote_release_dir}")
+    run_ssh(f"mkdir -p {shlex.quote(f'{REMOTE_BASE}/releases')} && mkdir {shlex.quote(remote_release_dir)}")
 
     # Build tar in memory
     tar_buf = io.BytesIO()
@@ -300,12 +300,33 @@ def build_service_restart_command():
         'WORK_DIR="$REMOTE_DIR/current"',
         'EXEC_START="$REMOTE_DIR/venv/bin/python $ENTRYPOINT"',
         'mkdir -p "$DROP_IN_DIR"',
+        'DROP_IN_FILE="$DROP_IN_DIR/90-release.conf"',
+        'UNIT_BAK=""',
+        'HAD_DROP_IN=0',
+        'if [ -f "$DROP_IN_FILE" ]; then',
+        '  HAD_DROP_IN=1',
+        '  UNIT_BAK=$(mktemp "$DROP_IN_DIR/.release.conf.bak.XXXXXX")',
+        '  cp -p "$DROP_IN_FILE" "$UNIT_BAK"',
+        'fi',
         'UNIT_TMP=$(mktemp "$DROP_IN_DIR/.release.conf.XXXXXX")',
-        'trap \'rm -f -- "$UNIT_TMP"\' EXIT',
+        'restore_drop_in_on_error() {',
+        '  rc=$?',
+        '  rm -f -- "$UNIT_TMP"',
+        '  if [ "$rc" -ne 0 ]; then',
+        '    if [ "$HAD_DROP_IN" -eq 1 ] && [ -n "$UNIT_BAK" ] && [ -f "$UNIT_BAK" ]; then',
+        '      mv -fT "$UNIT_BAK" "$DROP_IN_FILE" || true',
+        '    elif [ "$HAD_DROP_IN" -eq 0 ]; then',
+        '      rm -f -- "$DROP_IN_FILE" || true',
+        '    fi',
+        '    systemctl daemon-reload >/dev/null 2>&1 || true',
+        '  else',
+        '    [ -n "$UNIT_BAK" ] && rm -f -- "$UNIT_BAK" || true',
+        '  fi',
+        '}',
+        'trap restore_drop_in_on_error EXIT',
         'printf \'%s\\n\' "[Service]" "WorkingDirectory=$WORK_DIR" "ExecStart=" "ExecStart=$EXEC_START" > "$UNIT_TMP"',
         'chmod 0644 "$UNIT_TMP"',
-        'mv -fT "$UNIT_TMP" "$DROP_IN_DIR/90-release.conf"',
-        'trap - EXIT',
+        'mv -fT "$UNIT_TMP" "$DROP_IN_FILE"',
         'systemctl daemon-reload',
         f'LOADED_EXEC_START=$(systemctl show --property=ExecStart --value {SERVICE_NAME})',
         'case "$LOADED_EXEC_START" in',
@@ -317,6 +338,8 @@ def build_service_restart_command():
         '  echo "Unexpected systemd WorkingDirectory: $LOADED_WORK_DIR" >&2; exit 1',
         'fi',
         f'systemctl restart {SERVICE_NAME}',
+        'trap - EXIT',
+        '[ -n "$UNIT_BAK" ] && rm -f -- "$UNIT_BAK" || true',
     ])
 
 
@@ -465,30 +488,50 @@ def deploy_and_verify(release_tag, remote_release_dir, expected_manifest=None):
     # Post-deployment health verification over 15 seconds
     print("[*] Monitoring service post-deployment health (15s multi-check)...")
     recent_logs = ""
+    mqtt_ready = False
+    rolled_back = False
     since_arg = f"--since @{since_ts}" if since_ts.isdigit() else "-n 50"
-    for check_sec in (3, 6, 6):
-        time.sleep(check_sec)
-        status_res = run_ssh("systemctl is-active pc-control-bot.service", check=False)
-        is_active = status_res.stdout.strip()
-        print(f"  -> Service is-active check (+{check_sec}s): {is_active}")
+    try:
+        for check_sec in (3, 6, 6):
+            time.sleep(check_sec)
+            status_res = run_ssh("systemctl is-active pc-control-bot.service", check=False)
+            is_active = status_res.stdout.strip()
+            print(f"  -> Service is-active check (+{check_sec}s): {is_active}")
 
-        if is_active != "active":
-            print("[!] Health check FAILED: service is not active.")
-            rollback_to_previous(target_release=prev_tag or None)
-            raise RuntimeError(f"Deployment failed post-check: service is {is_active}")
+            if is_active != "active":
+                print("[!] Health check FAILED: service is not active.")
+                rolled_back = True
+                rollback_to_previous(target_release=prev_tag or None)
+                raise RuntimeError(f"Deployment failed post-check: service is {is_active}")
 
-        logs_res = run_ssh(f"journalctl -u pc-control-bot.service {since_arg} -n 50 --no-pager", check=False)
-        recent_logs = logs_res.stdout
+            logs_res = run_ssh(f"journalctl -u pc-control-bot.service {since_arg} -n 50 --no-pager", check=False)
+            recent_logs = logs_res.stdout
 
-        if "Traceback (most recent call last):" in recent_logs:
-            print(f"  -> Recent journal logs:\n{recent_logs}")
-            print("[!] Health check FAILED: Traceback found in service logs!")
-            rollback_to_previous(target_release=prev_tag or None)
-            raise RuntimeError("Deployment failed post-check: Traceback detected in service logs")
+            if "Traceback (most recent call last):" in recent_logs:
+                print(f"  -> Recent journal logs:\n{recent_logs}")
+                print("[!] Health check FAILED: Traceback found in service logs!")
+                rolled_back = True
+                rollback_to_previous(target_release=prev_tag or None)
+                raise RuntimeError("Deployment failed post-check: Traceback detected in service logs")
+
+            if "MQTT connected successfully" in recent_logs:
+                mqtt_ready = True
+    except Exception as check_err:
+        if rolled_back:
+            raise
+        print(f"[!] Health verification aborted due to SSH/check error: {check_err}")
+        rollback_to_previous(target_release=prev_tag or None)
+        raise RuntimeError(f"Deployment failed post-check: {check_err}") from check_err
 
     print(f"  -> Recent journal logs (verified):\n{recent_logs}")
 
-    print(f"\n[SUCCESS] Release {release_tag} successfully deployed and verified!")
+    if mqtt_ready:
+        print(f"\n[SUCCESS] Release {release_tag} successfully deployed and verified!")
+    else:
+        print(
+            f"\n[WARN] Release {release_tag}: process is active, "
+            "but MQTT readiness was NOT confirmed within verification window."
+        )
 
 
 def diff_remote():
@@ -524,24 +567,28 @@ def diff_remote():
 
 def pull_remote():
     print("[*] Pulling latest code from VDS production into local vds_bot/...")
+    downloaded = {}
     failed = []
     for filename in MANIFEST_FILES:
         res = run_ssh(f"cat {shlex.quote(f'{REMOTE_CURRENT}/{filename}')}", check=False)
         if res.returncode == 0 and res.stdout is not None:
-            local_path = release_source(filename)
-            local_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp_path = local_path.with_name(f".{local_path.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
-            try:
-                tmp_path.write_bytes(res.stdout.replace("\r\n", "\n").encode("utf-8"))
-                tmp_path.replace(local_path)
-            finally:
-                tmp_path.unlink(missing_ok=True)
-            print(f"  -> Updated local {filename}")
+            downloaded[filename] = res.stdout.replace("\r\n", "\n").encode("utf-8")
         else:
             failed.append(filename)
             print(f"  [!] Failed to fetch remote {filename} (exit={res.returncode})")
     if failed:
-        raise RuntimeError(f"Pull incomplete; failed files: {', '.join(failed)}")
+        raise RuntimeError(f"Pull aborted before writing local files; failed: {', '.join(failed)}")
+
+    for filename, payload_bytes in downloaded.items():
+        local_path = release_source(filename)
+        local_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = local_path.with_name(f".{local_path.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
+        try:
+            tmp_path.write_bytes(payload_bytes)
+            tmp_path.replace(local_path)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+        print(f"  -> Updated local {filename}")
     print("[✓] Local vds_bot/ successfully updated from VDS.")
 
 

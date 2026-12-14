@@ -5,6 +5,7 @@ Script to send the adaptive custom emoji preview test bench to the user's Telegr
 import html
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -36,6 +37,10 @@ FALLBACK_CHARS = {
     "disk": "💽", "network": "📡", "lock": "🔒", "light": "💡",
     "music": "🎵", "game": "🎮", "telegram": "✈️", "chrome": "🌐", "terminal": "⌨️"
 }
+
+
+def _sanitize_telegram_error(exc: Exception) -> str:
+    return re.sub(r"bot\d+:[A-Za-z0-9_-]+", "bot<REDACTED>", str(exc))
 
 
 def send_preview():
@@ -155,9 +160,14 @@ def send_preview():
         "reply_markup": reply_markup
     }
 
-    resp = requests.post(url, json=payload, timeout=20)
-    resp.raise_for_status()
-    res = resp.json()
+    try:
+        resp = requests.post(url, json=payload, timeout=20)
+        resp.raise_for_status()
+        res = resp.json()
+    except requests.RequestException as exc:
+        raise SystemExit(f"Telegram request failed: {_sanitize_telegram_error(exc)}") from None
+    except ValueError as exc:
+        raise SystemExit(f"Invalid Telegram JSON response: {exc}") from None
     if res.get("ok"):
         print(f"SUCCESS: Preview message sent to user {user_id}! (Message ID: {res['result']['message_id']})")
     else:

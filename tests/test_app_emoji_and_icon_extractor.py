@@ -266,3 +266,24 @@ def test_app_emoji_manager_handles_none_exe_and_corrupt_cache(tmp_path, monkeypa
     mgr = AppEmojiManager(token="tok", user_id=123)
     assert mgr.cache == {}
     assert mgr.notify_app_opened("C:\\missing.exe", None) is None
+
+
+def test_icon_utility_scripts_redact_bot_token_in_network_errors(monkeypatch):
+    import pytest
+    import requests
+
+    from scripts import send_emoji_preview, unify_w1bbex_icons
+
+    secret_token = "123456:ABC-SecretBotToken"
+    err = requests.RequestException(f"HTTPSConnectionPool for url: https://api.telegram.org/bot{secret_token}/getStickerSet")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(unify_w1bbex_icons.requests, "get", lambda *_a, **_kw: (_ for _ in ()).throw(err))
+        with pytest.raises(RuntimeError) as exc_info:
+            unify_w1bbex_icons._tg_call(unify_w1bbex_icons.requests.get, f"https://api.telegram.org/bot{secret_token}/getStickerSet")
+        assert secret_token not in str(exc_info.value)
+        assert "bot<REDACTED>" in str(exc_info.value)
+
+    sanitized = send_emoji_preview._sanitize_telegram_error(err)
+    assert secret_token not in sanitized
+    assert "bot<REDACTED>" in sanitized

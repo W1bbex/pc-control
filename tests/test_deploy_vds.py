@@ -389,3 +389,53 @@ def test_deploy_and_verify_verifies_production_hashes_and_rolls_back_on_mismatch
 
     mock_verify.assert_called_once_with(f"{deploy_vds.REMOTE_BASE}/current", manifest, check_manifest_file=False)
     mock_rollback.assert_called_once_with(target_release="20261206-050000")
+
+
+def test_deploy_vds_skips_retry_on_remote_exit_1_and_aborts_pull_atomically(tmp_path, monkeypatch):
+    monkeypatch.setattr(deploy_vds, "LOCAL_DIR", tmp_path)
+    monkeypatch.setattr(deploy_vds, "MANIFEST_FILES", ["a.py", "b.py"])
+
+    # Remote exit code 1 (non-transport) must NOT trigger -b bind_ip retry
+    cmd_fail = MagicMock(returncode=1, stdout=b"", stderr=b"remote command error")
+    with patch.object(deploy_vds.subprocess, "run", return_value=cmd_fail) as mock_run, \
+         patch.object(deploy_vds, "get_bind_ip", return_value="192.168.1.10"):
+        res = deploy_vds.run_ssh("false", check=False)
+        assert res.returncode == 1
+        assert mock_run.call_count == 1
+
+    # Partial failure during pull_remote must leave existing local files untouched
+    (tmp_path / "a.py").write_text("local_v1", encoding="utf-8")
+    (tmp_path / "b.py").write_text("local_v1", encoding="utf-8")
+    responses = [MagicMock(returncode=0, stdout="remote_v2"), MagicMock(returncode=1, stdout="")]
+    with patch.object(deploy_vds, "run_ssh", side_effect=responses):
+        with pytest.raises(RuntimeError, match="Pull aborted"):
+            deploy_vds.pull_remote()
+    assert (tmp_path / "a.py").read_text(encoding="utf-8") == "local_v1"
+    assert (tmp_path / "b.py").read_text(encoding="utf-8") == "local_v1"
+
+
+def test_deploy_vds_unique_stage_dir_and_rollback_on_post_check_ssh_timeout(capsys):
+    tags = []
+    with patch.object(deploy_vds, "compute_manifest", return_value={"files": {}}), \
+         patch.object(deploy_vds, "MANIFEST_FILES", []), \
+         patch.object(deploy_vds, "run_ssh", return_value=MagicMock(returncode=0, stdout="", stderr="")):
+        t1, d1, _ = deploy_vds.stage_release()
+        t2, d2, _ = deploy_vds.stage_release()
+        tags.extend([t1, t2])
+        assert d1 != d2
+
+    def fake_ssh(cmd, **_kwargs):
+        if "current_release" in cmd and "set -e" not in cmd:
+            return MagicMock(stdout="20261206-050000\n", stderr="")
+        if "DEPLOY_START_TS=" in cmd:
+            return MagicMock(stdout="DEPLOY_START_TS=1700000000\n", stderr="")
+        if "systemctl is-active" in cmd:
+            raise RuntimeError("SSH timeout during post-check")
+        return MagicMock(stdout="", stderr="")
+
+    with patch.object(deploy_vds, "run_ssh", side_effect=fake_ssh), \
+         patch.object(deploy_vds, "rollback_to_previous", return_value=True) as mock_rb, \
+         patch.object(deploy_vds.time, "sleep"):
+        with pytest.raises(RuntimeError, match="post-check"):
+            deploy_vds.deploy_and_verify("20261207-040000", "/opt/pc-control-bot/releases/20261207-040000")
+    mock_rb.assert_called_once_with(target_release="20261206-050000")

@@ -137,8 +137,13 @@ pc-control/
 
 ### 2. Координатор на Linux VDS
 
-1. Скопируйте шаблоны окружения и сервиса: [`vds_bot/pc-control-bot.env.example`](./vds_bot/pc-control-bot.env.example) и [`vds_bot/pc-control-bot.service`](./vds_bot/pc-control-bot.service).
-2. В каталоге `/opt/pc-control-bot` создайте окружение `venv` и установите зависимости из [`vds_bot/requirements.txt`](./vds_bot/requirements.txt), размещённого в каталоге развёртывания как `requirements.txt`.
+1. Создайте системную учётную запись и каталог состояния:
+   ```bash
+   sudo useradd --system --no-create-home --shell /usr/sbin/nologin pccontrol || true
+   sudo install -d -o pccontrol -g pccontrol -m 0750 /var/lib/pc-control-bot
+   ```
+2. Скопируйте шаблоны окружения и сервиса: [`vds_bot/pc-control-bot.env.example`](./vds_bot/pc-control-bot.env.example) и [`vds_bot/pc-control-bot.service`](./vds_bot/pc-control-bot.service) (unit использует `StateDirectory=pc-control-bot`).
+3. В каталоге `/opt/pc-control-bot` создайте окружение `venv` и установите зависимости из [`vds_bot/requirements.txt`](./vds_bot/requirements.txt), размещённого в каталоге развёртывания как `requirements.txt`.
    ```bash
    python3 -m venv venv
    venv/bin/pip install -r requirements.txt
