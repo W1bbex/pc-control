@@ -79,6 +79,11 @@ bool saveLedConfig() {
   return ok;
 }
 
+void restoreLedConfigBuffer(const LedConfig& prevLed) {
+  ledConfig = prevLed;
+  EEPROM.put(EEPROM_LED_OFFSET, ledConfig);
+}
+
 void loadLedConfig() {
   EEPROM.get(EEPROM_LED_OFFSET, ledConfig);
   if (ledConfig.magic != LED_CONFIG_MAGIC ||
@@ -109,7 +114,7 @@ bool handleLedCommand(const String& action, const String& id, const String& valu
     LedConfig prevLed = ledConfig;
     ledConfig.enabled = 1;
     if (!saveLedConfig()) {
-      ledConfig = prevLed;
+      restoreLedConfigBuffer(prevLed);
       publishAck(id, "eeprom_commit_failed");
       return true;
     }
@@ -123,7 +128,7 @@ bool handleLedCommand(const String& action, const String& id, const String& valu
     LedConfig prevLed = ledConfig;
     ledConfig.enabled = 0;
     if (!saveLedConfig()) {
-      ledConfig = prevLed;
+      restoreLedConfigBuffer(prevLed);
       publishAck(id, "eeprom_commit_failed");
       return true;
     }
@@ -142,13 +147,15 @@ bool handleLedCommand(const String& action, const String& id, const String& valu
     LedConfig prevLed = ledConfig;
     ledConfig.brightness = b;
     if (!saveLedConfig()) {
-      ledConfig = prevLed;
+      restoreLedConfigBuffer(prevLed);
       publishAck(id, "eeprom_commit_failed");
       return true;
     }
     argbBrightness = b;
     if (b == 0) {
-      setArgbOff();
+      // Blank pixels without clearing argbEnabled so raising brightness restores light.
+      strip.clear();
+      strip.show();
     } else if (argbEnabled) {
       setArgbOn();
     }
@@ -179,7 +186,7 @@ bool handleLedCommand(const String& action, const String& id, const String& valu
     ledConfig.b = b;
     ledConfig.enabled = 1;
     if (!saveLedConfig()) {
-      ledConfig = prevLed;
+      restoreLedConfigBuffer(prevLed);
       publishAck(id, "eeprom_commit_failed");
       return true;
     }

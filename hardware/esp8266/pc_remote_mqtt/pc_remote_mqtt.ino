@@ -3,6 +3,7 @@
 #include <PubSubClient.h>
 #include <time.h>
 #include <EEPROM.h>
+#include <Ticker.h>
 #include <stddef.h>
 
 #include "certs.h"
@@ -149,29 +150,45 @@ unsigned long lastMqttAttemptMs = 0;
 static unsigned long lastWifiAttemptMs = 0;
 unsigned long lastRelayPressMs = 0;
 bool relayHasPressed = false;
-unsigned long relayOnUntilMs = 0;
-bool relayActive = false;
+volatile unsigned long relayOnUntilMs = 0;
+volatile bool relayActive = false;
+Ticker relayOffTicker;
 
 #include "network_diagnostics.h"
 #include "led_control.h"
 
-void relayOff() {
+void relayOffHardware() {
   digitalWrite(RELAY_PIN, RELAY_OFF);
   relayActive = false;
   relayOnUntilMs = 0;
 }
 
-void pressRelay() {
-  digitalWrite(RELAY_PIN, RELAY_ON);
-  relayOnUntilMs = millis() + RELAY_PRESS_MS;
-  relayActive = true;
+void relayOff() {
+  relayOffTicker.detach();
+  relayOffHardware();
 }
 
-void forcePowerOff() {
-  digitalWrite(RELAY_PIN, RELAY_ON);
-  relayOnUntilMs = millis() + RELAY_FORCE_OFF_MS;
+bool startRelayPulse(const unsigned long durationMs, const bool turnOffArgb = false) {
+  if (relayActive) {
+    return false;
+  }
+  relayOffTicker.detach();
   relayActive = true;
-  setArgbOff();
+  relayOnUntilMs = millis() + durationMs;
+  digitalWrite(RELAY_PIN, RELAY_ON);
+  if (turnOffArgb) {
+    setArgbOff();
+  }
+  relayOffTicker.once_ms(durationMs, relayOffHardware);
+  return true;
+}
+
+bool pressRelay() {
+  return startRelayPulse(RELAY_PRESS_MS, false);
+}
+
+bool forcePowerOff() {
+  return startRelayPulse(RELAY_FORCE_OFF_MS, true);
 }
 
 #include "physical_button.h"
@@ -182,15 +199,16 @@ void publishHeartbeat() {
   if (!mqtt.connected()) return;
   const time_t now = time(nullptr);
   const char* pbtnMode = physicalButtonModeName();
+  const char* pbtnLocked = (physicalConfigValid && physicalConfig.locked) ? "true" : "false";
 
-  char payload[384];
+  char payload[420];
   snprintf(
     payload,
     sizeof(payload),
     "{\"state\":\"online\",\"ts\":%ld,\"boot_id\":\"%s\",\"version\":\"2.1\","
-    "\"uptime_ms\":%lu,\"heap\":%u,\"max_block\":%u,\"rssi\":%d,\"pbtn_mode\":\"%s\"}",
+    "\"uptime_ms\":%lu,\"heap\":%u,\"max_block\":%u,\"rssi\":%d,\"pbtn_mode\":\"%s\",\"pbtn_locked\":%s}",
     (now >= 1700000000) ? (long)now : 0L,
-    espBootId.c_str(), millis(), ESP.getFreeHeap(), ESP.getMaxFreeBlockSize(), WiFi.RSSI(), pbtnMode
+    espBootId.c_str(), millis(), ESP.getFreeHeap(), ESP.getMaxFreeBlockSize(), WiFi.RSSI(), pbtnMode, pbtnLocked
   );
   if (!mqtt.publish(TOPIC_ESP_STATUS, payload, true)) {
     recordNetworkFailure("heartbeat_publish_failed", mqtt.state());
@@ -259,22 +277,25 @@ void onMqttMessage(char* topic, byte* bytes, unsigned int length) {
   }
 
   const unsigned long nowMs = millis();
+  if (relayActive) {
+    publishAck(id, "busy");
+    return;
+  }
   if (relayHasPressed && nowMs - lastRelayPressMs < RELAY_COOLDOWN_MS) {
     publishAck(id, "cooldown");
     return;
   }
 
+  const bool isForceOff = (action == "FORCE_OFF");
+  const bool started = isForceOff ? forcePowerOff() : pressRelay();
+  if (!started) {
+    publishAck(id, "busy");
+    return;
+  }
   rememberCommandId(id);
   lastRelayPressMs = nowMs;
   relayHasPressed = true;
-
-  if (action == "FORCE_OFF") {
-    Serial.println("RELAY: emergency hold 5000 ms");
-    forcePowerOff();
-  } else {
-    Serial.println("RELAY: press 500 ms");
-    pressRelay();
-  }
+  Serial.println(isForceOff ? "RELAY: emergency hold 5000 ms" : "RELAY: press 500 ms");
   publishAck(id, "executed");
 }
 
@@ -359,6 +380,12 @@ void connectMqtt() {
     secureClient.stop();
     return;
   }
+  mqtt.loop();
+  if (!mqtt.connected()) {
+    recordNetworkFailure("subscribe_disconnected", mqtt.state());
+    secureClient.stop();
+    return;
+  }
   char connectionDetail[100];
   snprintf(connectionDetail, sizeof(connectionDetail), "connect_ms=%lu ip=%s", millis() - nowMs, brokerIp.toString().c_str());
   networkDiagnostics.record("mqtt_connected", connectionDetail);
@@ -433,21 +460,23 @@ void loop() {
     setArgbOn();
   }
 
-  if (WiFi.status() != WL_CONNECTED) {
-    if (nowMs - lastWifiAttemptMs >= 15000) {
-      lastWifiAttemptMs = nowMs;
-      Serial.println("Wi-Fi reconnecting...");
-      WiFi.reconnect();
-    }
-  } else {
-    if (!mqtt.connected()) {
-      if (!relayActive) connectMqtt();
+  if (!relayActive) {
+    if (WiFi.status() != WL_CONNECTED) {
+      if (nowMs - lastWifiAttemptMs >= 15000) {
+        lastWifiAttemptMs = nowMs;
+        Serial.println("Wi-Fi reconnecting...");
+        WiFi.reconnect();
+      }
     } else {
-      if (!mqtt.loop()) recordNetworkFailure("mqtt_loop_failed", mqtt.state());
+      if (!mqtt.connected()) {
+        connectMqtt();
+      } else {
+        if (!mqtt.loop()) recordNetworkFailure("mqtt_loop_failed", mqtt.state());
 
-      if (nowMs - lastHeartbeatMs >= HEARTBEAT_INTERVAL_MS) {
-        lastHeartbeatMs = nowMs;
-        publishHeartbeat();
+        if (nowMs - lastHeartbeatMs >= HEARTBEAT_INTERVAL_MS) {
+          lastHeartbeatMs = nowMs;
+          publishHeartbeat();
+        }
       }
     }
   }

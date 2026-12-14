@@ -97,6 +97,12 @@ bool savePhysicalConfig() {
   return ok;
 }
 
+void restorePhysicalConfigBuffer(const PhysicalConfig& prevConfig, const bool prevValid) {
+  physicalConfig = prevConfig;
+  physicalConfigValid = prevValid;
+  EEPROM.put(0, physicalConfig);
+}
+
 bool loadPhysicalConfig() {
   EEPROM.get(0, physicalConfig);
   const bool validHeader = (physicalConfig.magic == PHYSICAL_CONFIG_MAGIC) &&
@@ -204,10 +210,11 @@ void processPhysicalSymbol(const char symbol, const unsigned long evtTime) {
         physicalConfig.failedAttempts = 0;
         savePhysicalConfig();
       }
-      lastRelayPressMs = nowMs;
-      relayHasPressed = true;
-      publishPhysicalEvent("one_click");
-      pressRelay();
+      if (pressRelay()) {
+        lastRelayPressMs = nowMs;
+        relayHasPressed = true;
+        publishPhysicalEvent("one_click");
+      }
     }
     return;
   }
@@ -281,13 +288,19 @@ void updatePhysicalAttempt() {
   }
 
   if (physicalSuccessPending && nowMs - lastPhysicalEventMs >= SUCCESS_QUIET_MS) {
+    if (relayActive || (relayHasPressed && nowMs - lastRelayPressMs < RELAY_COOLDOWN_MS)) {
+      return;
+    }
     resetPhysicalAttempt();
     if (physicalConfig.failedAttempts != 0) {
       physicalConfig.failedAttempts = 0;
       savePhysicalConfig();
     }
-    publishPhysicalEvent("success");
-    pressRelay();
+    if (pressRelay()) {
+      lastRelayPressMs = nowMs;
+      relayHasPressed = true;
+      publishPhysicalEvent("success");
+    }
   } else if (attemptLength > 0 && !physicalSuccessPending && nowMs - lastPhysicalEventMs >= ATTEMPT_QUIET_MS) {
     failPhysicalAttempt();
   }
@@ -365,8 +378,7 @@ void commitPhysicalConfigMode(const String& id, uint8_t mode, const char* passwo
   physicalConfig.locked = 0;
   physicalConfig.buttonMode = mode;
   if (!savePhysicalConfig()) {
-    physicalConfig = prevConfig;
-    physicalConfigValid = prevValid;
+    restorePhysicalConfigBuffer(prevConfig, prevValid);
     publishAck(id, "eeprom_commit_failed");
     return;
   }
@@ -411,7 +423,7 @@ bool handlePhysicalCommand(const String& action, const String& id, const String&
     physicalConfig.failedAttempts = 0;
     physicalConfig.locked = 0;
     if (!savePhysicalConfig()) {
-      physicalConfig = prevConfig;
+      restorePhysicalConfigBuffer(prevConfig, physicalConfigValid);
       publishAck(id, "eeprom_commit_failed");
       return true;
     }
