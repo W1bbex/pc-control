@@ -1,11 +1,12 @@
 """Shared runtime paths, environment loading, boot time, and safety constants for Windows agents."""
 
+import json
 import logging
 import os
 import threading
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, Optional
 
 import psutil
 
@@ -81,6 +82,19 @@ def ensure_env_loaded(path: Optional[Path] = None) -> bool:
         load_env_file(BASE_DIR / ".env")
         _ENV_LOADED = True
         return True
+
+
+def load_json_config_file(path: Path) -> Dict[str, Any]:
+    """Load a JSON object configuration file accepting optional UTF-8 BOM."""
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ValueError(f"Failed reading configuration file {path}: {exc}") from exc
+    try:
+        raw = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid JSON in configuration file {path}: {exc}") from exc
+    return raw if isinstance(raw, dict) else {}
 
 
 def resolve_state_path(filename: str, *, require_data_dir: bool = False) -> Path:

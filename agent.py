@@ -30,6 +30,7 @@ from core.app_emoji_manager import AppEmojiManager
 from core.atomic_files import write_json_atomic
 from core.command_auth import validate_hmac_configuration
 from core.mqtt_fallback import MqttClientWithIpFallback, patch_paho_sockpair
+from core.runtime_config import load_json_config_file
 from core.stealth_guard import StealthManager
 from desktop.action_dispatcher import ActionDispatcherMixin
 from desktop.constants import (
@@ -90,8 +91,7 @@ def load_agent_config(path: Path = CONFIG_PATH) -> dict:
     ensure_env_loaded()
     if not path.exists():
         return {}
-    raw = json.loads(path.read_text(encoding="utf-8"))
-    config = raw if isinstance(raw, dict) else {}
+    config = load_json_config_file(path)
 
     for env_key, section, cfg_key in (
         ("MQTT_HOST", "mqtt", "host"),
@@ -269,7 +269,11 @@ class PCControlAgent(
         self.setup_mqtt_client()
 
     def __init__(self):
-        self.config = load_agent_config(CONFIG_PATH)
+        try:
+            self.config = load_agent_config(CONFIG_PATH)
+        except ValueError as err:
+            LOG.error("%s", err)
+            sys.exit(1)
         telegram_token, telegram_user_id = self._validate_runtime_config()
         self._init_runtime_state()
         self._init_subsystems(telegram_token, telegram_user_id)
@@ -478,10 +482,10 @@ class PCControlAgent(
         return connect_mqtt_with_retry(self, max_attempts=max_attempts, timeout_per_attempt=timeout_per_attempt)
 
     def _start_shutdown_watcher(self):
-        def _on_shutdown():
-            self._shutdown_detected = True
+        def _on_shutdown(is_logoff: bool = False):
+            self._shutdown_detected = not is_logoff
             publish_agent_shutdown_notice(
-                self, cmd_id_prefix="agent-shutdown", wait_sleep_sec=0.3, include_graceful=True,
+                self, cmd_id_prefix="agent-shutdown", wait_sleep_sec=0.3, include_graceful=not is_logoff,
             )
             self.stop_event.set()
 
@@ -504,12 +508,7 @@ class PCControlAgent(
         psutil.cpu_percent(interval=None)
 
     def _stop_pre_connect_services(self):
-        self.sensor_helper.stop()
-        self.media_manager.stop()
-        self._shutdown_action_executor()
-        self._shutdown_aux_executor()
-        if self.activity_tracker:
-            self.activity_tracker.stop()
+        self._stop_background_services()
 
     def _run_main_loop_iteration(self, interval, next_telemetry):
         self.ensure_mqtt_connection()
@@ -575,17 +574,18 @@ class PCControlAgent(
             LOG.debug("Activity DB close failed: %s", exc)
 
     def run(self):
-        self._start_background_services()
-
-        if not self.connect_with_retry():
-            self._stop_pre_connect_services()
-            return
-        self.mqtt.loop_start()
-
-        interval = max(5, int(self.config.get("telemetry_interval_seconds", 10)))
-        next_telemetry = 0.0
-
+        connected = False
         try:
+            self._start_background_services()
+
+            if not self.connect_with_retry():
+                return
+            connected = True
+            self.mqtt.loop_start()
+
+            interval = max(5, int(self.config.get("telemetry_interval_seconds", 10)))
+            next_telemetry = 0.0
+
             while not self.stop_event.is_set():
                 try:
                     next_telemetry = self._run_main_loop_iteration(interval, next_telemetry)
@@ -594,8 +594,9 @@ class PCControlAgent(
                     self.stop_event.wait(2)
         finally:
             self.stop_event.set()
-            self._flush_active_activity_session()
-            self._publish_exit_notifications()
+            if connected:
+                self._flush_active_activity_session()
+                self._publish_exit_notifications()
             self._stop_background_services()
 
 

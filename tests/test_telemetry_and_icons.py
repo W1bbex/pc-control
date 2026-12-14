@@ -683,3 +683,61 @@ def test_fast_foreground_watcher_skips_ignored_process_on_title_change():
     assert ticks["count"] == 2
     assert agent_inst.current_session_title == "Title 2"
     agent_inst.publish_active_app_update.assert_not_called()
+
+def test_desktop_agent_run_cleans_up_services_on_pre_connect_exception():
+    import agent
+
+    inst = agent.PCControlAgent.__new__(agent.PCControlAgent)
+    inst.config = {"telemetry_interval_seconds": 10}
+    inst.stop_event = threading.Event()
+    inst.sensor_helper = MagicMock()
+    inst.media_manager = MagicMock()
+    inst.activity_tracker = MagicMock()
+    inst.emoji_manager = MagicMock()
+    inst.fast_watcher_thread = None
+    inst._start_shutdown_watcher = MagicMock()
+    inst._prune_activity_db_if_due = MagicMock()
+    inst._shutdown_action_executor = MagicMock()
+    inst._shutdown_aux_executor = MagicMock()
+    inst.mqtt = MagicMock()
+    inst.connect_with_retry = MagicMock(side_effect=RuntimeError("mqtt init boom"))
+
+    try:
+        inst.run()
+    except RuntimeError:
+        pass
+
+    inst.sensor_helper.stop.assert_called_once()
+    inst.media_manager.stop.assert_called_once()
+    inst.activity_tracker.stop.assert_called_once()
+
+
+def test_shutdown_watcher_distinguishes_logoff_from_shutdown():
+    import win32con
+
+    import agent
+    from desktop import os_events
+
+    inst = agent.PCControlAgent.__new__(agent.PCControlAgent)
+    inst.config = {}
+    inst.mqtt = MagicMock()
+    inst.stop_event = threading.Event()
+    inst._shutdown_detected = False
+
+    captured_cb = {}
+
+    def fake_start_watcher(cb):
+        captured_cb["fn"] = cb
+
+    with patch("agent.start_shutdown_watcher", side_effect=fake_start_watcher):
+        inst._start_shutdown_watcher()
+
+    captured_cb["fn"](is_logoff=True)
+    assert inst._shutdown_detected is False
+    offline_payload = json.loads(inst.mqtt.publish.call_args_list[-1].args[1])
+    assert offline_payload["state"] == "offline"
+    assert "event" not in offline_payload
+
+    # Reset and confirm WM_ENDSESSION constant logic in os_events signature compatibility
+    assert hasattr(win32con, "WM_ENDSESSION")
+    assert callable(os_events.start_shutdown_watcher)

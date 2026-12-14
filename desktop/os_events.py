@@ -65,8 +65,10 @@ def capture_desktop_screenshot(
     return payload, meta
 
 
-def start_shutdown_watcher(on_shutdown_callback: Callable[[], None]) -> None:
+def start_shutdown_watcher(on_shutdown_callback: Callable[..., None]) -> None:
     """Spawns a daemon thread running a hidden Win32 window message loop to capture WM_ENDSESSION."""
+    endsession_logoff = 0x80000000
+
     def _watcher():
         try:
             import win32con
@@ -78,9 +80,18 @@ def start_shutdown_watcher(on_shutdown_callback: Callable[[], None]) -> None:
                 if msg == win32con.WM_ENDSESSION:
                     if not wparam:
                         return 0
-                    LOG.info("Windows shutdown/logoff confirmed via WM_ENDSESSION (msg=0x%x, lparam=0x%x)", msg, lparam)
+                    is_logoff = bool(int(lparam) & endsession_logoff)
+                    LOG.info(
+                        "Windows session/system end confirmed via WM_ENDSESSION (msg=0x%x, lparam=0x%x, logoff=%s)",
+                        msg,
+                        lparam,
+                        is_logoff,
+                    )
                     try:
-                        on_shutdown_callback()
+                        try:
+                            on_shutdown_callback(is_logoff=is_logoff)
+                        except TypeError:
+                            on_shutdown_callback()
                     except Exception:
                         LOG.exception("Error in shutdown callback")
                     return 0

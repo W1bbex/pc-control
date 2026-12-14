@@ -22,6 +22,7 @@ from core.agent_common import (
 )
 from core.command_auth import validate_hmac_configuration
 from core.mqtt_fallback import MqttClientWithIpFallback, patch_paho_sockpair
+from core.runtime_config import load_json_config_file
 from system.action_dispatcher import ActionDispatcher
 from system.command_history import (
     MAX_COMMAND_ID_LENGTH,
@@ -75,8 +76,11 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
         if not CONFIG_PATH.exists():
             LOG.error("Required configuration file not found: %s", CONFIG_PATH)
             sys.exit(1)
-        raw_cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-        self.config = raw_cfg if isinstance(raw_cfg, dict) else {}
+        try:
+            self.config = load_json_config_file(CONFIG_PATH)
+        except ValueError as err:
+            LOG.error("%s", err)
+            sys.exit(1)
 
         def _ensure_section(key: str) -> dict:
             sec = self.config.get(key)
@@ -397,6 +401,9 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
         if msg == win32con.WM_ENDSESSION:
             if not wparam:
                 LOG.info("Windows shutdown cancelled (WM_ENDSESSION with wparam=0, lparam=0x%x)", lparam)
+                return 0
+            if int(lparam) & 0x80000000:
+                LOG.info("Ignoring user session logoff in SystemAgent (WM_ENDSESSION lparam=0x%x)", lparam)
                 return 0
             LOG.info("Windows shutdown confirmed in SystemAgent via WM_ENDSESSION (wparam=%s, lparam=0x%x)", wparam, lparam)
             self._shutdown_detected = True

@@ -764,3 +764,43 @@ def test_hosts_update_preserves_sibling_hostnames_and_comments(tmp_path, monkeyp
     lines = hosts_file.read_text(encoding="utf-8").splitlines()
     assert lines[0] == "10.0.0.1 sibling.local # keep comment"
     assert lines[1] == "203.0.113.10 mqtt.example.test # pc-control direct"
+
+
+def test_load_agent_config_and_boot_agent_accept_utf8_bom(tmp_path, monkeypatch):
+    import agent as desktop_agent_mod
+    import boot_agent
+
+    bom_cfg = tmp_path / "bom_config.json"
+    bom_cfg.write_bytes(b'\xef\xbb\xbf{"mqtt": {"host": "bom.broker.local", "port": 1883}}')
+
+    monkeypatch.setattr(desktop_agent_mod, "ensure_env_loaded", lambda: None)
+    assert desktop_agent_mod.load_agent_config(bom_cfg)["mqtt"]["host"] == "bom.broker.local"
+
+    monkeypatch.setattr(boot_agent, "ensure_env_loaded", lambda: None)
+    monkeypatch.setattr(boot_agent, "validate_hmac_configuration", lambda: None)
+    monkeypatch.setattr(boot_agent, "CONFIG_PATH", bom_cfg)
+    sa = boot_agent.SystemAgent()
+    assert sa.config["mqtt"]["host"] == "bom.broker.local"
+
+
+def test_hosts_update_preserves_non_utf8_bytes_in_unrelated_lines(tmp_path, monkeypatch):
+    from system.process_manager import ProcessManagerMixin
+
+    hosts_dir = tmp_path / "System32" / "drivers" / "etc"
+    hosts_dir.mkdir(parents=True)
+    hosts_file = hosts_dir / "hosts"
+    cp1251_line = "# Комментарий в cp1251\r\n".encode("cp1251")
+    hosts_file.write_bytes(cp1251_line + b"127.0.0.1 localhost\r\n")
+
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    monkeypatch.setenv("API_HOSTS_IP", "203.0.113.20")
+    monkeypatch.setenv("API_HOSTS_DOMAIN", "mqtt.example.test")
+
+    pm = ProcessManagerMixin()
+    pm.config = {}
+    pm._ensure_hosts_mapping()
+
+    updated = hosts_file.read_bytes()
+    assert cp1251_line in updated
+    assert b"\xef\xbf\xbd" not in updated
+    assert b"203.0.113.20 mqtt.example.test # pc-control direct" in updated
