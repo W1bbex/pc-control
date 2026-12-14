@@ -3,7 +3,6 @@ import os
 import subprocess
 from pathlib import Path
 
-from core.atomic_files import write_text_atomic
 from core.process_utils import (
     get_top_processes,
     kill_process_by_name,
@@ -72,7 +71,7 @@ class ProcessManagerMixin:
             hosts_path = Path(sys_root) / "System32" / "drivers" / "etc" / "hosts"
             if not hosts_path.exists():
                 return
-            content = hosts_path.read_text(encoding="utf-8", errors="replace")
+            raw_bytes = hosts_path.read_bytes()
             target_domain = (
                 os.getenv("API_HOSTS_DOMAIN")
                 or self.config.get("api_hosts_domain")
@@ -82,12 +81,14 @@ class ProcessManagerMixin:
             if not target_domain or target_domain == "mqtt.example.com" or any(ch.isspace() for ch in target_domain):
                 return
 
-            lines = content.splitlines()
+            raw_lines = raw_bytes.splitlines()
+            eol = b"\r\n" if b"\r\n" in raw_bytes else b"\n"
             target_domain_l = target_domain.lower()
             found = False
             updated = False
-            for i, line in enumerate(lines):
-                raw_code, has_comment, comment_body = line.partition("#")
+            for i, line_bytes in enumerate(raw_lines):
+                line = line_bytes.decode("utf-8", errors="replace")
+                raw_code, _has_comment, _comment_body = line.partition("#")
                 code_part = raw_code.strip()
                 if not code_part:
                     continue
@@ -98,30 +99,31 @@ class ProcessManagerMixin:
                 if target_domain_l in aliases:
                     found = True
                     if parts[0] != target_ip:
-                        comment_suffix = f" # {comment_body.strip()}" if has_comment and comment_body.strip() else ""
+                        _raw_code_bytes, sep_bytes, raw_comment_bytes = line_bytes.partition(b"#")
+                        if sep_bytes and raw_comment_bytes.strip():
+                            comment_suffix_bytes = b" #" + raw_comment_bytes
+                        else:
+                            comment_suffix_bytes = b" # pc-control direct" if len(parts) == 2 else b""
                         if len(parts) == 2:
-                            lines[i] = f"{target_ip} {target_domain}{comment_suffix or ' # pc-control direct'}"
+                            raw_lines[i] = f"{target_ip} {target_domain}".encode("utf-8") + comment_suffix_bytes
                         else:
                             remaining_aliases = [alias for alias in parts[1:] if alias.lower() != target_domain_l]
-                            lines[i] = f"{parts[0]} {' '.join(remaining_aliases)}{comment_suffix}"
-                            lines.append(f"{target_ip} {target_domain} # pc-control direct")
+                            raw_lines[i] = f"{parts[0]} {' '.join(remaining_aliases)}".encode("utf-8") + comment_suffix_bytes
+                            raw_lines.append(f"{target_ip} {target_domain} # pc-control direct".encode("utf-8"))
                         updated = True
                     break
 
             if not found:
-                lines.append(f"{target_ip} {target_domain} # pc-control direct")
+                raw_lines.append(f"{target_ip} {target_domain} # pc-control direct".encode("utf-8"))
                 updated = True
 
             if updated:
-                content = "\n".join(lines) + "\n"
-                if hosts_path.exists():
-                    # Update existing hosts file in place to preserve Windows system DACLs/ACLs.
-                    with open(hosts_path, "w", encoding="utf-8") as f:
-                        f.write(content)
-                        f.flush()
-                        os.fsync(f.fileno())
-                else:
-                    write_text_atomic(hosts_path, content)
+                out_bytes = eol.join(raw_lines) + (eol if raw_lines else b"")
+                # Update existing hosts file in place to preserve Windows system DACLs/ACLs and non-UTF8 bytes.
+                with open(hosts_path, "wb") as f:
+                    f.write(out_bytes)
+                    f.flush()
+                    os.fsync(f.fileno())
                 LOG.info("Updated hosts file: %s -> %s", target_domain, target_ip)
         except Exception as e:
             LOG.warning("Could not verify/update hosts file: %s", e)

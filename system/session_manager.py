@@ -262,19 +262,24 @@ def _query_wts_session_flags(wtsapi32, session_id):
 
 
 def _find_logonui_in_session(kernel32, session_id):
+    saw_uncertain_logonui = False
     try:
         for p in psutil.process_iter(["name", "pid"]):
             try:
                 if (p.info.get("name") or "").lower() != "logonui.exe":
                     continue
                 psess = ctypes.c_uint32()
-                if kernel32.ProcessIdToSessionId(p.info["pid"], ctypes.byref(psess)) and psess.value == session_id:
-                    return True
+                if kernel32.ProcessIdToSessionId(p.info["pid"], ctypes.byref(psess)):
+                    if psess.value == session_id:
+                        return True
+                else:
+                    saw_uncertain_logonui = True
             except (psutil.NoSuchProcess, psutil.AccessDenied):
+                saw_uncertain_logonui = True
                 continue
     except Exception:
-        return False
-    return False
+        return None
+    return None if saw_uncertain_logonui else False
 
 
 def _classify_console_session(kernel32, session_id, connect_state, session_flags, input_desktop_accessible, err_desk):
@@ -286,8 +291,11 @@ def _classify_console_session(kernel32, session_id, connect_state, session_flags
         return "locked", "wts_session_flags_locked"
     if input_desktop_accessible:
         return "unlocked", "input_desktop_accessible"
-    if not _find_logonui_in_session(kernel32, session_id):
+    logonui_state = _find_logonui_in_session(kernel32, session_id)
+    if logonui_state is False:
         return "unlocked", "logonui_not_running"
+    if logonui_state is None:
+        return "unknown", f"logonui_check_failed(err={err_desk})"
     return "locked", f"input_desktop_denied(err={err_desk})"
 
 
@@ -420,4 +428,4 @@ def find_active_interactive_session_id():
     if fallback_sid is not None:
         return fallback_sid
 
-    return 1 if (sess_id in (0xFFFFFFFF, 0, -1)) else sess_id
+    return None if (sess_id in (0xFFFFFFFF, 0, -1)) else sess_id

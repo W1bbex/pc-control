@@ -106,11 +106,10 @@ function Test-ProtectedSystemPath {
         "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
     )
     $writeMask = (
-        [System.Security.AccessControl.FileSystemRights]::Write -bor
-        [System.Security.AccessControl.FileSystemRights]::Modify -bor
-        [System.Security.AccessControl.FileSystemRights]::FullControl -bor
         [System.Security.AccessControl.FileSystemRights]::WriteData -bor
         [System.Security.AccessControl.FileSystemRights]::AppendData -bor
+        [System.Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor
+        [System.Security.AccessControl.FileSystemRights]::WriteAttributes -bor
         [System.Security.AccessControl.FileSystemRights]::CreateFiles -bor
         [System.Security.AccessControl.FileSystemRights]::CreateDirectories -bor
         [System.Security.AccessControl.FileSystemRights]::Delete -bor
@@ -178,6 +177,23 @@ $settings = New-ScheduledTaskSettingsSet `
     -RestartInterval (New-TimeSpan -Minutes 1) `
     -Priority 1
 
+$sourcePyvenvCfg = Join-Path $sourceVenvDir "pyvenv.cfg"
+if (Test-Path -LiteralPath $sourcePyvenvCfg) {
+    $homeLine = Get-Content -LiteralPath $sourcePyvenvCfg | Where-Object { $_ -match '^\s*home\s*=' } | Select-Object -First 1
+    if ($homeLine) {
+        $basePythonHome = ($homeLine -split '=', 2)[1].Trim()
+        if ($basePythonHome -and (Test-Path -LiteralPath $basePythonHome)) {
+            Test-ProtectedSystemPath -Path $basePythonHome -WarnOnly | Out-Null
+        }
+    }
+}
+
+foreach ($existingProtected in @($systemInstallDir, $programDataDir)) {
+    if (Test-Path -LiteralPath $existingProtected) {
+        Test-ProtectedSystemPath -Path $existingProtected | Out-Null
+    }
+}
+
 foreach ($taskName in @(
     "PC Control System Agent",
     "PC Control Desktop Agent",
@@ -200,6 +216,24 @@ if (-not (Test-Path -LiteralPath $programDataDir)) {
 # Sensor snapshots written by SYSTEM collector must be readable (not writable) by the desktop agent.
 Set-ProtectedReadOnlyAcl -Path $programDataDir -IsDirectory -ReadSid $currentUserSid
 
+foreach ($privateDir in @((Join-Path $systemInstallDir "data"), (Join-Path $systemInstallDir "logs"))) {
+    if (-not (Test-Path -LiteralPath $privateDir)) {
+        New-Item -ItemType Directory -Force -Path $privateDir | Out-Null
+    }
+    Set-SystemAdminOnlyAcl -Path $privateDir -IsDirectory
+}
+foreach ($secretName in @(".env", "config.json")) {
+    $srcSecret = Join-Path $sourceDir $secretName
+    $dstSecret = Join-Path $systemInstallDir $secretName
+    if (Test-Path -LiteralPath $srcSecret) {
+        if (-not (Test-Path -LiteralPath $dstSecret)) {
+            New-Item -ItemType File -Path $dstSecret -Force | Out-Null
+        }
+        Set-SystemAdminOnlyAcl -Path $dstSecret
+        [System.IO.File]::WriteAllBytes($dstSecret, [System.IO.File]::ReadAllBytes($srcSecret))
+    }
+}
+
 Copy-Item -LiteralPath $sourceBootAgent -Destination $systemAgent -Force
 $systemScriptsDir = Join-Path $systemInstallDir "scripts"
 if (-not (Test-Path -LiteralPath $systemScriptsDir)) {
@@ -211,19 +245,6 @@ Sync-SystemSubtree -Source (Join-Path $sourceDir "core") -Destination (Join-Path
 Sync-SystemSubtree -Source (Join-Path $sourceDir "system") -Destination (Join-Path $systemInstallDir "system")
 Sync-SystemSubtree -Source $sourceHardwareDir -Destination $systemHardwareDir -ExcludeDirs @("esp8266", "__pycache__")
 Sync-SystemSubtree -Source $sourceVenvDir -Destination (Join-Path $systemInstallDir ".venv")
-
-foreach ($privateDir in @((Join-Path $systemInstallDir "data"), (Join-Path $systemInstallDir "logs"))) {
-    if (-not (Test-Path -LiteralPath $privateDir)) {
-        New-Item -ItemType Directory -Force -Path $privateDir | Out-Null
-    }
-}
-foreach ($secretName in @(".env", "config.json")) {
-    $srcSecret = Join-Path $sourceDir $secretName
-    $dstSecret = Join-Path $systemInstallDir $secretName
-    if (Test-Path -LiteralPath $srcSecret) {
-        Copy-Item -LiteralPath $srcSecret -Destination $dstSecret -Force
-    }
-}
 
 Set-ProtectedReadOnlyAcl -Path $systemInstallDir -IsDirectory
 foreach ($privateDir in @((Join-Path $systemInstallDir "data"), (Join-Path $systemInstallDir "logs"))) {

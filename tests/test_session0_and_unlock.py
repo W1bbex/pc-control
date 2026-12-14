@@ -56,23 +56,23 @@ def test_find_active_interactive_session_uses_valid_console_id():
         assert boot_agent.find_active_interactive_session_id() == 1
 
 
-def test_find_active_interactive_session_falls_back_to_session_1():
+def test_find_active_interactive_session_returns_none_when_unavailable():
     with patch("ctypes.windll.kernel32.WTSGetActiveConsoleSessionId", return_value=0), \
          patch("ctypes.windll.wtsapi32.WTSEnumerateSessionsW", return_value=False), \
          patch("boot_agent.active_console_session", return_value={"session_id": None}):
-        assert boot_agent.find_active_interactive_session_id() == 1
+        assert boot_agent.find_active_interactive_session_id() is None
 
 
 def test_find_active_interactive_session_handles_negative_and_all_ones():
     with patch("ctypes.windll.kernel32.WTSGetActiveConsoleSessionId", return_value=-1), \
          patch("ctypes.windll.wtsapi32.WTSEnumerateSessionsW", return_value=0), \
          patch("boot_agent.active_console_session", return_value={"session_id": None}):
-        assert boot_agent.find_active_interactive_session_id() == 1
+        assert boot_agent.find_active_interactive_session_id() is None
 
     with patch("ctypes.windll.kernel32.WTSGetActiveConsoleSessionId", return_value=0xFFFFFFFF), \
          patch("ctypes.windll.wtsapi32.WTSEnumerateSessionsW", return_value=0), \
          patch("boot_agent.active_console_session", return_value={"session_id": None}):
-        assert boot_agent.find_active_interactive_session_id() == 1
+        assert boot_agent.find_active_interactive_session_id() is None
 
 
 def test_boot_agent_wts_apis_declare_win64_argtypes():
@@ -422,8 +422,8 @@ def test_session_manager_logonui_failure_continues_search():
         "ctypes.windll.user32", mock_user32
     ), patch("psutil.process_iter", return_value=[mock_proc]):
         res = session_manager.active_console_session(ttl=0)
-        assert res["session"] == "unlocked"
-        assert res["source"] == "logonui_not_running"
+        assert res["session"] == "unknown"
+        assert "logonui_check_failed" in res["source"]
 
 def test_type_password_win32_ctypes_signatures_configured():
     """Verify scripts.type_password registers safe 64-bit ctypes argtypes and restypes."""
@@ -610,3 +610,43 @@ def test_sensor_readers_locate_program_data_snapshot(tmp_path, monkeypatch):
     assert HardwareMonitorMixin._find_sensor_snapshot() == snap
     helper = SensorHelper(tmp_path / "empty_desk" / "bin" / "AdminSensorCollector.exe")
     assert helper._find_admin_snapshot() == snap
+
+
+def test_system_lock_fails_safely_when_no_interactive_session(make_system_dispatcher):
+    disp = make_system_dispatcher(config={})
+    with patch("system.action_dispatcher.find_active_interactive_session_id", return_value=None):
+        disp.execute_action("cmd-lock-none", "lock", {})
+    cmd_id, status, payload = disp.acknowledge.call_args[0]
+    assert cmd_id == "cmd-lock-none"
+    assert status == "failed"
+    assert "No active interactive Windows session" in payload["error"]
+
+
+def test_system_agent_ignores_user_logoff_endsession_lparam():
+    import win32con
+
+    agent = boot_agent.SystemAgent.__new__(boot_agent.SystemAgent)
+    agent.stop_event = threading.Event()
+    agent._shutdown_detected = False
+    agent._turn_off_led_esp = MagicMock()
+    agent.mqtt = MagicMock()
+
+    assert agent._handle_shutdown_window_message(456, win32con.WM_ENDSESSION, 1, 0x80000000) == 0
+    assert agent._shutdown_detected is False
+    assert not agent.stop_event.is_set()
+    agent._turn_off_led_esp.assert_not_called()
+    agent.mqtt.publish.assert_not_called()
+
+
+def test_install_boot_agent_write_mask_allows_read_execute_and_protects_secrets_first():
+    script = (ROOT_DIR / "scripts" / "install" / "install_boot_agent.ps1").read_text(encoding="utf-8")
+    mask_start = script.index("$writeMask = (")
+    mask_block = script[mask_start : script.index(")", mask_start) + 1]
+    assert "FileSystemRights]::ReadAndExecute" not in mask_block
+    assert "FileSystemRights]::Modify" not in mask_block
+    assert "FileSystemRights]::FullControl" not in mask_block
+    assert "FileSystemRights]::Write -" not in mask_block
+
+    secret_idx = script.index("foreach ($secretName in @(\".env\", \"config.json\"))")
+    secret_snippet = script[secret_idx : secret_idx + 600]
+    assert secret_snippet.index("Set-SystemAdminOnlyAcl -Path $dstSecret") < secret_snippet.index("WriteAllBytes($dstSecret")
