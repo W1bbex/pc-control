@@ -475,9 +475,20 @@ def _handle_shutdown_schedule_confirm(app, data: str, chat_id: int, message_id: 
 
 def _handle_shutdown_schedule_cancel(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     with get_app_state_lock(app):
+        had_schedule = getattr(app, "scheduled_shutdown_ts", None) is not None or getattr(app, "shutdown_candidate_ts", None) is not None
+        already_dispatched = bool(not had_schedule and getattr(app, "pending_shutdown_cmd_id", None))
         app.scheduled_shutdown_ts = None
         app.shutdown_candidate_ts = None
         app._scheduled_shutdown_seq = getattr(app, "_scheduled_shutdown_seq", 0) + 1
+    if already_dispatched:
+        app.ui.answer_callback(callback_id, "Таймер уже сработал, команда выключения отправлена", alert=True)
+        app.ui.send_message(
+            chat_id,
+            "<b>⏳ Таймер уже сработал, команда выключения отправлена.</b>\n\nОтменить его через таймер больше нельзя.",
+            reply_markup=app.ui.shutdown_menu_markup(),
+            message_id=message_id,
+        )
+        return True
     saved = app.save_state()
     if saved is False:
         app.ui.answer_callback(callback_id, "Таймер отменён, но state.json не сохранился", alert=True)

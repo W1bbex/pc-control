@@ -78,11 +78,15 @@ def test_unlock_retry_launches_persisted_workspace_with_selected_vpn():
     )
 
 
-def test_power_flow_check_timeout_ignores_waiting_workspace_decision():
-    flow = PowerFlowManager(telegram_ui=MagicMock(), mqtt_gateway=MagicMock())
+def test_power_flow_check_timeout_expires_waiting_workspace_decision():
+    ui = MagicMock()
+    ui.back_button.side_effect = lambda target: {"inline_keyboard": [[{"text": "Back", "callback_data": target}]]}
+    flow = PowerFlowManager(telegram_ui=ui, mqtt_gateway=MagicMock())
     flow.stage = PowerFlowStage.WAITING_WORKSPACE_DECISION
+    flow.chat_id = 123
     flow.expires_at = time.time() - 100
-    assert flow.check_timeout(now=time.time()) is False
+    assert flow.check_timeout(now=time.time()) is True
+    assert flow.stage == PowerFlowStage.IDLE
 
 
 def test_reboot_waits_for_login_or_observed_disconnect(tmp_path, monkeypatch):
@@ -594,3 +598,93 @@ def test_cancel_workspace_warns_when_mqtt_publish_fails(tmp_path, monkeypatch):
     assert flow.workspace_cancelled is True
     sent_text = ui.send_message.call_args.args[1]
     assert "не доставлена" in sent_text.lower()
+
+
+def test_reboot_flow_ignores_mqtt_disconnect_and_same_boot_id(tmp_path, monkeypatch):
+    monkeypatch.setattr(power_flow_mod, "FLOW_STATE_PATH", tmp_path / "flow.json")
+    ui = MagicMock()
+    mqtt = MagicMock()
+    mqtt.mqtt_online = False
+    mqtt.health.get_status.return_value = "offline"
+    mqtt.health.components = {"windows_system": MagicMock(boot_id="boot-A")}
+
+    flow = PowerFlowManager(ui, mqtt)
+    flow.stage = PowerFlowStage.REBOOTING
+    flow.chat_id = 123
+    flow.message_id = 55
+    flow.reboot_started_at = time.time() - 5.0
+    flow.reboot_initial_boot_id = "boot-A"
+    flow.reboot_offline_detected = False
+
+    # MQTT broker offline signal must NOT flip reboot_offline_detected
+    mqtt.system_status = "unknown"
+    flow.on_system_session_update("unknown", 123)
+    assert flow.reboot_offline_detected is False
+    assert flow.stage == PowerFlowStage.REBOOTING
+
+    # Broker recovers with same boot_id (VDS reconnect without actual Windows reboot)
+    mqtt.mqtt_online = True
+    mqtt.system_status = "online"
+    mqtt.health.get_status.return_value = "online"
+    flow.on_system_session_update("unlocked", 123)
+    assert flow.stage == PowerFlowStage.REBOOTING
+
+    # Actual reboot with new boot_id confirms reboot
+    mqtt.health.components = {"windows_system": MagicMock(boot_id="boot-B")}
+    flow.on_system_session_update("unlocked", 123)
+    assert flow.stage == PowerFlowStage.IDLE
+
+
+def test_waiting_workspace_decision_expires_on_check_timeout_and_allows_power_on(tmp_path, monkeypatch):
+    monkeypatch.setattr(power_flow_mod, "FLOW_STATE_PATH", tmp_path / "flow.json")
+    ui = MagicMock()
+    ui.back_button.side_effect = lambda target: {"inline_keyboard": [[{"text": "Back", "callback_data": target}]]}
+    mqtt = MagicMock(esp_status="online")
+    mqtt.publish_esp_action.return_value = "esp-1"
+
+    flow = PowerFlowManager(ui, mqtt)
+    flow.stage = PowerFlowStage.WAITING_WORKSPACE_DECISION
+    flow.flow_id = "flow-dec-1"
+    flow.chat_id = 123
+    flow.message_id = 44
+    now = time.time()
+    flow.expires_at = now - 5.0
+
+    assert flow.check_timeout(now=now) is True
+    assert flow.stage == PowerFlowStage.IDLE
+
+    # Even if check_timeout hasn't run yet, expired WAITING_WORKSPACE_DECISION must not block start_power_on
+    flow.stage = PowerFlowStage.WAITING_WORKSPACE_DECISION
+    flow.expires_at = now - 5.0
+    flow.start_power_on(123, message_id=45)
+    assert flow.stage == PowerFlowStage.POWERING_ON
+
+
+def test_cancel_workspace_reports_not_delivered_when_workspace_id_missing(tmp_path, monkeypatch):
+    monkeypatch.setattr(power_flow_mod, "FLOW_STATE_PATH", tmp_path / "flow.json")
+    ui = MagicMock()
+    ui.back_button.side_effect = lambda target: {"inline_keyboard": []}
+    mqtt = MagicMock()
+    flow = PowerFlowManager(ui, mqtt)
+    flow.stage = PowerFlowStage.WORKSPACE_RUNNING
+    flow.active_workspace_id = None
+    flow.message_id = 88
+
+    flow.cancel_workspace(123)
+    sent_text = ui.send_message.call_args.args[1]
+    assert "не доставлена" in sent_text.lower()
+    mqtt.publish_desktop_action.assert_not_called()
+
+
+def test_reset_flow_respects_expected_workspace_id_guard(tmp_path, monkeypatch):
+    monkeypatch.setattr(power_flow_mod, "FLOW_STATE_PATH", tmp_path / "flow.json")
+    flow = PowerFlowManager(MagicMock(), MagicMock())
+    flow.stage = PowerFlowStage.WORKSPACE_RUNNING
+    flow.active_workspace_id = "ws-new"
+
+    assert flow.reset_flow(expected_workspace_id="ws-old") is False
+    assert flow.stage == PowerFlowStage.WORKSPACE_RUNNING
+    assert flow.active_workspace_id == "ws-new"
+
+    assert flow.reset_flow(expected_workspace_id="ws-new") is True
+    assert flow.stage == PowerFlowStage.IDLE

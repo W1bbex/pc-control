@@ -54,40 +54,44 @@ def is_pc_online_for_auto_led(app, sys_status, desk_status, session):
     return pc_online, telem_age
 
 
+_AUTO_LED_SEND_LOCK = threading.Lock()
+
+
 def sync_auto_led(app, pc_online, esp_just_reconnected=False, force_off=False, source="Auto-LED", detail=""):
-    """Compute target Auto-LED state under lock, publish MQTT command outside lock, then commit state."""
+    """Compute target Auto-LED state and publish MQTT command sequentially under _AUTO_LED_SEND_LOCK."""
     mqtt_gw = getattr(app, "mqtt", None)
     if not mqtt_gw or not hasattr(mqtt_gw, "publish_esp_action"):
         return
 
-    with get_app_state_lock(app):
-        user_led_pref = getattr(app, "user_led_state", "on")
-        color = getattr(app, "user_led_color", None)
-        current_state = getattr(app, "last_auto_led_state", None)
-        desired_state = "off" if (force_off or user_led_pref == "off" or not pc_online) else "on"
+    with _AUTO_LED_SEND_LOCK:
+        with get_app_state_lock(app):
+            user_led_pref = getattr(app, "user_led_state", "on")
+            color = getattr(app, "user_led_color", None)
+            current_state = getattr(app, "last_auto_led_state", None)
+            desired_state = "off" if (force_off or user_led_pref == "off" or not pc_online) else "on"
 
-        if not esp_just_reconnected and not force_off and current_state == desired_state:
+            if not esp_just_reconnected and not force_off and current_state == desired_state:
+                return
+
+            epoch = getattr(app, "_auto_led_seq", 0) + 1
+            app._auto_led_seq = epoch
+            if desired_state == "off":
+                action, value = "LED_OFF", None
+            elif color:
+                action, value = "LED_COLOR", color
+            else:
+                action, value = "LED_ON", None
+
+        published = mqtt_gw.publish_esp_action("LED_COLOR", value=value) if action == "LED_COLOR" else mqtt_gw.publish_esp_action(action)
+        if not published:
             return
 
-        epoch = getattr(app, "_auto_led_seq", 0) + 1
-        app._auto_led_seq = epoch
-        if desired_state == "off":
-            action, value = "LED_OFF", None
-        elif color:
-            action, value = "LED_COLOR", color
-        else:
-            action, value = "LED_ON", None
+        with get_app_state_lock(app):
+            if getattr(app, "_auto_led_seq", epoch) == epoch:
+                app.last_auto_led_state = desired_state
 
-    published = mqtt_gw.publish_esp_action("LED_COLOR", value=value) if action == "LED_COLOR" else mqtt_gw.publish_esp_action(action)
-    if not published:
-        return
-
-    with get_app_state_lock(app):
-        if getattr(app, "_auto_led_seq", epoch) == epoch:
-            app.last_auto_led_state = desired_state
-
-    suffix = f" ({detail})" if detail else ""
-    LOG.info("%s: -> %s%s", source, action, suffix)
+        suffix = f" ({detail})" if detail else ""
+        LOG.info("%s: -> %s%s", source, action, suffix)
 
 
 class PowerScheduler:
@@ -304,10 +308,23 @@ class PowerScheduler:
                     app.pending_shutdown_started_at = now
                     app.shutdown_acknowledged = False
                     app.shutdown_offline_detected_at = None
+                    if source == "schedule" and expected_schedule is not None:
+                        app.scheduled_shutdown_ts = None
+                        app._scheduled_shutdown_seq = int(expected_schedule[1]) + 1
             if already_pending:
                 app.ui.send_message(chat_id, "⏳ Команда выключения уже отправлена. Ожидаю подтверждение.", reply_markup=back_markup, message_id=message_id)
                 return False
             if not self._publish_shutdown(publish_target, command_id=cmd_id):
+                uncertain = getattr(app.mqtt, "last_publish_outcome", "rejected") == "queued_uncertain"
+                if uncertain:
+                    app.save_state()
+                    app.ui.send_message(
+                        chat_id,
+                        "⚠️ Связь с MQTT нестабильна — команда выключения поставлена в очередь и может дойти до истечения срока. Ожидаю подтверждение.",
+                        reply_markup=back_markup,
+                        message_id=message_id,
+                    )
+                    return False
                 with app_lock:
                     if getattr(app, "pending_shutdown_cmd_id", None) == cmd_id:
                         self._clear_pending_shutdown_locked()
@@ -325,8 +342,19 @@ class PowerScheduler:
         with app_lock:
             if not self._matches_expected_schedule(source, expected_schedule):
                 return False
+            if source == "schedule" and expected_schedule is not None:
+                app.scheduled_shutdown_ts = None
+                app._scheduled_shutdown_seq = int(expected_schedule[1]) + 1
         cmd_id = self._publish_shutdown(publish_target)
         if not cmd_id:
+            if getattr(app.mqtt, "last_publish_outcome", "rejected") == "queued_uncertain":
+                app.ui.send_message(
+                    chat_id,
+                    "⚠️ Связь с MQTT нестабильна — команда выключения поставлена в очередь.",
+                    reply_markup=back_markup,
+                    message_id=message_id,
+                )
+                return False
             app.ui.send_message(chat_id, "❌ MQTT недоступен. Выключение не отправлено.", reply_markup=back_markup, message_id=message_id)
             return False
         if hasattr(app.mqtt, "publish_esp_action"):
@@ -606,6 +634,11 @@ class PowerScheduler:
 
         if schedule_action == "save_stale":
             app.save_state()
+            app.ui.send_message(
+                target_user,
+                "ℹ️ Таймер выключения просрочен (агент был недоступен более 10 минут) и отменён.",
+                reply_markup=app.ui.shutdown_menu_markup(),
+            )
         elif schedule_action == "evaluate":
             self._evaluate_scheduled_shutdown(now, target_user, sched_ts, sched_seq)
 

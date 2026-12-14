@@ -512,3 +512,99 @@ def test_power_scheduler_tick_triggers_when_desktop_online():
     sched.request_shutdown = MagicMock(return_value=True)
     sched.scheduler_tick()
     sched.request_shutdown.assert_called_once()
+
+
+def test_scheduled_shutdown_dispatch_consumes_schedule_before_cancel():
+    """Verify atomic schedule consumption prevents cancel race after shutdown dispatch begins."""
+    from vds_bot.routers.power_router import route_power_callback
+
+    ui = MagicMock()
+    mqtt = MagicMock()
+    mqtt.generate_command_id = MagicMock(return_value="sys-sched-race")
+    mqtt.publish_system_action = MagicMock(return_value="sys-sched-race")
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        power_flow=MagicMock(),
+        physical_btn=MagicMock(),
+        monitoring=MagicMock(),
+    )
+    app.save_state = MagicMock(return_value=True)
+    app._power_menu_markup = MagicMock(return_value={"inline_keyboard": []})
+    now = time.time()
+    app.scheduled_shutdown_ts = now - 1.0
+    app._scheduled_shutdown_seq = 5
+
+    # Simulate _dispatch_shutdown_command consuming schedule atomically
+    ok = app.scheduler._dispatch_shutdown_command(
+        "system",
+        123,
+        "schedule",
+        now,
+        None,
+        (app.scheduled_shutdown_ts, 5),
+        {"inline_keyboard": []},
+    )
+    assert ok is True
+    assert app.scheduled_shutdown_ts is None
+    assert app.pending_shutdown_cmd_id == "sys-sched-race"
+
+    # Concurrent user cancel click must report that timer already fired rather than "cancelled"
+    assert route_power_callback(app, "shutdown_schedule_cancel", 123, 77, "cb-cancel") is True
+    assert ui.answer_callback.call_args.kwargs.get("alert") is True
+    assert "уже сработал" in ui.send_message.call_args[0][1].lower()
+
+
+def test_sync_auto_led_serializes_concurrent_calls():
+    """Verify _AUTO_LED_SEND_LOCK prevents out-of-order OFF -> ON publish interleaving."""
+    from vds_bot.power_scheduler import sync_auto_led
+
+    active_publishes = []
+    overlap_detected = []
+
+    class _MqttStub:
+        def publish_esp_action(self, action, value=None):
+            if active_publishes:
+                overlap_detected.append((list(active_publishes), action))
+            active_publishes.append(action)
+            time.sleep(0.03)
+            active_publishes.pop()
+            return "esp-1"
+
+    app = SimpleNamespace(
+        mqtt=_MqttStub(),
+        user_led_state="on",
+        user_led_color=None,
+        last_auto_led_state=None,
+        _auto_led_seq=0,
+    )
+
+    t1 = threading.Thread(target=sync_auto_led, args=(app, True))
+    t2 = threading.Thread(target=sync_auto_led, args=(app, False))
+    t1.start()
+    t2.start()
+    t1.join(timeout=2.0)
+    t2.join(timeout=2.0)
+    assert overlap_detected == []
+
+
+def test_scheduler_tick_notifies_user_when_stale_schedule_discarded():
+    """Verify discarding a >10m expired scheduled shutdown notifies the user once."""
+    ui = MagicMock()
+    ui.shutdown_menu_markup.return_value = {"inline_keyboard": []}
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=MagicMock(),
+        power_flow=MagicMock(),
+        physical_btn=MagicMock(),
+        monitoring=MagicMock(),
+        allowed_user_id=12345,
+    )
+    app.save_state = MagicMock()
+    now = time.time()
+    app.scheduled_shutdown_ts = now - 700.0
+
+    app.scheduler.scheduler_tick(now=now)
+    assert app.scheduled_shutdown_ts is None
+    assert ui.send_message.called
+    assert "просрочен" in ui.send_message.call_args[0][1].lower()

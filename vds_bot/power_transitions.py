@@ -3,21 +3,32 @@
 import math
 from typing import Any, Optional, Tuple
 
-REBOOT_GRACE_SECONDS = 25.0
 UNLOCK_ACK_TIMEOUT_SECONDS = 45.0
 MAX_UNLOCK_ATTEMPTS = 2
 GRACEFUL_SHUTDOWN_CLOCK_SKEW_SECONDS = 5.0
 LOGIN_READY_SESSIONS = {"login_screen", "locked"}
 
 
-def has_reboot_offline_signal(system_status, session):
+def has_reboot_offline_signal(system_status, session, *, mqtt_online: bool = True):
+    if not mqtt_online:
+        return False
     return system_status == "offline" or (
         system_status != "online" and session in {"unknown", "no_console"}
     )
 
 
-def can_confirm_reboot(system_status, session, was_offline, elapsed, *, boot_id_changed=False):
+def can_confirm_reboot(
+    system_status,
+    session,
+    was_offline,
+    _elapsed=0.0,
+    *,
+    boot_id_changed=False,
+    same_boot_id=False,
+):
     if system_status != "online":
+        return False
+    if same_boot_id and not boot_id_changed:
         return False
     if was_offline or boot_id_changed:
         return session in LOGIN_READY_SESSIONS or session == "unlocked"

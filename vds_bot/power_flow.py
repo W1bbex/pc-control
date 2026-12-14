@@ -96,6 +96,7 @@ class PowerFlowManager:
         self._unlock_dispatch_in_flight = False
         self._lock = threading.Lock()
         self._save_lock = threading.Lock()
+        self._workspace_dispatch_lock = threading.Lock()
         self._reset_fields_locked()
         self.load_state()
 
@@ -167,11 +168,24 @@ class PowerFlowManager:
                 data = build_flow_snapshot(self)
             return save_persisted_flow_state(data, FLOW_STATE_PATH)
 
-    def reset_flow(self) -> None:
+    def reset_flow(
+        self,
+        *,
+        expected_stage: Optional[str] = None,
+        expected_flow_id: Optional[str] = None,
+        expected_workspace_id: Optional[str] = None,
+    ) -> bool:
         with self._ensure_save_lock():
             with self._lock:
+                if expected_stage is not None and self.stage != expected_stage:
+                    return False
+                if expected_flow_id is not None and self.flow_id != expected_flow_id:
+                    return False
+                if expected_workspace_id is not None and self.active_workspace_id != expected_workspace_id:
+                    return False
                 self._reset_fields_locked()
             clear_persisted_flow_state(FLOW_STATE_PATH)
+            return True
 
     def _resolve_target_message(self, mid, flow_id):
         if mid or get_delivery(self.ui) is None:
@@ -182,7 +196,16 @@ class PowerFlowManager:
         return power_unlock.configure_unlocking_flow_locked(self, now, chat_id=chat_id, message_id=message_id)
 
     def start_power_on(self, chat_id, message_id=None, *, vpn=None, game=None):
+        now = time.time()
         with self._lock:
+            waiting_expired = (
+                self.stage == PowerFlowStage.WAITING_WORKSPACE_DECISION
+                and self.expires_at > 0
+                and now > self.expires_at
+            )
+            if waiting_expired:
+                LOG.info("Expired WAITING_WORKSPACE_DECISION flow; allowing new start_power_on")
+                self._reset_fields_locked()
             if (
                 self.stage in (
                     PowerFlowStage.POWERING_ON,
@@ -624,7 +647,15 @@ class PowerFlowManager:
 
     def _step_reboot_session_locked(self, sys_status, session, now):
         save_needed = False
-        if has_reboot_offline_signal(sys_status, session):
+        raw_mqtt_online = getattr(self.mqtt, "mqtt_online", True)
+        mqtt_online = False if raw_mqtt_online is False else True
+        health = getattr(self.mqtt, "health", None)
+        if mqtt_online and hasattr(health, "get_status"):
+            broker_status = health.get_status("mqtt_broker")
+            if isinstance(broker_status, str) and broker_status != "online":
+                mqtt_online = False
+
+        if has_reboot_offline_signal(sys_status, session, mqtt_online=mqtt_online):
             if not self.reboot_offline_detected:
                 self.reboot_offline_detected = True
                 LOG.info("Reboot flow: offline state confirmed.")
@@ -634,12 +665,14 @@ class PowerFlowManager:
 
         cur_boot_id = _get_current_system_boot_id(self.mqtt)
         boot_id_changed = bool(cur_boot_id and self.reboot_initial_boot_id and cur_boot_id != self.reboot_initial_boot_id)
+        same_boot_id = bool(cur_boot_id and self.reboot_initial_boot_id and cur_boot_id == self.reboot_initial_boot_id)
         if not can_confirm_reboot(
             sys_status,
             session,
             self.reboot_offline_detected,
             now - self.reboot_started_at,
             boot_id_changed=boot_id_changed,
+            same_boot_id=same_boot_id,
         ):
             return "return", None, save_needed
 
@@ -763,16 +796,23 @@ class PowerFlowManager:
             runner_func(chat_id, card_message_id=mid, workspace_id=ws_id)
 
     def cancel_workspace(self, chat_id):
-        with self._lock:
-            self.workspace_cancelled = True
-            ws_id = self.active_workspace_id
-            mid = self.message_id or self.workspace_card_msg_id
-        delivered = True
-        if ws_id:
-            sent_id = self.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
-            delivered = bool(sent_id)
-            if not delivered:
-                LOG.warning("Failed to publish cancel_workspace for %s (MQTT offline or publish error)", ws_id)
+        dispatch_lock = getattr(self, "_workspace_dispatch_lock", None)
+        if dispatch_lock is None:
+            dispatch_lock = threading.Lock()
+            self._workspace_dispatch_lock = dispatch_lock
+        with dispatch_lock:
+            with self._lock:
+                self.workspace_cancelled = True
+                ws_id = self.active_workspace_id
+                mid = self.message_id or self.workspace_card_msg_id
+            if ws_id:
+                sent_id = self.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
+                delivered = bool(sent_id)
+                if not delivered:
+                    LOG.warning("Failed to publish cancel_workspace for %s (MQTT offline or publish error)", ws_id)
+            else:
+                delivered = False
+                LOG.warning("Cannot deliver cancel_workspace: active_workspace_id is missing (flow reset or incomplete restore)")
 
         text, markup = get_setup_cancelled_card(
             bool(ws_id and str(ws_id).startswith("game")),
@@ -789,7 +829,7 @@ class PowerFlowManager:
         """
         now = time.time() if now is None else float(now)
         with self._lock:
-            if self.stage in (PowerFlowStage.IDLE, PowerFlowStage.WAITING_WORKSPACE_DECISION):
+            if self.stage == PowerFlowStage.IDLE:
                 return False
             if not (self.expires_at > 0 and now > self.expires_at):
                 return False
@@ -823,7 +863,7 @@ class PowerFlowManager:
                     self.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
                 except Exception:
                     LOG.exception("Failed publishing cancel_workspace on flow timeout")
-        self.reset_flow()
+        self.reset_flow(expected_flow_id=flow_id, expected_stage=stage_at_timeout)
 
         if chat_id:
             try:

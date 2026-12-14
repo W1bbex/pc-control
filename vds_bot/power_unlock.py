@@ -334,6 +334,7 @@ def prepare_unlock_success_locked(flow: Any, now: float) -> Optional[Tuple[str, 
         return "workspace", flow_id, mid, ws_id, None, vpn_key
 
     flow.stage = PowerFlowStage.WAITING_WORKSPACE_DECISION
+    flow.expires_at = now + FLOW_TTL_SECONDS
     flow.auto_launch_workspace = False
     return "decision", flow_id, mid, None, None, None
 
