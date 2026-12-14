@@ -662,3 +662,76 @@ def test_media_manager_schedule_coro_safe_when_loop_cleared():
     mm.stop()
     with pytest.raises(RuntimeError, match="stopped"):
         mm._request_with_retry("get", "https://example.invalid")
+
+
+def test_resolve_catalog_track_does_not_steal_like_from_different_track():
+    from core.media_catalog import resolve_catalog_track
+
+    tracks = [
+        {
+            "id": 1,
+            "realId": 1,
+            "title": "Test",
+            "durationMs": 180_000,
+            "artists": [{"name": "Artist"}],
+        },
+        {
+            "id": 2,
+            "realId": 2,
+            "title": "Test (Live)",
+            "durationMs": 260_000,
+            "artists": [{"name": "Artist"}],
+        },
+    ]
+    _, _, tid, is_liked, _ = resolve_catalog_track(
+        "Test",
+        "Artist",
+        180.0,
+        request=lambda *_a, **_kw: MagicMock(status_code=200, json=lambda: {"result": {"tracks": {"results": tracks}}}),
+        get_headers=lambda: {},
+        snapshot_likes=lambda: {"2"},
+    )
+    assert tid == "1"
+    assert is_liked is False
+
+
+def test_media_manager_detects_version_change_by_duration_and_republishes_on_mqtt_reconnect():
+    import agent
+
+    mm = MediaManager.__new__(MediaManager)
+    mm._lock = threading.Lock()
+    mm._last_title = "Same Song"
+    mm._last_artist = "Artist"
+    mm._last_duration = 180.0
+    mm._anchor_time = 0.0
+    mm._anchor_pos = 0.0
+    mm._last_playing = True
+    mm._last_raw_position = 10.0
+    mm._resolved_title = "Same Song"
+    mm._resolved_artist = "Artist"
+    mm.current_track_id = "10"
+    mm.current_is_liked = True
+    mm.current_cover_url = "https://old.cover/10"
+    mm.liked_track_ids = {"10"}
+    mm._resolve_track = MagicMock(return_value=("Same Song (Extended)", "Artist", "20", False, "https://new.cover/20"))
+
+    res = asyncio.run(mm._sync_track_metadata_and_clock("Same Song", "Artist", 270.0, 5.0, True))
+    mm._resolve_track.assert_called_once_with("Same Song", "Artist", 270.0)
+    assert res[3] == "https://new.cover/20"
+    assert res[4] is False
+
+    # Reconnect re-publishes cached media snapshot
+    published = []
+    mm.on_status_change = lambda st: published.append(st)
+    mm.last_state = {"title": "Same Song (Extended)", "is_playing": False, "active": True}
+    mm.trigger_poll = MagicMock()
+
+    inst = agent.PCControlAgent.__new__(agent.PCControlAgent)
+    inst.mqtt_online = False
+    inst.media_manager = mm
+    inst.publish_status = MagicMock()
+    client = MagicMock()
+    reason = MagicMock(is_failure=False)
+    inst.on_connect(client, None, None, reason, None)
+    assert published == [{"title": "Same Song (Extended)", "is_playing": False, "active": True}]
+    mm.trigger_poll.assert_called_once()

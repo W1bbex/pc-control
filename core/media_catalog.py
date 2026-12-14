@@ -117,29 +117,8 @@ def resolve_catalog_track(title, artist, duration, *, request, get_headers, snap
         tid = str(raw_tid) if raw_tid is not None else None
         real_id = str(raw_real_id) if raw_real_id is not None else None
 
-        # Check if this ID, realId, or ANY matching version in search is in likes
+        # Check strictly whether the matched track ID / realId itself is liked; never swap to another track by substring.
         is_liked = bool((tid and tid in liked_ids) or (real_id and real_id in liked_ids))
-        if not is_liked:
-            for cand in tracks:
-                if not isinstance(cand, dict):
-                    continue
-                c_title = (cand.get("title") or "").lower()
-                c_artists = [
-                    (a.get("name") or "").lower()
-                    for a in (cand.get("artists") or [])
-                    if isinstance(a, dict)
-                ]
-                c_t_matched = bool(clean_title and clean_title.lower() in c_title)
-                c_a_matched = bool(clean_artist and any(clean_artist.lower() in a for a in c_artists))
-                if c_t_matched and (not clean_artist or c_a_matched):
-                    raw_cid = cand.get("id")
-                    raw_creal = cand.get("realId")
-                    c_id = str(raw_cid) if raw_cid is not None else None
-                    c_real = str(raw_creal) if raw_creal is not None else None
-                    if (c_id and c_id in liked_ids) or (c_real and c_real in liked_ids):
-                        is_liked = True
-                        tid = c_id if (c_id and c_id in liked_ids) else c_real
-                        break
 
         cover_uri = best_track.get("coverUri")
         cover_url = ("https://" + cover_uri.replace("%%", "400x400")) if cover_uri else None

@@ -349,6 +349,12 @@ class PCControlAgent(
         self.mqtt_online = True
         client.subscribe([(TOPIC_COMMAND, 1), (TOPIC_MEDIA_COMMAND, 1), (TOPIC_ACTIVITY_QUERY, 1)])
         self.publish_status(force=True)
+        mm = getattr(self, "media_manager", None)
+        if mm is not None:
+            if hasattr(mm, "publish_cached_state"):
+                mm.publish_cached_state()
+            if hasattr(mm, "trigger_poll"):
+                mm.trigger_poll()
         LOG.info("MQTT connected and subscribed to command, media, and activity topics")
 
     def on_disconnect(self, client, userdata, disconnect_flags, reason_code, properties):

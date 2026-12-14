@@ -529,7 +529,13 @@ class MediaManager:
     ) -> Tuple[str, str, float, Optional[str], bool]:
         now = time.time()
         with self._get_lock():
-            track_changed = title != self._last_title or artist != getattr(self, "_last_artist", "")
+            prev_duration = float(getattr(self, "_last_duration", 0.0) or 0.0)
+            duration_changed = duration > 0.0 and prev_duration > 0.0 and abs(duration - prev_duration) >= 3.0
+            track_changed = (
+                title != self._last_title
+                or artist != getattr(self, "_last_artist", "")
+                or duration_changed
+            )
 
         if track_changed:
             resolved_title, resolved_artist, tid, is_liked, cover_url = await asyncio.to_thread(
@@ -666,6 +672,16 @@ class MediaManager:
 
     def trigger_poll(self) -> None:
         self._schedule_coro(self._poll_step(force=True))
+
+    def publish_cached_state(self) -> None:
+        """Re-publish the latest cached playback snapshot (e.g. after MQTT reconnect)."""
+        cb = getattr(self, "on_status_change", None)
+        if not cb:
+            return
+        with self._get_lock():
+            snapshot = dict(self.last_state) if getattr(self, "last_state", None) else None
+        if snapshot:
+            cb(snapshot)
 
     @staticmethod
     def _state_changed(prev: Dict[str, Any], cur: Dict[str, Any], now: float, last_pub: float) -> bool:
