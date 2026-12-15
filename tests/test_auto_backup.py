@@ -289,11 +289,13 @@ def test_auto_backup_verifies_member_completeness_and_separates_rotation_pools(t
     assert auto_backup.verify_existing_backup_archive(backups, manifest, logger) is False
 
     # 2. Rotation preserves the full VDS+local backup even when 12 local-only backups exist
+    full_vds_map = {fn: f"# {fn}\n".encode("utf-8") for fn in auto_backup.VDS_MANIFEST_FILES}
     full_zip = backups / "pc_control_backup_20260101_000002.zip"
-    full_manifest = auto_backup.build_manifest([tmp_path / "a.py"], {"vds_bot/bot.py": b"bot"}, tmp_path)
+    full_manifest = auto_backup.build_manifest([tmp_path / "a.py"], full_vds_map, tmp_path)
     with ZipFile(full_zip, "w") as zf:
         zf.writestr("local/a.py", b"a = 1\n")
-        zf.writestr("vds_server_live/vds_bot/bot.py", b"bot")
+        for fn, body in full_vds_map.items():
+            zf.writestr(f"vds_server_live/{fn}", body)
         zf.writestr("backup_manifest.json", json.dumps(full_manifest))
     for idx in range(12):
         loc_zip = backups / f"pc_control_backup_20260102_0000{idx:02d}.zip"
@@ -353,3 +355,133 @@ def test_auto_backup_unique_names_and_gitignore_respect(tmp_path, monkeypatch):
         names = {p.name for p in auto_backup.collect_local_code_files(repo)}
         assert "pub.py" in names
         assert "private_local.json" not in names
+
+
+def test_rotation_ignores_corrupt_and_partial_vds_archives(tmp_path, monkeypatch):
+    backups = tmp_path / "backups"
+    backups.mkdir(parents=True, exist_ok=True)
+    logger = logging.getLogger(__name__)
+    (tmp_path / "a.py").write_bytes(b"a = 1\n")
+    monkeypatch.setattr(auto_backup, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(auto_backup, "BACKUPS_DIR", backups)
+    monkeypatch.setattr(auto_backup, "STATE_FILE", backups / ".backup_state.json")
+    monkeypatch.setattr(auto_backup, "setup_logger", lambda _scheduled=False: logger)
+
+    # Create 1 valid full backup and 2 valid local backups
+    full_vds_map = {fn: f"# {fn}\n".encode("utf-8") for fn in auto_backup.VDS_MANIFEST_FILES}
+    valid_full = backups / "pc_control_backup_20260101_000001.zip"
+    full_manifest = auto_backup.build_manifest([tmp_path / "a.py"], full_vds_map, tmp_path)
+    with ZipFile(valid_full, "w") as zf:
+        zf.writestr("local/a.py", b"a = 1\n")
+        for fn, body in full_vds_map.items():
+            zf.writestr(f"vds_server_live/{fn}", body)
+        zf.writestr("backup_manifest.json", json.dumps(full_manifest))
+
+    valid_local = backups / "pc_control_backup_20260101_000002.zip"
+    loc_manifest = auto_backup.build_manifest([tmp_path / "a.py"], {}, tmp_path)
+    with ZipFile(valid_local, "w") as zf:
+        zf.writestr("local/a.py", b"a = 1\n")
+        zf.writestr("backup_manifest.json", json.dumps(loc_manifest))
+
+    # Add newer partial VDS archive (missing required VDS files) and newer 0-byte/corrupt ZIPs
+    partial_vds = backups / "pc_control_backup_20260102_000001.zip"
+    partial_manifest = auto_backup.build_manifest([tmp_path / "a.py"], {"vds_bot/bot.py": b"partial"}, tmp_path)
+    with ZipFile(partial_vds, "w") as zf:
+        zf.writestr("local/a.py", b"a = 1\n")
+        zf.writestr("vds_server_live/vds_bot/bot.py", b"partial")
+        zf.writestr("backup_manifest.json", json.dumps(partial_manifest))
+
+    empty_zip = backups / "pc_control_backup_20260102_000002.zip"
+    empty_zip.write_bytes(b"")
+    corrupt_zip = backups / "pc_control_backup_20260102_000003.zip"
+    corrupt_zip.write_bytes(b"not-a-zip")
+
+    auto_backup.rotate_backups(backups, logger, keep=1)
+    assert valid_full.exists()
+    assert valid_local.exists()
+
+    # No 0-byte target .zip exists while create_backup_archive is executing
+    seen_targets_during_create = []
+    orig_create = auto_backup.create_backup_archive
+
+    def spy_create(archive_path, *args, **kwargs):
+        seen_targets_during_create.append(archive_path.exists())
+        return orig_create(archive_path, *args, **kwargs)
+
+    monkeypatch.setattr(auto_backup, "create_backup_archive", spy_create)
+    assert auto_backup.run_backup(skip_vds=True) == 0
+    assert seen_targets_during_create == [False]
+
+
+def test_git_index_failure_refuses_unfiltered_walk_and_malformed_manifest_shapes(tmp_path, monkeypatch):
+    import subprocess
+
+    backups = tmp_path / "backups"
+    backups.mkdir(parents=True, exist_ok=True)
+    state_file = backups / ".backup_state.json"
+    logger = logging.getLogger(__name__)
+    monkeypatch.setattr(auto_backup, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(auto_backup, "BACKUPS_DIR", backups)
+    monkeypatch.setattr(auto_backup, "STATE_FILE", state_file)
+    monkeypatch.setattr(auto_backup, "setup_logger", lambda _scheduled=False: logger)
+
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".gitignore").write_text("ignored_secret.json\n", encoding="utf-8")
+    (tmp_path / "ignored_secret.json").write_text('{"api_key":"secret"}', encoding="utf-8")
+    (tmp_path / "app.py").write_text("x = 1\n", encoding="utf-8")
+
+    # Malformed manifest schemas must be safely ignored by compare_manifests and run_backup
+    current = auto_backup.build_manifest([tmp_path / "app.py"], {}, tmp_path)
+    for bad_prev in (
+        {"combined_sha256": "abc", "total_code_bytes": 10, "files": None},
+        {"combined_sha256": "abc", "total_code_bytes": 10, "files": {"local:app.py": {"size": 1}}},
+        {"combined_sha256": "abc", "total_code_bytes": 10, "files": {"local:app.py": {"sha256": "z", "size": "1"}}},
+        {"combined_sha256": "abc", "total_code_bytes": "10", "files": {}},
+    ):
+        changed, _changes, _delta = auto_backup.compare_manifests(current, bad_prev)
+        assert changed is True
+
+    # Git rc=128 in known repo must block backup (force=False) and not scan ignored_secret.json
+    bad_git = MagicMock(returncode=128, stdout=b"", stderr=b"fatal: not a git repository")
+    with patch.object(subprocess, "run", return_value=bad_git):
+        walk_errors = []
+        assert auto_backup.collect_local_code_files(tmp_path, walk_errors=walk_errors, logger=logger) == []
+        assert walk_errors
+        assert auto_backup.run_backup(force=False, skip_vds=True) == 1
+        assert list(backups.glob("pc_control_backup_*.zip")) == []
+
+        # Even under force=True, snapshot is incomplete, state is not overwritten, and ignored file stays excluded
+        state_file.write_text('{"combined_sha256": "x", "total_code_bytes": "bad", "files": null}', encoding="utf-8")
+        assert auto_backup.run_backup(force=True, skip_vds=True) == 0
+        arc, = backups.glob("pc_control_backup_*.zip")
+        with ZipFile(arc) as zf:
+            assert "local/ignored_secret.json" not in zf.namelist()
+            arc_manifest = json.loads(zf.read("backup_manifest.json"))
+            assert arc_manifest.get("incomplete") is True
+
+
+def test_full_and_local_modes_deduplicate_independently_across_alternating_runs(tmp_path, monkeypatch):
+    backups = tmp_path / "backups"
+    logger = logging.getLogger(__name__)
+    (tmp_path / "app.py").write_text("x = 1\n", encoding="utf-8")
+    monkeypatch.setattr(auto_backup, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(auto_backup, "BACKUPS_DIR", backups)
+    monkeypatch.setattr(auto_backup, "STATE_FILE", backups / ".backup_state.json")
+    monkeypatch.setattr(auto_backup, "setup_logger", lambda _scheduled=False: logger)
+
+    full_vds_map = {fn: f"# {fn}\n".encode("utf-8") for fn in auto_backup.VDS_MANIFEST_FILES}
+    monkeypatch.setattr(auto_backup, "collect_vds_code_files", lambda _logger: full_vds_map)
+
+    with patch.object(auto_backup, "create_backup_archive", wraps=auto_backup.create_backup_archive) as mock_create:
+        # 1st full -> creates 1 archive
+        assert auto_backup.run_backup(skip_vds=False) == 0
+        assert mock_create.call_count == 1
+        # 1st local -> creates 1 archive (2 total)
+        assert auto_backup.run_backup(skip_vds=True) == 0
+        assert mock_create.call_count == 2
+        # 2nd full with no code change -> skipped!
+        assert auto_backup.run_backup(skip_vds=False) == 0
+        assert mock_create.call_count == 2
+        # 2nd local with no code change -> skipped!
+        assert auto_backup.run_backup(skip_vds=True) == 0
+        assert mock_create.call_count == 2

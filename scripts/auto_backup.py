@@ -158,18 +158,35 @@ def is_excluded_file(path: Path) -> bool:
     return False
 
 
-def _collect_git_unignored_files(base_path: Path) -> list[Path] | None:
+def _collect_git_unignored_files(
+    base_path: Path,
+    *,
+    git_errors: list[str] | None = None,
+    logger: logging.Logger | None = None,
+) -> list[Path] | None:
     if not (base_path / ".git").exists():
         return None
+    git_dir = base_path / ".git"
     try:
         proc = subprocess.run(
             ["git", "-C", str(base_path), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
             capture_output=True,
             timeout=15,
         )
-    except Exception:
+    except Exception as exc:
+        detail = f"{git_dir}: git ls-files failed ({exc})"
+        if git_errors is not None:
+            git_errors.append(detail)
+        if logger is not None:
+            logger.error("Failed reading git file index for backup: %s", detail)
         return None
     if proc.returncode != 0:
+        err_out = proc.stderr.decode("utf-8", errors="replace").strip() if proc.stderr else ""
+        detail = f"{git_dir}: git ls-files exited {proc.returncode}" + (f" ({err_out})" if err_out else "")
+        if git_errors is not None:
+            git_errors.append(detail)
+        if logger is not None:
+            logger.error("Failed reading git file index for backup: %s", detail)
         return None
     out: list[Path] = []
     for raw_rel in proc.stdout.split(b"\x00"):
@@ -191,7 +208,14 @@ def collect_local_code_files(
     walk_errors: list[str] | None = None,
     logger: logging.Logger | None = None,
 ) -> list[Path]:
-    git_files = _collect_git_unignored_files(base_path)
+    git_errors: list[str] = []
+    git_files = _collect_git_unignored_files(base_path, git_errors=git_errors, logger=logger)
+    if git_errors:
+        if walk_errors is not None:
+            walk_errors.extend(git_errors)
+        if logger is not None:
+            logger.error("Refusing unfiltered directory fallback after git index failure in %s", base_path)
+        return []
     if git_files is not None and walk_errors is None:
         return git_files
 
@@ -435,15 +459,80 @@ def build_manifest(
     }
 
 
+def _is_nonneg_int(val: object) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool) and val >= 0
+
+
+def _is_valid_manifest(manifest: object) -> bool:
+    """Validate structure and nested member types of a backup manifest dictionary."""
+    if not isinstance(manifest, dict) or not manifest:
+        return False
+    combined = manifest.get("combined_sha256")
+    if not isinstance(combined, str) or not combined:
+        return False
+    if not _is_nonneg_int(manifest.get("total_code_bytes")):
+        return False
+    files = manifest.get("files")
+    if not isinstance(files, dict):
+        return False
+    for key, meta in files.items():
+        if not isinstance(key, str) or not key.startswith(("local:", "vds:")):
+            return False
+        if not isinstance(meta, dict):
+            return False
+        if not isinstance(meta.get("sha256"), str):
+            return False
+        if not _is_nonneg_int(meta.get("size")):
+            return False
+    return True
+
+
+def _manifest_mode(manifest: dict) -> str:
+    if manifest.get("incomplete") is True or manifest.get("backup_mode") == "partial":
+        return "partial"
+    files = manifest.get("files")
+    if isinstance(files, dict) and any(k.startswith("vds:") for k in files):
+        return "full"
+    return "local"
+
+
+def _mode_state_file(state_file: Path, mode: str) -> Path:
+    return state_file.with_name(f"{state_file.stem}.{mode}{state_file.suffix}")
+
+
+def _read_manifest_file(path: Path, logger: logging.Logger) -> dict | None:
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        logger.warning("Failed to read previous state file %s: %s", path.name, exc)
+        return None
+    if not _is_valid_manifest(loaded):
+        logger.warning("Ignoring malformed previous state in %s", path.name)
+        return None
+    return loaded
+
+
+def _load_previous_manifest(state_file: Path, run_mode: str, logger: logging.Logger) -> dict:
+    mode_file = _mode_state_file(state_file, run_mode)
+    if mode_file.exists():
+        loaded = _read_manifest_file(mode_file, logger)
+        return loaded if loaded is not None else {}
+    if state_file.exists():
+        loaded = _read_manifest_file(state_file, logger)
+        if loaded is not None and _manifest_mode(loaded) == run_mode:
+            return loaded
+    return {}
+
+
 def compare_manifests(current: dict, previous: dict) -> tuple[bool, list[str], int]:
-    if not isinstance(previous, dict) or not previous:
+    if not _is_valid_manifest(previous):
         return True, ["Initial backup (no previous state found)"], current["total_code_bytes"]
 
     if current["combined_sha256"] == previous.get("combined_sha256"):
         return False, [], 0
 
-    curr_files = current.get("files", {})
-    prev_files = previous.get("files", {})
+    curr_files = current["files"]
+    prev_files = previous["files"]
 
     changes: list[str] = []
     for k, v in curr_files.items():
@@ -458,34 +547,77 @@ def compare_manifests(current: dict, previous: dict) -> tuple[bool, list[str], i
         if k not in curr_files:
             changes.append(f"- Removed: {k}")
 
-    size_delta = current["total_code_bytes"] - previous.get("total_code_bytes", 0)
+    size_delta = current["total_code_bytes"] - previous["total_code_bytes"]
     return True, changes, size_delta
 
 
-def _is_full_backup_archive(arc_path: Path) -> bool:
+def _classify_backup_archive(arc_path: Path) -> str:
+    """Classify an existing backup ZIP as 'full', 'local', 'partial', or 'corrupt'."""
     try:
+        if not arc_path.is_file() or arc_path.stat().st_size == 0:
+            return "corrupt"
         with zipfile.ZipFile(arc_path, "r") as zf:
-            if "backup_manifest.json" not in zf.namelist():
-                return False
+            if zf.testzip() is not None:
+                return "corrupt"
+            archive_members = set(zf.namelist())
+            if "backup_manifest.json" not in archive_members:
+                return "corrupt"
             manifest = json.loads(zf.read("backup_manifest.json").decode("utf-8"))
-            files = manifest.get("files") if isinstance(manifest, dict) else None
-            if not isinstance(files, dict):
-                return False
-            return any(k.startswith("vds:") for k in files)
+            if not _is_valid_manifest(manifest):
+                return "corrupt"
+            expected_paths: set[str] = {"backup_manifest.json"}
+            for key, meta in manifest["files"].items():
+                if key.startswith("local:"):
+                    arc_name = f"local/{key[len('local:'):]}"
+                elif key.startswith("vds:"):
+                    arc_name = f"vds_server_live/{key[len('vds:'):]}"
+                else:
+                    return "corrupt"
+                if arc_name not in archive_members:
+                    return "corrupt"
+                if zf.getinfo(arc_name).file_size != meta["size"]:
+                    return "corrupt"
+                expected_paths.add(arc_name)
+            if archive_members != expected_paths:
+                return "corrupt"
+            if manifest.get("incomplete") is True or manifest.get("backup_mode") == "partial":
+                return "partial"
+            vds_names = {k[len("vds:"):] for k in manifest["files"] if k.startswith("vds:")}
+            if not vds_names:
+                return "local"
+            if all(req in vds_names for req in VDS_MANIFEST_FILES):
+                return "full"
+            return "partial"
     except Exception:
-        return False
+        return "corrupt"
 
 
-def rotate_backups(backups_dir: Path, logger: logging.Logger, keep: int = MAX_BACKUP_RETENTION):
+def _is_full_backup_archive(arc_path: Path) -> bool:
+    return _classify_backup_archive(arc_path) == "full"
+
+
+def rotate_backups(
+    backups_dir: Path,
+    logger: logging.Logger,
+    keep: int = MAX_BACKUP_RETENTION,
+    *,
+    buckets: tuple[str, ...] = ("full", "local", "partial"),
+):
     archives = sorted(backups_dir.glob("pc_control_backup_*.zip"), key=lambda p: (p.stat().st_mtime, p.name))
-    full_archives = [arc for arc in archives if _is_full_backup_archive(arc)]
-    local_archives = [arc for arc in archives if not _is_full_backup_archive(arc)]
-    for bucket in (full_archives, local_archives):
+    grouped: dict[str, list[Path]] = {"full": [], "local": [], "partial": []}
+    for arc in archives:
+        kind = _classify_backup_archive(arc)
+        if kind == "corrupt":
+            logger.warning("Ignoring incomplete or unreadable archive during rotation: %s", arc.name)
+            continue
+        grouped[kind].append(arc)
+    for kind in buckets:
+        bucket = grouped.get(kind, [])
         if len(bucket) > keep:
             for arc in bucket[:-keep]:
                 try:
                     arc.unlink()
-                    logger.info("Rotated old backup archive: %s", arc.name)
+                    logger.info("Rotated old %s backup archive: %s", kind, arc.name)
                 except Exception as e:
                     logger.warning("Could not delete old archive %s: %s", arc.name, e)
 
@@ -580,22 +712,17 @@ def run_backup(force: bool = False, dry_run: bool = False, skip_vds: bool = Fals
         return 1
 
     # 3. Build current manifest from the exact in-memory snapshot that will be archived
+    run_mode = "local" if skip_vds else "full"
+    is_complete_snapshot = (not local_fetch_failed) and (skip_vds or not vds_fetch_failed)
     current_manifest = build_manifest(local_blobs, vds_files, BASE_DIR)
+    if not is_complete_snapshot:
+        current_manifest["incomplete"] = True
     current_size = current_manifest["total_code_bytes"]
     logger.info("Current total clean code size: %d bytes (%.2f KB) across %d files.",
                 current_size, current_size / 1024, current_manifest["total_files"])
 
-    # 4. Compare with last state
-    previous_manifest: dict = {}
-    if STATE_FILE.exists():
-        try:
-            loaded_state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-            if isinstance(loaded_state, dict):
-                previous_manifest = loaded_state
-            else:
-                logger.warning("Ignoring non-object previous state in %s", STATE_FILE.name)
-        except Exception as e:
-            logger.warning("Failed to read previous state file: %s", e)
+    # 4. Compare with last state for the current mode
+    previous_manifest = _load_previous_manifest(STATE_FILE, run_mode, logger)
 
     has_changed, changes, size_delta = compare_manifests(current_manifest, previous_manifest)
 
@@ -620,18 +747,32 @@ def run_backup(force: bool = False, dry_run: bool = False, skip_vds: bool = Fals
         logger.info("[DRY-RUN] Archive creation skipped.")
         return 0
 
-    # 5. Create Archive with collision-safe unique naming (even for concurrent or sub-second runs)
+    # 5. Create Archive with sidecar-lock collision-safe naming (never exposes a 0-byte .zip)
     tag = datetime.now().strftime("%Y%m%d_%H%M%S")
     archive_name = f"pc_control_backup_{tag}.zip"
     archive_path = BACKUPS_DIR / archive_name
+    lock_path = BACKUPS_DIR / f".{archive_name}.lock"
     for attempt in range(1, 1000):
+        if archive_path.exists():
+            archive_name = f"pc_control_backup_{tag}_{attempt}_{uuid.uuid4().hex[:6]}.zip"
+            archive_path = BACKUPS_DIR / archive_name
+            lock_path = BACKUPS_DIR / f".{archive_name}.lock"
+            continue
         try:
-            fd = os.open(archive_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             os.close(fd)
-            break
         except FileExistsError:
             archive_name = f"pc_control_backup_{tag}_{attempt}_{uuid.uuid4().hex[:6]}.zip"
             archive_path = BACKUPS_DIR / archive_name
+            lock_path = BACKUPS_DIR / f".{archive_name}.lock"
+            continue
+        if archive_path.exists():
+            lock_path.unlink(missing_ok=True)
+            archive_name = f"pc_control_backup_{tag}_{attempt}_{uuid.uuid4().hex[:6]}.zip"
+            archive_path = BACKUPS_DIR / archive_name
+            lock_path = BACKUPS_DIR / f".{archive_name}.lock"
+            continue
+        break
     else:
         raise RuntimeError("Could not allocate unique backup archive filename")
     current_manifest["archive_name"] = archive_name
@@ -641,18 +782,21 @@ def run_backup(force: bool = False, dry_run: bool = False, skip_vds: bool = Fals
     except BaseException:
         archive_path.unlink(missing_ok=True)
         raise
+    finally:
+        lock_path.unlink(missing_ok=True)
 
     # 6-7. Update state file and rotate backups ONLY when the snapshot is complete
-    is_complete_snapshot = (not local_fetch_failed) and (skip_vds or not vds_fetch_failed)
     if is_complete_snapshot:
-        tmp_state = STATE_FILE.with_name(f".{STATE_FILE.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
-        try:
-            tmp_state.write_text(json.dumps(current_manifest, indent=2, ensure_ascii=False), encoding="utf-8")
-            tmp_state.replace(STATE_FILE)
-        finally:
-            tmp_state.unlink(missing_ok=True)
+        state_payload = json.dumps(current_manifest, indent=2, ensure_ascii=False)
+        for target_state in (_mode_state_file(STATE_FILE, run_mode), STATE_FILE):
+            tmp_state = target_state.with_name(f".{target_state.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
+            try:
+                tmp_state.write_text(state_payload, encoding="utf-8")
+                tmp_state.replace(target_state)
+            finally:
+                tmp_state.unlink(missing_ok=True)
         logger.info("Updated backup state in %s", STATE_FILE.name)
-        rotate_backups(BACKUPS_DIR, logger, keep=MAX_BACKUP_RETENTION)
+        rotate_backups(BACKUPS_DIR, logger, keep=MAX_BACKUP_RETENTION, buckets=(run_mode, "partial"))
     else:
         logger.warning(
             "Skipped overwriting %s and rotating backups because snapshot was incomplete "
