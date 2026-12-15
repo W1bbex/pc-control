@@ -608,3 +608,62 @@ def test_scheduler_tick_notifies_user_when_stale_schedule_discarded():
     assert app.scheduled_shutdown_ts is None
     assert ui.send_message.called
     assert "просрочен" in ui.send_message.call_args[0][1].lower()
+
+
+def test_dashboard_auto_refresh_aborts_if_screen_changes_before_delivery():
+    """Verify a queued dashboard auto-refresh does not overwrite another menu inside TelegramDelivery."""
+    from vds_bot.telegram_delivery import TelegramDelivery
+    from vds_bot.telegram_ui import TelegramBotApi
+
+    ui = TelegramBotApi("dummy_token")
+    ui.delivery = TelegramDelivery(workers=1)
+    ui.call_raw = MagicMock(return_value={"ok": True, "result": {"message_id": 42}})
+
+    monitoring = MagicMock()
+    monitoring.telemetry_age.return_value = 5.0
+    monitoring.latest_telemetry = {"active_application": "telegram.exe", "in_pc_control_chat": True}
+    monitoring.dashboard_text.return_value = "Main Dashboard"
+
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=MagicMock(),
+        power_flow=MagicMock(),
+        physical_btn=MagicMock(),
+        monitoring=monitoring,
+        allowed_user_id=12345,
+        active_main_menu_message_id=42,
+        current_menu_view="main",
+        last_dashboard_auto_refresh=0.0,
+    )
+    app._main_menu_markup = MagicMock(return_value={"inline_keyboard": []})
+    app.save_state = MagicMock()
+
+    # Block the per-chat delivery queue briefly so the user switches to monitoring_menu before refresh sends
+    in_flight = threading.Event()
+    release = threading.Event()
+
+    def _blocking_nav():
+        in_flight.set()
+        release.wait(timeout=2.0)
+        app.current_menu_view = "monitoring_menu"
+
+    ui.delivery.submit(12345, _blocking_nav)
+    assert in_flight.wait(timeout=2.0)
+
+    refresh_done = threading.Event()
+
+    def _run_refresh():
+        try:
+            app.scheduler.check_dashboard_auto_refresh(time.time())
+        finally:
+            refresh_done.set()
+
+    t = threading.Thread(target=_run_refresh)
+    t.start()
+    time.sleep(0.05)
+    release.set()
+    assert refresh_done.wait(timeout=2.0)
+    t.join(timeout=2.0)
+    ui.delivery.close(timeout=2.0)
+
+    ui.call_raw.assert_not_called()

@@ -439,9 +439,39 @@ class PowerScheduler:
                     expected_mid = getattr(app, "active_main_menu_message_id", None)
                     if not expected_mid or getattr(app, "current_menu_view", "main") != "main":
                         return
+
+                def _can_send_dashboard():
+                    with app_lock:
+                        return (
+                            getattr(app, "active_main_menu_message_id", None) == expected_mid
+                            and getattr(app, "current_menu_view", "main") == "main"
+                        )
+
                 target_user = getattr(app, "allowed_user_id", ALLOWED_USER_ID)
                 text = app.monitoring.dashboard_text(getattr(app, "latest_media_state", None) or getattr(app.mqtt, "last_media_state", {}))
-                res = app.ui.send_message(target_user, text, reply_markup=app._main_menu_markup(), message_id=expected_mid)
+                markup = app._main_menu_markup()
+                if not _can_send_dashboard():
+                    return
+                send_fn = app.ui.send_message
+                try:
+                    import inspect
+
+                    params = inspect.signature(send_fn).parameters
+                    supports_guard = "guard" in params or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+                    )
+                except (TypeError, ValueError):
+                    supports_guard = False
+                if supports_guard:
+                    res = send_fn(
+                        target_user,
+                        text,
+                        reply_markup=markup,
+                        message_id=expected_mid,
+                        guard=_can_send_dashboard,
+                    )
+                else:
+                    res = send_fn(target_user, text, reply_markup=markup, message_id=expected_mid)
                 if isinstance(res, dict) and res.get("message_id") and not res.get("not_modified"):
                     new_mid = res["message_id"]
                     if new_mid != expected_mid:

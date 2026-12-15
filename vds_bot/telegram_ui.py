@@ -210,16 +210,24 @@ class TelegramBotApi:
             callback(result)
         return result
 
-    def send_message(self, chat_id, text, reply_markup=None, message_id=None, business_connection_id=None):
+    def _guarded_send(self, chat_id, text, reply_markup, message_id, business_connection_id, guard):
+        if callable(guard) and not guard():
+            return None
+        mid = message_id() if callable(message_id) else message_id
+        return self._send_message(chat_id, text, reply_markup, mid, business_connection_id)
+
+    def send_message(self, chat_id, text, reply_markup=None, message_id=None, business_connection_id=None, guard=None):
         return self._run_delivery(
             chat_id,
-            lambda: self._send_message(chat_id, text, reply_markup, message_id() if callable(message_id) else message_id, business_connection_id),
+            lambda: self._guarded_send(chat_id, text, reply_markup, message_id, business_connection_id, guard),
         )
 
-    def send_message_with_callback(self, chat_id, text, callback, reply_markup=None, message_id=None, business_connection_id=None):
+    def send_message_with_callback(
+        self, chat_id, text, callback, reply_markup=None, message_id=None, business_connection_id=None, guard=None
+    ):
         return self._run_delivery(
             chat_id,
-            lambda: self._send_message(chat_id, text, reply_markup, message_id() if callable(message_id) else message_id, business_connection_id),
+            lambda: self._guarded_send(chat_id, text, reply_markup, message_id, business_connection_id, guard),
             callback=callback,
         )
 
