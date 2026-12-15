@@ -55,6 +55,7 @@ def run_fast_foreground_watcher(agent: Any) -> None:
     last_title = None
     unresolved_hwnd = None
     unresolved_retries = 0
+    next_resolve_at = 0.0
 
     while not agent.stop_event.is_set():
         try:
@@ -64,6 +65,7 @@ def run_fast_foreground_watcher(agent: Any) -> None:
                     last_hwnd = hwnd
                     unresolved_hwnd = None
                     unresolved_retries = 0
+                    next_resolve_at = 0.0
                     last_exe_key = None
                     last_title = None
                     agent._close_active_session()
@@ -75,6 +77,11 @@ def run_fast_foreground_watcher(agent: Any) -> None:
                 if hwnd != unresolved_hwnd:
                     unresolved_hwnd = hwnd
                     unresolved_retries = 0
+                    next_resolve_at = 0.0
+
+                if unresolved_retries >= 3 and time.monotonic() < next_resolve_at:
+                    agent.stop_event.wait(0.5)
+                    continue
 
                 resolve_fn = _resolve_os_fn("resolve_hwnd_app_info", resolve_hwnd_app_info)
                 chat_fn = _resolve_os_fn("is_telegram_control_chat", is_telegram_control_chat)
@@ -87,11 +94,13 @@ def run_fast_foreground_watcher(agent: Any) -> None:
                     with agent.state_lock:
                         agent.in_pc_control_chat = False
                     if unresolved_retries >= 3:
-                        last_hwnd = hwnd
+                        backoff = min(10.0, 2.0 * (2 ** min(unresolved_retries - 3, 2)))
+                        next_resolve_at = time.monotonic() + backoff
                 else:
                     last_hwnd = hwnd
                     unresolved_hwnd = None
                     unresolved_retries = 0
+                    next_resolve_at = 0.0
                     exe_key = exe_name.lower()
                     in_chat = chat_fn(exe_key, title)
                     if exe_key != last_exe_key:

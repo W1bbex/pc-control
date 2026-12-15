@@ -233,3 +233,52 @@ def test_desktop_agent_ensure_mqtt_connection_clears_online_and_bounds_connect()
         assert da.mqtt_online is False
         mock_setup.assert_called_once()
         mock_conn.assert_called_once_with(max_attempts=1, timeout_per_attempt=5)
+
+
+def test_foreground_watcher_retries_after_three_resolve_failures_with_backoff(monkeypatch):
+    import threading
+
+    from desktop import foreground_watcher
+
+    stop_event = threading.Event()
+    calls = []
+    clock = [100.0]
+
+    class _FakeStopEvent:
+        def __init__(self):
+            self.ticks = 0
+
+        def is_set(self):
+            return stop_event.is_set()
+
+        def wait(self, timeout):
+            clock[0] += 1.0
+            self.ticks += 1
+            if self.ticks > 20:
+                stop_event.set()
+            return False
+
+    agent_obj = MagicMock()
+    agent_obj.stop_event = _FakeStopEvent()
+    agent_obj.state_lock = threading.Lock()
+    agent_obj.get_foreground_window_safe.return_value = 777
+
+    def fake_resolve(hwnd):
+        calls.append(hwnd)
+        if len(calls) < 4:
+            return (None, None, None)
+        stop_event.set()
+        return (r"C:\Apps\demo.exe", "demo.exe", "Demo Window")
+
+    import agent as agent_mod
+
+    monkeypatch.setattr(foreground_watcher.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(foreground_watcher, "resolve_hwnd_app_info", fake_resolve)
+    monkeypatch.setattr(agent_mod, "resolve_hwnd_app_info", fake_resolve, raising=False)
+    monkeypatch.setattr(foreground_watcher, "is_telegram_control_chat", lambda *_a: False)
+    monkeypatch.setattr(agent_mod, "is_telegram_control_chat", lambda *_a: False, raising=False)
+
+    foreground_watcher.run_fast_foreground_watcher(agent_obj)
+
+    assert len(calls) == 4
+    agent_obj._handle_active_app_change.assert_called_once_with(r"C:\Apps\demo.exe", "demo.exe", "Demo Window")
