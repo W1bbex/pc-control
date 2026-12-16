@@ -105,13 +105,10 @@ def get_unified_session_marker_path(home: Path | None = None) -> Path:
 
 
 def touch_unified_session_marker(home: Path | None = None) -> Path:
-    """Create or update ~/.gemini/antigravity-unified-session once so running clients reload auth."""
+    """Create or update ~/.gemini/antigravity-unified-session with a single write event."""
     marker = get_unified_session_marker_path(home)
     marker.parent.mkdir(parents=True, exist_ok=True)
-    if marker.exists():
-        os.utime(marker, None)
-    else:
-        marker.touch()
+    marker.write_bytes(b"")
     return marker
 
 
