@@ -485,3 +485,28 @@ def test_full_and_local_modes_deduplicate_independently_across_alternating_runs(
         # 2nd local with no code change -> skipped!
         assert auto_backup.run_backup(skip_vds=True) == 0
         assert mock_create.call_count == 2
+
+
+def test_rotate_preserves_last_verified_full_backup_when_newer_hash_mismatches(tmp_path):
+    import json
+    from zipfile import ZipFile
+
+    source = tmp_path / "source.py"
+    source.write_bytes(b"good")
+    vds = dict.fromkeys(auto_backup.VDS_MANIFEST_FILES, b"example")
+    manifest = auto_backup.build_manifest([source], vds, tmp_path)
+    good = tmp_path / "pc_control_backup_20260101_000001.zip"
+    bad = tmp_path / "pc_control_backup_20260102_000001.zip"
+    for path, content in ((good, b"good"), (bad, b"bad!")):
+        with ZipFile(path, "w") as archive:
+            archive.writestr("backup_manifest.json", json.dumps(manifest))
+            archive.writestr("local/source.py", content)
+            for name, body in vds.items():
+                archive.writestr(f"vds_server_live/{name}", body)
+    with ZipFile(bad) as archive:
+        assert archive.testzip() is None
+
+    auto_backup.rotate_backups(tmp_path, logging.getLogger(__name__), keep=1)
+
+    assert good.exists()
+    assert bad.exists()

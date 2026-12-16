@@ -369,47 +369,13 @@ def verify_existing_backup_archive(
         candidate = archives[-1]
 
     try:
-        with zipfile.ZipFile(candidate, "r") as zf:
-            bad_member = zf.testzip()
-            if bad_member is not None:
-                logger.warning("Existing backup archive %s is corrupted (first bad file: %s).", candidate.name, bad_member)
-                return False
-            if "backup_manifest.json" not in zf.namelist():
-                logger.warning("Existing backup archive %s is missing backup_manifest.json.", candidate.name)
-                return False
-            arc_manifest = json.loads(zf.read("backup_manifest.json").decode("utf-8"))
-            if not isinstance(arc_manifest, dict) or arc_manifest.get("combined_sha256") != previous_manifest.get("combined_sha256"):
-                logger.warning("Existing backup archive %s manifest hash mismatch.", candidate.name)
-                return False
-            expected_files = previous_manifest.get("files")
-            if not isinstance(expected_files, dict) or arc_manifest.get("files") != expected_files:
-                logger.warning("Existing backup archive %s manifest file map mismatch.", candidate.name)
-                return False
-            archive_members = set(zf.namelist())
-            expected_archive_paths: set[str] = {"backup_manifest.json"}
-            for key, meta in expected_files.items():
-                if not isinstance(meta, dict):
-                    return False
-                if key.startswith("local:"):
-                    arc_name = f"local/{key[len('local:'):]}"
-                elif key.startswith("vds:"):
-                    arc_name = f"vds_server_live/{key[len('vds:'):]}"
-                else:
-                    return False
-                if arc_name not in archive_members:
-                    logger.warning("Backup archive %s is missing expected file %s.", candidate.name, arc_name)
-                    return False
-                info = zf.getinfo(arc_name)
-                if info.file_size != meta.get("size"):
-                    logger.warning("Backup archive %s size mismatch for %s.", candidate.name, arc_name)
-                    return False
-                if hashlib.sha256(zf.read(arc_name)).hexdigest() != meta.get("sha256"):
-                    logger.warning("Backup archive %s SHA-256 mismatch for %s.", candidate.name, arc_name)
-                    return False
-                expected_archive_paths.add(arc_name)
-            if archive_members != expected_archive_paths:
-                logger.warning("Backup archive %s contains unexpected or stray entries.", candidate.name)
-                return False
+        manifest = _read_verified_archive_manifest(candidate)
+        if manifest["combined_sha256"] != previous_manifest.get("combined_sha256"):
+            logger.warning("Existing backup archive %s manifest hash mismatch.", candidate.name)
+            return False
+        if manifest["files"] != previous_manifest.get("files"):
+            logger.warning("Existing backup archive %s manifest file map mismatch.", candidate.name)
+            return False
         return True
     except Exception as exc:
         logger.warning("Failed integrity check for existing backup archive %s: %s", candidate.name, exc)
@@ -551,43 +517,46 @@ def compare_manifests(current: dict, previous: dict) -> tuple[bool, list[str], i
     return True, changes, size_delta
 
 
+def _read_verified_archive_manifest(arc_path: Path) -> dict:
+    """Read an archive only if every member matches the manifest."""
+    with zipfile.ZipFile(arc_path, "r") as zf:
+        names = zf.namelist()
+        if len(set(names)) != len(names):
+            raise ValueError("Duplicate archive members")
+        manifest = json.loads(zf.read("backup_manifest.json").decode("utf-8"))
+        if not _is_valid_manifest(manifest):
+            raise ValueError("Invalid archive manifest")
+        expected_paths = {"backup_manifest.json"}
+        for key, meta in manifest["files"].items():
+            scope, relative_path = key.split(":", 1)
+            prefix = "local" if scope == "local" else "vds_server_live"
+            arc_name = f"{prefix}/{relative_path}"
+            if zf.getinfo(arc_name).file_size != meta["size"]:
+                raise ValueError(f"Size mismatch for {arc_name}")
+            digest = hashlib.sha256()
+            with zf.open(arc_name) as member:
+                for chunk in iter(lambda: member.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            if digest.hexdigest() != meta["sha256"]:
+                raise ValueError(f"SHA-256 mismatch for {arc_name}")
+            expected_paths.add(arc_name)
+        if set(names) != expected_paths:
+            raise ValueError("Unexpected archive members")
+        return manifest
+
+
 def _classify_backup_archive(arc_path: Path) -> str:
     """Classify an existing backup ZIP as 'full', 'local', 'partial', or 'corrupt'."""
     try:
-        if not arc_path.is_file() or arc_path.stat().st_size == 0:
-            return "corrupt"
-        with zipfile.ZipFile(arc_path, "r") as zf:
-            if zf.testzip() is not None:
-                return "corrupt"
-            archive_members = set(zf.namelist())
-            if "backup_manifest.json" not in archive_members:
-                return "corrupt"
-            manifest = json.loads(zf.read("backup_manifest.json").decode("utf-8"))
-            if not _is_valid_manifest(manifest):
-                return "corrupt"
-            expected_paths: set[str] = {"backup_manifest.json"}
-            for key, meta in manifest["files"].items():
-                if key.startswith("local:"):
-                    arc_name = f"local/{key[len('local:'):]}"
-                elif key.startswith("vds:"):
-                    arc_name = f"vds_server_live/{key[len('vds:'):]}"
-                else:
-                    return "corrupt"
-                if arc_name not in archive_members:
-                    return "corrupt"
-                if zf.getinfo(arc_name).file_size != meta["size"]:
-                    return "corrupt"
-                expected_paths.add(arc_name)
-            if archive_members != expected_paths:
-                return "corrupt"
-            if manifest.get("incomplete") is True or manifest.get("backup_mode") == "partial":
-                return "partial"
-            vds_names = {k[len("vds:"):] for k in manifest["files"] if k.startswith("vds:")}
-            if not vds_names:
-                return "local"
-            if all(req in vds_names for req in VDS_MANIFEST_FILES):
-                return "full"
+        manifest = _read_verified_archive_manifest(arc_path)
+        if manifest.get("incomplete") is True or manifest.get("backup_mode") == "partial":
             return "partial"
+        vds_names = {k[len("vds:"):] for k in manifest["files"] if k.startswith("vds:")}
+        if not vds_names:
+            return "local"
+        if all(req in vds_names for req in VDS_MANIFEST_FILES):
+            return "full"
+        return "partial"
     except Exception:
         return "corrupt"
 
