@@ -50,7 +50,7 @@ def _update_title_and_emoji(
 
 
 def run_fast_foreground_watcher(agent: Any) -> None:
-    last_hwnd = None
+    resolved_hwnd = None
     last_exe_key = None
     last_title = None
     unresolved_hwnd = None
@@ -60,9 +60,9 @@ def run_fast_foreground_watcher(agent: Any) -> None:
     while not agent.stop_event.is_set():
         try:
             hwnd = agent.get_foreground_window_safe()
-            if hwnd != last_hwnd:
+            if hwnd != resolved_hwnd or (not hwnd and unresolved_hwnd is not None):
                 if not hwnd:
-                    last_hwnd = hwnd
+                    resolved_hwnd = hwnd
                     unresolved_hwnd = None
                     unresolved_retries = 0
                     next_resolve_at = 0.0
@@ -88,6 +88,8 @@ def run_fast_foreground_watcher(agent: Any) -> None:
                 exe_path, exe_name, title = resolve_fn(hwnd)
                 if not exe_name:
                     unresolved_retries += 1
+                    # No session remains associated with the previous resolved window.
+                    resolved_hwnd = None
                     last_exe_key = None
                     last_title = None
                     agent._close_active_session()
@@ -97,7 +99,7 @@ def run_fast_foreground_watcher(agent: Any) -> None:
                         backoff = min(10.0, 2.0 * (2 ** min(unresolved_retries - 3, 2)))
                         next_resolve_at = time.monotonic() + backoff
                 else:
-                    last_hwnd = hwnd
+                    resolved_hwnd = hwnd
                     unresolved_hwnd = None
                     unresolved_retries = 0
                     next_resolve_at = 0.0
