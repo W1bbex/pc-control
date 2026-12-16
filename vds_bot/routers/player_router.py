@@ -48,7 +48,7 @@ def route_player_callback(app, data: str, chat_id: int, message_id: int, callbac
 
         # Optimistic state update for instant UI button feedback (<50ms)
         is_active = bool(media_state.get("active"))
-        optimistic_patch = {}
+        optimistic_patch: dict[str, Any] = {}
         sent_ok = True
 
         def _reset_edit_throttle():
