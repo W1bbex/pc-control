@@ -1,5 +1,6 @@
 import hashlib
 import io
+import itertools
 import json
 import logging
 import tarfile
@@ -510,3 +511,231 @@ def test_rotate_preserves_last_verified_full_backup_when_newer_hash_mismatches(t
 
     assert good.exists()
     assert bad.exists()
+
+
+@pytest.mark.parametrize(
+    (
+        "local_failed",
+        "vds_failed",
+        "skip_vds",
+        "force",
+        "dry_run",
+        "has_changed",
+        "existing_archive_ok",
+        "expected",
+    ),
+    [
+        # Local failures without force abort regardless of dry_run / VDS state
+        (
+            True,
+            False,
+            True,
+            False,
+            False,
+            True,
+            True,
+            auto_backup.BackupDecision("abort", 1, "local_fetch_failed", True, False),
+        ),
+        (
+            True,
+            True,
+            False,
+            False,
+            True,
+            False,
+            True,
+            auto_backup.BackupDecision("abort", 1, "local_fetch_failed", True, False),
+        ),
+        # VDS failures abort only when skip_vds=False and force=False
+        (
+            False,
+            True,
+            False,
+            False,
+            False,
+            True,
+            True,
+            auto_backup.BackupDecision("abort", 1, "vds_fetch_failed", True, False),
+        ),
+        # skip_vds=True ignores vds_failed
+        (
+            False,
+            True,
+            True,
+            False,
+            False,
+            True,
+            False,
+            auto_backup.BackupDecision("write_complete", 0, "changes_detected", False, True),
+        ),
+        # Unchanged + verified skips (including when dry_run=True)
+        (
+            False,
+            False,
+            False,
+            False,
+            False,
+            False,
+            True,
+            auto_backup.BackupDecision("skip", 0, "unchanged_verified", False, False),
+        ),
+        (
+            False,
+            False,
+            True,
+            False,
+            True,
+            False,
+            True,
+            auto_backup.BackupDecision("skip", 0, "unchanged_verified", False, False),
+        ),
+        # Unchanged + missing/corrupt archive rebuilds or runs dry-run
+        (
+            False,
+            False,
+            True,
+            False,
+            False,
+            False,
+            False,
+            auto_backup.BackupDecision("write_complete", 0, "rebuild_missing_or_corrupt", False, True),
+        ),
+        (
+            False,
+            False,
+            True,
+            False,
+            True,
+            False,
+            False,
+            auto_backup.BackupDecision("dry_run", 0, "dry_run", False, False),
+        ),
+        # Dry-run on change, force, and forced-incomplete
+        (
+            False,
+            False,
+            False,
+            False,
+            True,
+            True,
+            True,
+            auto_backup.BackupDecision("dry_run", 0, "dry_run", False, False),
+        ),
+        (
+            False,
+            False,
+            True,
+            True,
+            True,
+            False,
+            True,
+            auto_backup.BackupDecision("dry_run", 0, "dry_run", False, False),
+        ),
+        (
+            True,
+            False,
+            True,
+            True,
+            True,
+            False,
+            True,
+            auto_backup.BackupDecision("dry_run", 0, "dry_run", True, False),
+        ),
+        # Forced partial writes (never update state or rotate)
+        (
+            True,
+            False,
+            True,
+            True,
+            False,
+            True,
+            False,
+            auto_backup.BackupDecision("write_partial", 0, "forced_incomplete", True, False),
+        ),
+        (
+            False,
+            True,
+            False,
+            True,
+            False,
+            False,
+            True,
+            auto_backup.BackupDecision("write_partial", 0, "forced_incomplete", True, False),
+        ),
+        # Complete forced write when unchanged & healthy
+        (
+            False,
+            False,
+            False,
+            True,
+            False,
+            False,
+            True,
+            auto_backup.BackupDecision("write_complete", 0, "forced", False, True),
+        ),
+    ],
+)
+def test_decide_backup_action_matrix(
+    local_failed,
+    vds_failed,
+    skip_vds,
+    force,
+    dry_run,
+    has_changed,
+    existing_archive_ok,
+    expected,
+):
+    assert not hasattr(auto_backup, "_is_full_backup_archive")
+    actual = auto_backup._decide_backup_action(
+        local_failed=local_failed,
+        vds_failed=vds_failed,
+        skip_vds=skip_vds,
+        force=force,
+        dry_run=dry_run,
+        has_changed=has_changed,
+        existing_archive_ok=existing_archive_ok,
+    )
+    assert actual == expected
+
+
+def test_decide_backup_action_exhaustive_invariants():
+    for local_failed, vds_failed, skip_vds, force, dry_run, has_changed, existing_archive_ok in itertools.product(
+        [False, True], repeat=7
+    ):
+        decision = auto_backup._decide_backup_action(
+            local_failed=local_failed,
+            vds_failed=vds_failed,
+            skip_vds=skip_vds,
+            force=force,
+            dry_run=dry_run,
+            has_changed=has_changed,
+            existing_archive_ok=existing_archive_ok,
+        )
+        incomplete = local_failed or (vds_failed and not skip_vds)
+        should_abort = incomplete and not force
+        should_skip = (not should_abort) and (not force) and (not has_changed) and existing_archive_ok
+        should_dry_run = (not should_abort) and (not should_skip) and dry_run
+        should_write_partial = (not should_abort) and (not should_skip) and (not dry_run) and incomplete
+        should_write_complete = (not should_abort) and (not should_skip) and (not dry_run) and (not incomplete)
+
+        assert (decision.action == "abort") is should_abort
+        assert decision.exit_code == (1 if should_abort else 0)
+        assert decision.update_state_and_rotate is should_write_complete
+        assert decision.mark_incomplete is incomplete
+        assert (decision.action == "skip") is should_skip
+        assert (decision.action == "dry_run") is should_dry_run
+        assert (decision.action == "write_partial") is should_write_partial
+        assert (decision.action == "write_complete") is should_write_complete
+
+
+def test_run_backup_dry_run_skips_archive_and_state_creation(tmp_path, monkeypatch):
+    backups = tmp_path / "backups"
+    (tmp_path / "agent.py").write_text("value = 1\n", encoding="utf-8")
+    monkeypatch.setattr(auto_backup, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(auto_backup, "BACKUPS_DIR", backups)
+    monkeypatch.setattr(auto_backup, "STATE_FILE", backups / ".backup_state.json")
+    monkeypatch.setattr(auto_backup, "setup_logger", lambda _scheduled=False: logging.getLogger(__name__))
+
+    assert auto_backup.run_backup(dry_run=True, skip_vds=True) == 0
+    assert list(backups.glob("pc_control_backup_*.zip")) == []
+    assert not (backups / ".backup_state.json").exists()

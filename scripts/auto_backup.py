@@ -26,8 +26,10 @@ import tarfile
 import time
 import uuid
 import zipfile
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Literal
 
 # Ensure UTF-8 on Windows
 if hasattr(sys.stdout, "reconfigure"):
@@ -562,10 +564,6 @@ def _classify_backup_archive(arc_path: Path) -> str:
         return "corrupt"
 
 
-def _is_full_backup_archive(arc_path: Path) -> bool:
-    return _classify_backup_archive(arc_path) == "full"
-
-
 def rotate_backups(
     backups_dir: Path,
     logger: logging.Logger,
@@ -631,7 +629,149 @@ def create_backup_archive(
     logger.info("Backup archive finalized! File size: %.2f KB", archive_path.stat().st_size / 1024)
 
 
-def run_backup(force: bool = False, dry_run: bool = False, skip_vds: bool = False, scheduled: bool = False):
+@dataclass(frozen=True)
+class BackupDecision:
+    """Pure outcome describing which branch run_backup should execute."""
+
+    action: Literal["abort", "skip", "dry_run", "write_partial", "write_complete"]
+    exit_code: int
+    reason: str
+    mark_incomplete: bool
+    update_state_and_rotate: bool
+
+
+def _decide_backup_action(
+    *,
+    local_failed: bool,
+    vds_failed: bool,
+    skip_vds: bool,
+    force: bool,
+    dry_run: bool,
+    has_changed: bool,
+    existing_archive_ok: bool,
+) -> BackupDecision:
+    effective_vds_failed = vds_failed and not skip_vds
+    if local_failed and not force:
+        return BackupDecision(
+            action="abort",
+            exit_code=1,
+            reason="local_fetch_failed",
+            mark_incomplete=True,
+            update_state_and_rotate=False,
+        )
+    if effective_vds_failed and not force:
+        return BackupDecision(
+            action="abort",
+            exit_code=1,
+            reason="vds_fetch_failed",
+            mark_incomplete=True,
+            update_state_and_rotate=False,
+        )
+    if not has_changed and not force and existing_archive_ok:
+        return BackupDecision(
+            action="skip",
+            exit_code=0,
+            reason="unchanged_verified",
+            mark_incomplete=False,
+            update_state_and_rotate=False,
+        )
+    is_complete = (not local_failed) and (not effective_vds_failed)
+    if dry_run:
+        return BackupDecision(
+            action="dry_run",
+            exit_code=0,
+            reason="dry_run",
+            mark_incomplete=not is_complete,
+            update_state_and_rotate=False,
+        )
+    if not is_complete:
+        return BackupDecision(
+            action="write_partial",
+            exit_code=0,
+            reason="forced_incomplete",
+            mark_incomplete=True,
+            update_state_and_rotate=False,
+        )
+    if has_changed:
+        reason = "changes_detected"
+    elif force:
+        reason = "forced"
+    else:
+        reason = "rebuild_missing_or_corrupt"
+    return BackupDecision(
+        action="write_complete",
+        exit_code=0,
+        reason=reason,
+        mark_incomplete=False,
+        update_state_and_rotate=True,
+    )
+
+
+def _collect_vds_snapshot(skip_vds: bool, logger: logging.Logger) -> tuple[dict[str, bytes], bool]:
+    """Fetch live VDS files unless skipped, returning (files, fetch_failed)."""
+    if skip_vds:
+        logger.info("VDS check skipped via --skip-vds flag.")
+        return {}, False
+    try:
+        vds_files = collect_vds_code_files(logger)
+        missing_required = [fn for fn in VDS_MANIFEST_FILES if fn not in vds_files]
+        if not vds_files or missing_required:
+            logger.warning(
+                "VDS fetch incomplete (got %d files, missing %d required files). Treating as sync failure.",
+                len(vds_files),
+                len(missing_required),
+            )
+            return vds_files, True
+        return vds_files, False
+    except Exception as e:
+        logger.warning("VDS fetch encountered an error: %s.", e)
+        return {}, True
+
+
+def _allocate_archive_target(backups_dir: Path) -> tuple[str, Path, Path]:
+    """Reserve a unique archive filename via an exclusive sidecar lock file."""
+    tag = datetime.now().strftime("%Y%m%d_%H%M%S")
+    archive_name = f"pc_control_backup_{tag}.zip"
+    archive_path = backups_dir / archive_name
+    lock_path = backups_dir / f".{archive_name}.lock"
+    for attempt in range(1, 1000):
+        if archive_path.exists():
+            archive_name = f"pc_control_backup_{tag}_{attempt}_{uuid.uuid4().hex[:6]}.zip"
+            archive_path = backups_dir / archive_name
+            lock_path = backups_dir / f".{archive_name}.lock"
+            continue
+        try:
+            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            os.close(fd)
+        except FileExistsError:
+            archive_name = f"pc_control_backup_{tag}_{attempt}_{uuid.uuid4().hex[:6]}.zip"
+            archive_path = backups_dir / archive_name
+            lock_path = backups_dir / f".{archive_name}.lock"
+            continue
+        if archive_path.exists():
+            lock_path.unlink(missing_ok=True)
+            archive_name = f"pc_control_backup_{tag}_{attempt}_{uuid.uuid4().hex[:6]}.zip"
+            archive_path = backups_dir / archive_name
+            lock_path = backups_dir / f".{archive_name}.lock"
+            continue
+        return archive_name, archive_path, lock_path
+    raise RuntimeError("Could not allocate unique backup archive filename")
+
+
+def _persist_backup_state(state_file: Path, run_mode: str, manifest: dict, logger: logging.Logger) -> None:
+    """Atomically write mode-specific and global backup state files."""
+    state_payload = json.dumps(manifest, indent=2, ensure_ascii=False)
+    for target_state in (_mode_state_file(state_file, run_mode), state_file):
+        tmp_state = target_state.with_name(f".{target_state.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
+        try:
+            tmp_state.write_text(state_payload, encoding="utf-8")
+            tmp_state.replace(target_state)
+        finally:
+            tmp_state.unlink(missing_ok=True)
+    logger.info("Updated backup state in %s", state_file.name)
+
+
+def run_backup(force: bool = False, dry_run: bool = False, skip_vds: bool = False, scheduled: bool = False) -> int:
     logger = setup_logger(scheduled)
     logger.info("=== PCControlAgent Code Backup Started ===")
 
@@ -645,63 +785,69 @@ def run_backup(force: bool = False, dry_run: bool = False, skip_vds: bool = Fals
     local_failures = [*local_walk_errors, *local_read_failures]
     local_fetch_failed = bool(local_failures)
     logger.info("Indexed %d local source code files.", len(local_blobs))
-    if local_fetch_failed and not force:
-        logger.error(
-            "Refusing to generate partial backup due to %d local scan/read failures (%s).",
-            len(local_failures),
-            ", ".join(local_failures[:10]),
-        )
-        return 1
 
-    # 2. Collect VDS files
-    vds_files: dict[str, bytes] = {}
-    vds_fetch_failed = False
-    if not skip_vds:
-        try:
-            vds_files = collect_vds_code_files(logger)
-            missing_required = [fn for fn in VDS_MANIFEST_FILES if fn not in vds_files]
-            if not vds_files or missing_required:
-                vds_fetch_failed = True
-                logger.warning(
-                    "VDS fetch incomplete (got %d files, missing %d required files). Treating as sync failure.",
-                    len(vds_files),
-                    len(missing_required),
-                )
-        except Exception as e:
-            vds_fetch_failed = True
-            logger.warning("VDS fetch encountered an error: %s.", e)
+    # 2. Collect VDS files (skip SSH roundtrip if local already failed without --force)
+    if force or not local_fetch_failed:
+        vds_files, vds_fetch_failed = _collect_vds_snapshot(skip_vds, logger)
     else:
-        logger.info("VDS check skipped via --skip-vds flag.")
+        vds_files, vds_fetch_failed = {}, False
 
-    if vds_fetch_failed and not force:
-        logger.error(
-            "Refusing to generate partial backup without VDS files while VDS is enabled. "
-            "This protects full backup archives from being rotated out by degraded snapshots. "
-            "Use --skip-vds if you explicitly wish to back up local code only."
-        )
-        return 1
-
-    # 3. Build current manifest from the exact in-memory snapshot that will be archived
+    # 3. Build & compare manifests when we are not immediately aborting
     run_mode = "local" if skip_vds else "full"
-    is_complete_snapshot = (not local_fetch_failed) and (skip_vds or not vds_fetch_failed)
-    current_manifest = build_manifest(local_blobs, vds_files, BASE_DIR)
-    if not is_complete_snapshot:
-        current_manifest["incomplete"] = True
-    current_size = current_manifest["total_code_bytes"]
-    logger.info("Current total clean code size: %d bytes (%.2f KB) across %d files.",
-                current_size, current_size / 1024, current_manifest["total_files"])
+    will_abort = (local_fetch_failed or (vds_fetch_failed and not skip_vds)) and not force
+    if will_abort:
+        current_manifest: dict = {}
+        has_changed = False
+        changes: list[str] = []
+        size_delta = 0
+        existing_archive_ok = False
+    else:
+        current_manifest = build_manifest(local_blobs, vds_files, BASE_DIR)
+        current_size = current_manifest["total_code_bytes"]
+        logger.info(
+            "Current total clean code size: %d bytes (%.2f KB) across %d files.",
+            current_size,
+            current_size / 1024,
+            current_manifest["total_files"],
+        )
+        previous_manifest = _load_previous_manifest(STATE_FILE, run_mode, logger)
+        has_changed, changes, size_delta = compare_manifests(current_manifest, previous_manifest)
+        existing_archive_ok = (
+            verify_existing_backup_archive(BACKUPS_DIR, previous_manifest, logger)
+            if (not has_changed and not force)
+            else False
+        )
 
-    # 4. Compare with last state for the current mode
-    previous_manifest = _load_previous_manifest(STATE_FILE, run_mode, logger)
+    decision = _decide_backup_action(
+        local_failed=local_fetch_failed,
+        vds_failed=vds_fetch_failed,
+        skip_vds=skip_vds,
+        force=force,
+        dry_run=dry_run,
+        has_changed=has_changed,
+        existing_archive_ok=existing_archive_ok,
+    )
 
-    has_changed, changes, size_delta = compare_manifests(current_manifest, previous_manifest)
+    if decision.action == "abort":
+        if decision.reason == "local_fetch_failed":
+            logger.error(
+                "Refusing to generate partial backup due to %d local scan/read failures (%s).",
+                len(local_failures),
+                ", ".join(local_failures[:10]),
+            )
+        else:
+            logger.error(
+                "Refusing to generate partial backup without VDS files while VDS is enabled. "
+                "This protects full backup archives from being rotated out by degraded snapshots. "
+                "Use --skip-vds if you explicitly wish to back up local code only."
+            )
+        return decision.exit_code
 
-    if not has_changed and not force:
-        if verify_existing_backup_archive(BACKUPS_DIR, previous_manifest, logger):
-            logger.info("✓ No code changes detected since last backup. SHA-256 tree matches exactly.")
-            logger.info("Backup skipped (archive not needed). Total code size unchanged: %.2f KB.", current_size / 1024)
-            return 0
-        logger.warning("State matches latest hash, but existing archive is missing or damaged; rebuilding backup.")
+    if decision.action == "skip":
+        current_size = current_manifest["total_code_bytes"]
+        logger.info("✓ No code changes detected since last backup. SHA-256 tree matches exactly.")
+        logger.info("Backup skipped (archive not needed). Total code size unchanged: %.2f KB.", current_size / 1024)
+        return decision.exit_code
 
     if has_changed:
         sign = "+" if size_delta >= 0 else ""
@@ -710,41 +856,19 @@ def run_backup(force: bool = False, dry_run: bool = False, skip_vds: bool = Fals
             logger.info("  %s", ch)
         if len(changes) > 15:
             logger.info("  ... and %d more changes", len(changes) - 15)
+    elif not force and not existing_archive_ok:
+        logger.warning("State matches latest hash, but existing archive is missing or damaged; rebuilding backup.")
     elif force:
         logger.info("Force flag specified: generating backup regardless of changes.")
 
-    if dry_run:
+    if decision.action == "dry_run":
         logger.info("[DRY-RUN] Archive creation skipped.")
-        return 0
+        return decision.exit_code
 
-    # 5. Create Archive with sidecar-lock collision-safe naming (never exposes a 0-byte .zip)
-    tag = datetime.now().strftime("%Y%m%d_%H%M%S")
-    archive_name = f"pc_control_backup_{tag}.zip"
-    archive_path = BACKUPS_DIR / archive_name
-    lock_path = BACKUPS_DIR / f".{archive_name}.lock"
-    for attempt in range(1, 1000):
-        if archive_path.exists():
-            archive_name = f"pc_control_backup_{tag}_{attempt}_{uuid.uuid4().hex[:6]}.zip"
-            archive_path = BACKUPS_DIR / archive_name
-            lock_path = BACKUPS_DIR / f".{archive_name}.lock"
-            continue
-        try:
-            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            os.close(fd)
-        except FileExistsError:
-            archive_name = f"pc_control_backup_{tag}_{attempt}_{uuid.uuid4().hex[:6]}.zip"
-            archive_path = BACKUPS_DIR / archive_name
-            lock_path = BACKUPS_DIR / f".{archive_name}.lock"
-            continue
-        if archive_path.exists():
-            lock_path.unlink(missing_ok=True)
-            archive_name = f"pc_control_backup_{tag}_{attempt}_{uuid.uuid4().hex[:6]}.zip"
-            archive_path = BACKUPS_DIR / archive_name
-            lock_path = BACKUPS_DIR / f".{archive_name}.lock"
-            continue
-        break
-    else:
-        raise RuntimeError("Could not allocate unique backup archive filename")
+    if decision.mark_incomplete:
+        current_manifest["incomplete"] = True
+
+    archive_name, archive_path, lock_path = _allocate_archive_target(BACKUPS_DIR)
     current_manifest["archive_name"] = archive_name
 
     try:
@@ -755,17 +879,8 @@ def run_backup(force: bool = False, dry_run: bool = False, skip_vds: bool = Fals
     finally:
         lock_path.unlink(missing_ok=True)
 
-    # 6-7. Update state file and rotate backups ONLY when the snapshot is complete
-    if is_complete_snapshot:
-        state_payload = json.dumps(current_manifest, indent=2, ensure_ascii=False)
-        for target_state in (_mode_state_file(STATE_FILE, run_mode), STATE_FILE):
-            tmp_state = target_state.with_name(f".{target_state.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
-            try:
-                tmp_state.write_text(state_payload, encoding="utf-8")
-                tmp_state.replace(target_state)
-            finally:
-                tmp_state.unlink(missing_ok=True)
-        logger.info("Updated backup state in %s", STATE_FILE.name)
+    if decision.update_state_and_rotate:
+        _persist_backup_state(STATE_FILE, run_mode, current_manifest, logger)
         rotate_backups(BACKUPS_DIR, logger, keep=MAX_BACKUP_RETENTION, buckets=(run_mode, "partial"))
     else:
         logger.warning(
@@ -777,7 +892,7 @@ def run_backup(force: bool = False, dry_run: bool = False, skip_vds: bool = Fals
         )
 
     logger.info("=== PCControlAgent Code Backup Completed Successfully ===")
-    return 0
+    return decision.exit_code
 
 
 def main():
