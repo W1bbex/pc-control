@@ -317,6 +317,12 @@ class AntigravityService:
         launch_error = None
         if eff_target in ("ide", "all"):
             if blocking:
+                if not self._settings.auto_close_clients:
+                    running = ", ".join(blocking)
+                    raise RuntimeError(
+                        f"Cannot switch {TARGET_LABELS[eff_target]} while {running} is running; "
+                        "enable 'auto_close_clients' or close the client first"
+                    )
                 stop_target_processes("ide")
             hot_swapped = eff_target == "all" and not blocking
         else:

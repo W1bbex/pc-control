@@ -234,7 +234,7 @@ def _settings_from_data(data: dict) -> dict[str, Any]:
         "skip_restricted": bool(cfg.get("skip_restricted", True)),
         "email_display": str(cfg.get("email_display", "full") or "full"),
         "default_target": str(cfg.get("default_target", "ask") or "ask"),
-        "auto_close_clients": bool(cfg.get("auto_close_clients", False)),
+        "auto_close_clients": bool(cfg.get("auto_close_clients", True)),
         "show_3p_quotas": bool(cfg.get("show_3p_quotas", False)),
         "exact_percent": bool(cfg.get("exact_percent", True)),
     }

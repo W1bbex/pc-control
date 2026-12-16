@@ -505,3 +505,78 @@ def test_refresh_access_token_requires_and_uses_env_credentials(monkeypatch):
     assert refreshed.access_token == "fresh-at"
     assert captured["client_id"] == "env-client-id"
     assert captured["client_secret"] == "env-client-secret"
+
+
+def test_switch_account_enforces_auto_close_clients_setting(tmp_path):
+    assert AppSettings().auto_close_clients is True
+
+    db_path = tmp_path / "cloud_accounts.db"
+    cfg_path = tmp_path / "settings.json"
+    qcache = tmp_path / "quota_cache.json"
+    home = tmp_path / "home"
+    appdata = tmp_path / "appdata"
+    now = int(time.time())
+
+    _create_cloud_db(
+        db_path,
+        [
+            {
+                "id": "acc1",
+                "email": "one@gmail.com",
+                "name": "One",
+                "token": {"access_token": "at1", "refresh_token": "1//rt1", "expiry_timestamp": now + 3600},
+                "is_active": False,
+            }
+        ],
+    )
+
+    cred_box: dict[str, str | None] = {"val": None}
+
+    def fake_blocking(target: str) -> list[str]:
+        return ["Antigravity IDE.exe"] if target in ("ide", "all") else []
+
+    with patch.dict("os.environ", {"AG_QUOTA_CACHE": str(qcache)}), \
+         patch.object(AntigravityService, "is_ide_running", return_value=True), \
+         patch("core.antigravity.service.find_blocking_processes", side_effect=fake_blocking), \
+         patch("core.antigravity.service.stop_target_processes", return_value=True) as mock_stop, \
+         patch("core.antigravity.service.launch_ide", return_value=True) as mock_launch:
+        svc = AntigravityService(
+            db_path=db_path,
+            settings_path=cfg_path,
+            quota_cache_path=qcache,
+            home=home,
+            appdata=appdata,
+            refresh_fn=lambda accs: (list(accs), {}),
+            read_cred=lambda: cred_box["val"],
+            write_cred=lambda p: cred_box.__setitem__("val", p),
+            read_snapshot=lambda _t: cred_box["val"],
+            restore_snapshot=lambda s, _t: cred_box.__setitem__("val", s),
+            worker_poll_sec=0.05,
+        )
+
+        # Disabling auto_close_clients blocks IDE / ALL switches while process is running
+        upd = svc.update_setting("auto_close_clients", False)
+        assert upd["settings"]["auto_close_clients"] is False
+        assert load_settings(cfg_path).auto_close_clients is False
+
+        with pytest.raises(RuntimeError, match="Antigravity IDE\\.exe.*auto_close_clients"):
+            svc.switch_account("one@gmail.com", target="ide")
+        with pytest.raises(RuntimeError, match="auto_close_clients"):
+            svc.switch_account("one@gmail.com", target="all")
+        mock_stop.assert_not_called()
+
+        # Hot-swap targets remain allowed even when auto_close_clients=False
+        sw_classic = svc.switch_account("one@gmail.com", target="classic")
+        assert sw_classic["success"] is True
+        assert sw_classic["hot_swapped"] is True
+        mock_stop.assert_not_called()
+
+        # Re-enabling auto_close_clients allows closing blocking IDE process and relaunching
+        svc.update_setting("auto_close_clients", True)
+        assert load_settings(cfg_path).auto_close_clients is True
+        sw_ide = svc.switch_account("one@gmail.com", target="ide", restart_ide=True)
+        assert sw_ide["success"] is True
+        assert sw_ide["hot_swapped"] is False
+        assert sw_ide["restarted_ide"] is True
+        mock_stop.assert_called_once_with("ide")
+        mock_launch.assert_called_once()

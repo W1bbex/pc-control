@@ -22,7 +22,7 @@ class AppSettings:
     skip_restricted: bool = True
     email_display: str = "full"
     default_target: str = "ask"
-    auto_close_clients: bool = False
+    auto_close_clients: bool = True
     show_3p_quotas: bool = False
     exact_percent: bool = True
 
