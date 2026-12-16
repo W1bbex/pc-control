@@ -1,9 +1,20 @@
 #!/usr/bin/env python3
 """Inline keyboard markup builders for PC Control Bot."""
 
-import hashlib
 import logging
 
+from .antigravity_ui import (
+    antigravity_account_markup as _ag_account_markup,
+)
+from .antigravity_ui import (
+    antigravity_card_markup as _ag_card_markup,
+)
+from .antigravity_ui import (
+    antigravity_settings_markup as _ag_settings_markup,
+)
+from .antigravity_ui import (
+    format_account_label as _ag_format_account_label,
+)
 from .ui_icons import (
     DEFAULT_PLAYER_ICONS,
     EMOJI_BTN_APPS,
@@ -671,118 +682,16 @@ class UiMarkupsMixin:
 
     @staticmethod
     def format_antigravity_account_label(acc: dict, accounts: list) -> str:
-        """Return account display name, appending email local-part when names collide."""
-        raw_email = str(acc.get("email") or "").strip()
-        raw_name = str(acc.get("name") or "").strip()
-        base_name = raw_name or (raw_email.split("@")[0] if "@" in raw_email else "Без имени")
-
-        norm_target = base_name.casefold()
-        same_name_count = 0
-        for other in accounts or []:
-            o_email = str(other.get("email") or "").strip()
-            o_name = str(other.get("name") or "").strip() or (o_email.split("@")[0] if "@" in o_email else "Без имени")
-            if o_name.casefold() == norm_target:
-                same_name_count += 1
-
-        if same_name_count > 1 and raw_email:
-            local_part = raw_email.split("@")[0]
-            if local_part and local_part.casefold() != norm_target:
-                return f"{base_name} ({local_part})"
-            return f"{base_name} ({raw_email})"
-        return base_name
+        return _ag_format_account_label(acc, accounts)
 
     def antigravity_card_markup(self, data: dict) -> dict:
-        raw_accounts = data.get("accounts") if isinstance(data, dict) else None
-        accounts = raw_accounts if isinstance(raw_accounts, list) else []
-        rows = []
+        return _ag_card_markup(data)
 
-        refresh_icon = ICONS.get("refresh")
-        check_icon = ICONS.get("check")
-        back_icon = ICONS.get("back")
-        gear_icon = ICONS.get("gear")
-        term_icon = ICONS.get("terminal")
+    def antigravity_account_markup(self, data: dict, account_ref: str) -> dict:
+        return _ag_account_markup(data, account_ref)
 
-        # 1. Accounts grid (buttons to switch, capped at 25 to respect Telegram limits)
-        visible_accounts = accounts[:25]
-        for acc in visible_accounts:
-            is_active = acc.get("is_active", False)
-            acc_id = str(acc.get("id", ""))
-            name = self.format_antigravity_account_label(acc, accounts)
-            has_quota = acc.get("has_quota_data", True)
-            pct = acc.get("min_quota")
-            pct = 0 if pct is None else pct
-            pct_label = f"{pct}%" if has_quota else "н/д"
-
-            cb_data = f"ag_switch:{acc_id}"
-            if len(cb_data.encode("utf-8")) > 64:
-                short_hash = hashlib.sha256(acc_id.encode("utf-8")).hexdigest()[:16]
-                cb_data = f"ag_switch:#{short_hash}"
-
-            if is_active:
-                btn = {
-                    "text": f"{name} (Активен)",
-                    "style": "success",
-                    "callback_data": "ag_noop",
-                }
-                if check_icon:
-                    btn["icon_custom_emoji_id"] = check_icon
-            else:
-                btn = {
-                    "text": f"{name} ({pct_label})",
-                    "style": "primary",
-                    "callback_data": cb_data,
-                }
-            rows.append([btn])
-
-        if len(accounts) > 25:
-            rows.append([{
-                "text": f"📋 Показаны 25 из {len(accounts)} аккаунтов",
-                "callback_data": "ag_overflow_info",
-            }])
-
-        # 2. Auto-switch, Heal & Restart actions
-        action_row = [
-            {
-                "text": "Авто-выбор лучшего",
-                "style": "primary",
-                "icon_custom_emoji_id": gear_icon,
-                "callback_data": "ag_switch:auto",
-            },
-            {
-                "text": "Лечение AG & VPN",
-                "icon_custom_emoji_id": refresh_icon,
-                "callback_data": "ag_heal",
-            },
-        ]
-        rows.append(action_row)
-
-        rows.append([
-            {
-                "text": "Перезапуск IDE",
-                "icon_custom_emoji_id": term_icon,
-                "callback_data": "ag_restart",
-            }
-        ])
-
-        # 3. Bottom controls
-        bottom_row = [
-            {
-                "text": "Обновить",
-                "style": "primary",
-                "callback_data": "ag_refresh",
-            },
-            {
-                "text": "Меню",
-                "callback_data": "menu",
-            },
-        ]
-        if refresh_icon:
-            bottom_row[0]["icon_custom_emoji_id"] = refresh_icon
-        if back_icon:
-            bottom_row[1]["icon_custom_emoji_id"] = back_icon
-
-        rows.append(bottom_row)
-        return {"inline_keyboard": rows}
+    def antigravity_settings_markup(self, data: dict) -> dict:
+        return _ag_settings_markup(data)
 
 
 

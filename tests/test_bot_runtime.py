@@ -771,10 +771,11 @@ def test_antigravity_short_hash_persists_across_bot_restart(tmp_path, monkeypatc
     markup = UiMarkupsMixin().antigravity_card_markup(ack_data)
     for row in markup["inline_keyboard"]:
         for btn in row:
-            if btn.get("callback_data", "").startswith("ag_switch:#"):
-                cb_data = btn["callback_data"]
+            cb = btn.get("callback_data", "")
+            if cb.startswith(("ag_account:#", "ag_switch:#")):
+                cb_data = cb
     assert cb_data is not None
-    token = cb_data.split(":", 1)[1]
+    token = "#" + cb_data.split("#", 1)[1]
 
     app = PcControlBotApp.create_for_tests(
         ui=MagicMock(),

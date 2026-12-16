@@ -227,22 +227,17 @@ def test_ui_templates_escape_html_clamp_limits_and_hash_long_callbacks():
         "accounts": [
             {
                 "id": "a" * 80,
-                "email": "user@example.com",
+                "email": "<user&1>@example.com",
+                "name": "<Acc&Test>",
                 "is_active": True,
+                "tier": "pro-trial",
             }
         ],
-        "active": {
-            "name": "Acc",
-            "email": "user@example.com",
-            "reset_time": "<soon>",
-            "models_quota": {
-                "custom-id": {"name": "<Model&Test>", "percentage": None},
-            },
-        },
+        "detected": {"ide": "<user&1>@example.com"},
     })
-    assert "<Model&Test>" not in ag_text
-    assert "&lt;Model&amp;Test&gt;" in ag_text
-    assert "&lt;soon&gt;" in ag_text
+    assert "<Acc&Test>" not in ag_text
+    assert "&lt;Acc&amp;Test&gt;" in ag_text
+    assert "&lt;user&amp;1&gt;@example.com" in ag_text
 
     long_id = "account-" + ("z" * 80)
     markup = api.antigravity_card_markup({
@@ -252,15 +247,15 @@ def test_ui_templates_escape_html_clamp_limits_and_hash_long_callbacks():
         btn["callback_data"]
         for row in markup["inline_keyboard"]
         for btn in row
-        if btn.get("callback_data", "").startswith("ag_switch:") and btn["callback_data"] != "ag_switch:auto"
+        if btn.get("callback_data", "").startswith(("ag_account:", "ag_switch:"))
     ]
     assert len(switch_cbs) == 1
     assert len(switch_cbs[0].encode("utf-8")) <= 64
-    assert switch_cbs[0].startswith("ag_switch:#")
+    assert "#" in switch_cbs[0]
 
     app = MagicMock()
     app.latest_antigravity_data = {"accounts": [{"id": long_id, "email": "user@example.com"}]}
-    assert _resolve_account_id(app, switch_cbs[0].split(":", 1)[1]) == long_id
+    assert _resolve_account_id(app, "#" + switch_cbs[0].split("#", 1)[1]) == long_id
     api.close_sessions()
 
 
@@ -290,8 +285,11 @@ def test_ui_antigravity_card_markup_caps_accounts():
     markup = ui.antigravity_card_markup({"accounts": large_account_list})
     rows = markup["inline_keyboard"]
 
-    # Filter switch rows for accounts (containing ag_switch:acc_)
-    switch_rows = [r for r in rows if any("ag_switch:acc_" in str(btn.get("callback_data", "")) for btn in r)]
+    # Filter account rows (containing ag_account:acc_ or ag_switch:...:acc_)
+    switch_rows = [
+        r for r in rows
+        if any(("ag_account:acc_" in str(btn.get("callback_data", "")) or ":acc_" in str(btn.get("callback_data", ""))) for btn in r)
+    ]
     assert len(switch_rows) == 25
     assert any("Показаны 25 из 50" in str(btn.get("text", "")) for r in rows for btn in r)
 
@@ -517,19 +515,15 @@ def test_antigravity_card_handles_null_accounts_bad_reset_time_and_overflow():
                 "email": "a0@example.com",
                 "name": "Active",
                 "is_active": True,
-                "reset_time": 12345,
-                "quota_groups": [{"display_name": "G1", "buckets": [{"percentage": "bad"}]}],
+                "g5h": {"pct": 90, "pct_exact": 90.0, "timer": "2h10m", "timer_state": "running"},
+                "gwk": None,
             }
         ],
-        "active": {
-            "email": "a0@example.com",
-            "name": "Active",
-            "reset_time": 12345,
-            "quota_groups": [{"display_name": "G1", "buckets": [{"percentage": "bad"}]}],
-        },
+        "detected": {"credential_store": "a0@example.com", "ide": "a0@example.com"},
         "is_running": True,
     })
-    assert "12345" in text
+    assert "a0@example.com" in text
+    assert "90.00%" in text
 
     markups = UiMarkupsMixin()
     many_accounts = [{"id": f"id{i}", "email": f"u{i}@ex.com", "min_quota": 50} for i in range(30)]
@@ -553,27 +547,27 @@ def test_chart_render_state_initializes_real_lock_for_magicmock_app():
     assert isinstance(slots, dict)
 
 
-def test_antigravity_card_summarizes_dynamic_model_families():
+def test_antigravity_card_formats_idle_and_masked_email():
     from vds_bot.ui_templates import UiTemplatesMixin
 
     tmpl = UiTemplatesMixin()
     text = tmpl.antigravity_card_text({
-        "accounts": [{"id": "a1", "email": "u@example.com", "is_active": True}],
-        "active": {
-            "name": "User",
-            "email": "u@example.com",
-            "models_quota": {
-                "gemini-4-neon-xhigh": {"name": "Gemini 4 Neon (XHigh)", "percentage": 90},
-                "gemini-4-neon-high": {"name": "Gemini 4 Neon (High)", "percentage": 75},
-                "gemini-4-carbon-high": {"name": "Gemini 4 Carbon (High)", "percentage": 88},
-                "claude-opus-5-5-high": {"name": "Claude Opus 5.5 (High)", "percentage": 60},
-                "gemini-3.1-flash-lite": {"name": "Gemini 3.1 Flash Lite", "percentage": 100},
-                "gemini-nano-banana-3": {"name": "Nano Banana 3", "percentage": 100},
+        "settings": {"email_display": "masked", "exact_percent": True},
+        "accounts": [
+            {
+                "id": "a1",
+                "email": "w1bbex52@gmail.com",
+                "name": "W1bbex",
+                "tier": "pro-trial",
+                "is_active": True,
+                "g5h": {"pct": 100, "pct_exact": 100.0, "timer": "idle", "timer_state": "idle"},
+                "gwk": {"pct": 43, "pct_exact": 43.82, "timer": "4d07h", "timer_state": "running"},
             },
-        },
+        ],
+        "detected": {"credential_store": "w1bbex52@gmail.com"},
         "is_running": True,
     })
-    assert "Gemini 4 Neon: <b>75%</b>" in text
-    assert "Gemini 4 Carbon: <b>88%</b>" in text
-    assert "Claude Opus 5.5: <b>60%</b>" in text
-    assert "(XHigh)" not in text
+    assert "w1***52@gmail.com" in text
+    assert "w1bbex52@gmail.com" not in text
+    assert "100% Idle" in text
+    assert "43.82%" in text

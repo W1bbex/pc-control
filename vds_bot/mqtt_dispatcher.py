@@ -13,6 +13,7 @@ import threading
 import time
 from datetime import datetime
 
+from .antigravity_ui import mask_email, tg_icon
 from .power_scheduler import (
     get_app_state_lock,
     is_pc_online_for_auto_led,
@@ -282,7 +283,7 @@ class MqttDispatcher:
                 ag_msg_id = pending_ag[1] if len(pending_ag) > 1 else None
             else:
                 ag_chat_id, ag_msg_id = target_user, None
-            app.ui.send_message(ag_chat_id, "⏱ <b>Таймаут запроса к Antigravity.</b>\nDesktop-агент не ответил вовремя.", message_id=ag_msg_id)
+            app.ui.send_message(ag_chat_id, f"{tg_icon('clock')} <b>Таймаут запроса к Antigravity.</b>\nDesktop-агент не ответил вовремя.", message_id=ag_msg_id)
 
         if pending_fo and isinstance(pending_fo, dict):
             fo_chat = pending_fo.get("chat_id") or target_user
@@ -590,28 +591,125 @@ class MqttDispatcher:
             )
             return
         err = self._extract_ag_error(ack_data, "Не удалось загрузить аккаунты")
-        app.ui.send_message(req_chat_id, f"❌ Ошибка получения профилей Antigravity: {html.escape(str(err))}", message_id=req_msg_id)
+        app.ui.send_message(
+            req_chat_id,
+            f"{tg_icon('cross')} Ошибка получения профилей Antigravity: {html.escape(str(err))}",
+            message_id=req_msg_id,
+        )
+
+    def _render_overview_or_notice(self, req_chat_id, req_msg_id, overview, notice, *, fallback_markup=None):
+        app = self.app
+        if isinstance(overview, dict) and isinstance(overview.get("accounts"), list):
+            app.latest_antigravity_data = overview
+            self._store_antigravity_id_hashes(overview)
+            app.current_menu_view = "antigravity_menu"
+            app.ui.send_message(
+                req_chat_id,
+                app.ui.antigravity_card_text(overview, notice=notice),
+                reply_markup=app.ui.antigravity_card_markup(overview),
+                message_id=req_msg_id,
+            )
+            return
+        app.ui.send_message(
+            req_chat_id,
+            f"{tg_icon('check')} {html.escape(notice)}",
+            reply_markup=fallback_markup,
+            message_id=req_msg_id,
+        )
 
     def _ack_ag_switch(self, req_chat_id, req_msg_id, result, ack_data):
         app = self.app
         if result == "executed" and isinstance(ack_data, dict):
-            switched_email = html.escape(str(ack_data.get("email", "—")))
-            msg = f"✅ Профиль Antigravity переключен на <b>{switched_email}</b>!"
-            if ack_data.get("restarted_ide", False):
-                msg += "\n🖥️ <i>IDE Antigravity успешно перезапущена с новым токеном.</i>"
-            app.ui.send_message(req_chat_id, msg)
+            overview = ack_data.get("overview")
+            email_mode = (overview or {}).get("settings", {}).get("email_display", "full") if isinstance(overview, dict) else "full"
+            shown_email = mask_email(str(ack_data.get("email", "—")), email_mode, name=str(ack_data.get("name") or ""))
+            target_label = str(ack_data.get("target_label") or "клиент")
+            if ack_data.get("hot_swapped") and not ack_data.get("restarted_ide"):
+                notice = f"Hot-swap {target_label} -> {shown_email} (без рестарта)"
+            else:
+                notice = f"Переключен {target_label} -> {shown_email}"
+                if ack_data.get("restarted_ide", False):
+                    notice += " (IDE перезапущена)"
+            if isinstance(overview, dict) and isinstance(overview.get("accounts"), list):
+                self._render_overview_or_notice(req_chat_id, req_msg_id, overview, notice)
+                return
+            app.ui.send_message(req_chat_id, f"{tg_icon('check')} <b>{html.escape(notice)}</b>", message_id=req_msg_id)
             refresh = getattr(app, "refresh_antigravity_menu", None)
-            if refresh is not None:
+            if refresh is not None and req_msg_id is None:
                 try:
                     refresh(req_chat_id, message_id=req_msg_id)
                 except Exception as exc:
                     LOG.debug("Failed refreshing Antigravity menu after switch: %s", exc)
             return
         err = self._extract_ag_error(ack_data, "Сбой при переключении")
-        app.ui.send_message(req_chat_id, f"❌ Ошибка смены профиля Antigravity: {html.escape(str(err))}")
+        app.ui.send_message(
+            req_chat_id,
+            f"{tg_icon('cross')} Ошибка смены профиля Antigravity: {html.escape(str(err))}",
+            message_id=req_msg_id,
+        )
 
-    def _ack_ag_restart(self, req_chat_id, req_msg_id, result, _ack_data):
-        text = "🔄 <b>Antigravity IDE перезапущена</b>" if result == "executed" else "❌ Не удалось перезапустить IDE."
+    def _ack_ag_warmup(self, req_chat_id, req_msg_id, result, ack_data):
+        if isinstance(ack_data, dict):
+            overview = ack_data.get("overview")
+            pinged = ack_data.get("pinged") or []
+            errors = ack_data.get("errors") or {}
+            email_mode = (overview or {}).get("settings", {}).get("email_display", "full") if isinstance(overview, dict) else "full"
+            if pinged:
+                names = ", ".join(
+                    mask_email(str(p.get("email") or ""), email_mode, name=str(p.get("name") or ""))
+                    for p in pinged
+                )
+                notice = f"Пинг OK ({len(pinged)}): {names}"
+                if errors:
+                    notice += f" · ошибок: {len(errors)}"
+            elif errors:
+                first_err = next(iter(errors.values()))
+                notice = f"Ошибка пинга: {first_err}"
+            else:
+                notice = str(ack_data.get("skipped_msg") or "Нет аккаунтов для прогрева (таймеры уже идут).")
+            self._render_overview_or_notice(req_chat_id, req_msg_id, overview, notice)
+            return
+        err = self._extract_ag_error(ack_data, "Ошибка прогрева")
+        self.app.ui.send_message(
+            req_chat_id,
+            f"{tg_icon('cross')} Ошибка прогрева Antigravity: {html.escape(str(err))}",
+            message_id=req_msg_id,
+        )
+
+    def _ack_ag_settings(self, req_chat_id, req_msg_id, result, ack_data):
+        app = self.app
+        if result == "executed" and isinstance(ack_data, dict):
+            overview = ack_data.get("overview")
+            if isinstance(overview, dict):
+                app.latest_antigravity_data = overview
+                self._store_antigravity_id_hashes(overview)
+                app.current_menu_view = "antigravity_settings"
+                key = ack_data.get("key")
+                notice = f"Параметр '{key}' обновлен." if key else "Настройки обновлены."
+                app.ui.send_message(
+                    req_chat_id,
+                    app.ui.antigravity_settings_text(overview, notice=notice),
+                    reply_markup=app.ui.antigravity_settings_markup(overview),
+                    message_id=req_msg_id,
+                )
+                return
+        err = self._extract_ag_error(ack_data, "Не удалось обновить настройку")
+        app.ui.send_message(
+            req_chat_id,
+            f"{tg_icon('cross')} Ошибка настроек Antigravity: {html.escape(str(err))}",
+            message_id=req_msg_id,
+        )
+
+    def _ack_ag_restart(self, req_chat_id, req_msg_id, result, ack_data):
+        overview = ack_data.get("overview") if isinstance(ack_data, dict) else None
+        if result == "executed" and isinstance(overview, dict):
+            self._render_overview_or_notice(req_chat_id, req_msg_id, overview, "Antigravity IDE перезапущена.")
+            return
+        text = (
+            f"{tg_icon('refresh')} <b>Antigravity IDE перезапущена</b>"
+            if result == "executed"
+            else f"{tg_icon('cross')} Не удалось перезапустить IDE."
+        )
         self.app.ui.send_message(req_chat_id, text, message_id=req_msg_id)
 
     def _ack_ag_export(self, req_chat_id, req_msg_id, result, ack_data):
@@ -638,15 +736,20 @@ class MqttDispatcher:
             lat = ack_data.get("latency", 0)
             lat_str = f" ({lat}ms)" if lat else ""
             msg = (
-                f"🌐 <b>Antigravity & VPN успешно восстановлены!</b>\n"
-                f"├ Сервер INCY: <b>{srv}</b>{lat_str}\n"
-                f"├ Google HTTPS: <b>Доступен</b>\n"
-                f"└ Antigravity IDE: <b>Перезапущена</b>"
+                f"{tg_icon('wifi')} <b>Antigravity &amp; VPN успешно восстановлены!</b>\n"
+                f" ├ Сервер INCY: <b>{srv}</b>{lat_str}\n"
+                f" ├ Google HTTPS: <b>Доступен</b>\n"
+                f" └ Antigravity IDE: <b>Перезапущена</b>"
             )
             app.ui.send_message(req_chat_id, msg, reply_markup=back_markup, message_id=req_msg_id)
             return
         err = self._extract_ag_error(ack_data, "Не удалось восстановить доступ к Google через VPN")
-        app.ui.send_message(req_chat_id, f"❌ Ошибка лечения Antigravity: {html.escape(str(err))}", reply_markup=back_markup, message_id=req_msg_id)
+        app.ui.send_message(
+            req_chat_id,
+            f"{tg_icon('cross')} Ошибка лечения Antigravity: {html.escape(str(err))}",
+            reply_markup=back_markup,
+            message_id=req_msg_id,
+        )
 
     def _handle_antigravity_ack(self, cmd_id, result, ack_data):
         app = self.app
@@ -662,6 +765,8 @@ class MqttDispatcher:
         ag_handlers = {
             "list": self._ack_ag_list,
             "switch": self._ack_ag_switch,
+            "warmup": self._ack_ag_warmup,
+            "settings": self._ack_ag_settings,
             "restart": self._ack_ag_restart,
             "export": self._ack_ag_export,
             "heal": self._ack_ag_heal,

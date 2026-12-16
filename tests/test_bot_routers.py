@@ -164,7 +164,7 @@ def test_antigravity_card_wraps_tg_emoji_and_handles_nulls():
         "is_running": False,
     }
     card = ui.antigravity_card_text(null_data)
-    assert "Antigravity • Управление аккаунтами" in card
+    assert "Antigravity · Аккаунты и квоты" in card
     assert "Без имени" in card or "—" in card
     if "<tg-emoji" in card:
         assert "></tg-emoji>" not in card

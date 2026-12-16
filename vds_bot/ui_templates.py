@@ -6,6 +6,15 @@ import logging
 import math
 import re
 
+from .antigravity_ui import (
+    antigravity_account_text as _ag_account_text,
+)
+from .antigravity_ui import (
+    antigravity_card_text as _ag_card_text,
+)
+from .antigravity_ui import (
+    antigravity_settings_text as _ag_settings_text,
+)
 from .ui_icons import DEFAULT_PLAYER_ICONS, ICONS
 from .ui_markups import UiMarkupsMixin
 
@@ -529,125 +538,12 @@ class UiTemplatesMixin(UiMarkupsMixin):
             "Используйте только если Windows зависла или не отвечает на команды.</i>"
         )
 
-    def antigravity_card_text(self, data: dict) -> str:
-        raw_accounts = data.get("accounts") if isinstance(data, dict) else None
-        accounts = raw_accounts if isinstance(raw_accounts, list) else []
-        active = (data.get("active") if isinstance(data, dict) else None) or {}
-        is_running = bool(data.get("is_running", False)) if isinstance(data, dict) else False
+    def antigravity_card_text(self, data: dict, notice: str = "") -> str:
+        return _ag_card_text(data, notice=notice)
 
-        tag_ag = f'<tg-emoji emoji-id="{_safe_emoji_attr(ICONS.get("apps"))}">📱</tg-emoji> ' if ICONS.get("apps") else ""
-        lines = [
-            f"{tag_ag}<b>Antigravity • Управление аккаунтами</b>\n",
-        ]
+    def antigravity_account_text(self, data: dict, account_ref: str, notice: str = "") -> str:
+        return _ag_account_text(data, account_ref, notice=notice)
 
-        if not accounts:
-            lines.append("<i>Список аккаунтов пуст или не удалось прочитать базу.</i>")
-            return "\n".join(lines)
-
-        active_email = active.get("email") or "—"
-        active_name = active.get("name") or "—"
-        ide_status = "В сети (запущена)" if is_running else "Остановлена"
-        reset_time = active.get("reset_time") or "—"
-        if isinstance(reset_time, str) and "T" in reset_time:
-            # Format 2026-10-15T03:23:09Z -> 15.10 03:23 UTC
-            try:
-                date_part, time_part = reset_time.split("T")
-                _y, m, d = date_part.split("-")
-                hh, mm = time_part.split(":")[:2]
-                reset_time = f"{d}.{m} {hh}:{mm} UTC"
-            except Exception:
-                pass
-
-        lines.append("<b>Активный профиль:</b>")
-        lines.append(f"├ 👤 <b>{html.escape(str(active_name))}</b> (<code>{html.escape(str(active_email))}</code>)")
-        lines.append(f"├ 🖥️ IDE: <b>{ide_status}</b>")
-        lines.append(f"└ ⏳ Сброс квот: <code>{html.escape(str(reset_time))}</code>\n")
-
-        # Quotas breakdown for active profile
-        quotas = active.get("models_quota", {})
-        if quotas:
-            lines.append("<b>Остаток квот активного аккаунта:</b>")
-            items = _summarize_model_quotas(quotas, limit=4)
-
-            for i, (m_label, pct) in enumerate(items):
-                prefix = "└" if i == len(items) - 1 else "├"
-                try:
-                    pct_num = float(pct)
-                except (TypeError, ValueError):
-                    pct_num = 0.0
-                bar = "🟩" if pct_num >= 50 else ("🟨" if pct_num > 15 else "🟥")
-                lines.append(f"{prefix} {bar} {html.escape(str(m_label))}: <b>{html.escape(str(pct))}%</b>")
-            lines.append("")
-
-        quota_groups = active.get("quota_groups") or []
-        if quota_groups:
-            group_lines = []
-            for grp in quota_groups:
-                if not isinstance(grp, dict):
-                    continue
-                g_name = str(grp.get("display_name") or "").strip()
-                buckets = [b for b in (grp.get("buckets") or []) if isinstance(b, dict) and b.get("percentage") is not None]
-                if not buckets:
-                    continue
-                bucket_parts = []
-                pct_values = []
-                for b in buckets:
-                    pct_values.append(_safe_finite_float(b.get("percentage"), 0.0))
-                    win = str(b.get("window") or b.get("bucket_id") or "").strip()
-                    win_suffix = f" ({win})" if win else ""
-                    bucket_parts.append(f"<b>{html.escape(str(b['percentage']))}%</b>{html.escape(win_suffix)}")
-                min_grp_pct = min(pct_values) if pct_values else 0.0
-                bar = "🟩" if min_grp_pct >= 50 else ("🟨" if min_grp_pct > 15 else "🟥")
-                group_lines.append((bar, g_name or "Группа", " • ".join(bucket_parts)))
-            if group_lines:
-                lines.append("<b>Лимиты групп:</b>")
-                for i, (bar, g_name, b_text) in enumerate(group_lines):
-                    prefix = "└" if i == len(group_lines) - 1 else "├"
-                    lines.append(f"{prefix} {bar} {html.escape(g_name)}: {b_text}")
-                lines.append("")
-
-        # Other available accounts summary
-        others = [a for a in accounts if not a.get("is_active")]
-        other_lines = []
-        if others:
-            other_lines.append(f"<b>Резервные аккаунты ({len(others)}):</b>")
-            max_others = 20
-            shown_others = others[:max_others]
-            for i, o in enumerate(shown_others):
-                is_last = (i == len(shown_others) - 1) and len(others) <= max_others
-                prefix = "└" if is_last else "├"
-                o_name = self.format_antigravity_account_label(o, accounts)
-                if o.get("has_quota_data") is False:
-                    quota_str = "<b>н/д</b>"
-                else:
-                    raw_opct = o.get("min_quota")
-                    o_pct = 0 if raw_opct is None else raw_opct
-                    quota_str = f"<b>{html.escape(str(o_pct))}%</b> квоты"
-                other_lines.append(f"{prefix} 👤 {html.escape(str(o_name))}: {quota_str}")
-            if len(others) > max_others:
-                other_lines.append(f"└ <i>...и ещё {len(others) - max_others}</i>")
-            other_lines.append("")
-
-        footer = "<i>⚡ Выберите аккаунт ниже для мгновенного переключения:</i>"
-        base_len = sum(len(ln) + 1 for ln in lines) + len(footer)
-        if other_lines:
-            kept_others = list(other_lines)
-            while len(kept_others) > 2 and (base_len + sum(len(ln) + 1 for ln in kept_others) > 4000):
-                # Drop trailing account entry (and overflow/blank lines) cleanly rather than leaving orphaned headers
-                kept_others.pop()
-            if len(kept_others) <= 2 and (base_len + sum(len(ln) + 1 for ln in kept_others) > 4000):
-                kept_others = []
-            elif kept_others:
-                # Ensure the last account line uses └ rather than a dangling ├
-                for idx in range(len(kept_others) - 1, -1, -1):
-                    if kept_others[idx].startswith("├ "):
-                        kept_others[idx] = "└ " + kept_others[idx][2:]
-                        break
-                    if kept_others[idx].startswith("└ "):
-                        break
-            lines.extend(kept_others)
-        while len(lines) > 2 and (sum(len(ln) + 1 for ln in lines) + len(footer) > 4000):
-            lines.pop()
-        lines.append(footer)
-        return "\n".join(lines)
+    def antigravity_settings_text(self, data: dict, notice: str = "") -> str:
+        return _ag_settings_text(data, notice=notice)
 

@@ -72,6 +72,7 @@ EXCLUDE_FILES = {
 VDS_MANIFEST_FILES = [
     "vds_bot/__init__.py",
     "vds_bot/action_helpers.py",
+    "vds_bot/antigravity_ui.py",
     "vds_bot/bot.py",
     "vds_bot/bot_state.py",
     "vds_bot/console_service.py",
