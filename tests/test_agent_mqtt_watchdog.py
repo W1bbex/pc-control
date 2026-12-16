@@ -188,7 +188,7 @@ def test_agent_environment_overrides_preserve_git_subprocess_environment():
         [
             sys.executable, "-u", "-m", "pytest", "-q",
             "tests/test_agent_mqtt_watchdog.py::test_system_agent_exits_when_mqtt_config_invalid",
-            "tests/test_antigravity_crypto_and_ui.py::test_launch_ide_raises_runtime_error_when_binary_missing",
+            "tests/test_antigravity_engine.py::test_launch_ide_raises_runtime_error_when_binary_missing",
             "tests/test_bot_runtime.py::test_auto_backup_and_gitignore_exclude_secrets_and_firmware_builds",
         ],
         cwd=root, env=env, capture_output=True, encoding="utf-8", timeout=30,

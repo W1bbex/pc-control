@@ -13,28 +13,19 @@ except (ImportError, AttributeError, OSError):
     ActivityTracker = None  # type: ignore[assignment,misc]
 
 try:
-    from .antigravity_crypto import AntigravityCrypto, ProtobufHelper
-except (ImportError, AttributeError, OSError):
-    AntigravityCrypto = None  # type: ignore[assignment,misc]
-    ProtobufHelper = None  # type: ignore[assignment,misc]
-
-try:
-    from .antigravity_process import (
+    from .antigravity import (
         IDE_PROCESS_NAMES,
+        AntigravityService,
         is_ide_running,
         kill_ide,
         launch_ide,
     )
 except (ImportError, AttributeError, OSError):
     IDE_PROCESS_NAMES = ()  # type: ignore[assignment]
+    AntigravityService = None  # type: ignore[assignment,misc]
     is_ide_running = None  # type: ignore[assignment]
     kill_ide = None  # type: ignore[assignment]
     launch_ide = None  # type: ignore[assignment]
-
-try:
-    from .antigravity_switcher import AntigravityAccountManager
-except (ImportError, AttributeError, OSError):
-    AntigravityAccountManager = None  # type: ignore[assignment,misc]
 
 try:
     from .app_emoji_manager import AppEmojiManager
@@ -57,16 +48,13 @@ __all__ = [
     "IDE_PROCESS_NAMES",
     "ActivityDB",
     "ActivityTracker",
-    "AntigravityAccountManager",
-    "AntigravityCrypto",
+    "AntigravityService",
     "AppEmojiManager",
     "MediaManager",
     "PremiumChecker",
-    "ProtobufHelper",
     "extract_app_icon_png",
     "get_activity_db",
     "is_ide_running",
     "kill_ide",
     "launch_ide",
 ]
-

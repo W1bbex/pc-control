@@ -224,7 +224,7 @@ def test_core_module_import_resilience_without_native_windows_binaries():
     with patch.dict(sys.modules, {"core.icon_extractor": None, "core.media_manager": None}):
         core_mod = importlib.import_module("core")
         assert hasattr(core_mod, "ActivityTracker")
-        assert hasattr(core_mod, "AntigravityCrypto")
+        assert hasattr(core_mod, "AntigravityService")
 
 def test_system_process_manager_restart_desktop_agent_stderr_priority():
     """Verify restart_desktop_agent surfaces stderr text when schtasks execution fails."""

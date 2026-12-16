@@ -25,7 +25,7 @@ import psutil
 
 from core.activity_logger import ActivityTracker
 from core.agent_common import build_paho_mqtt_client, ensure_mqtt_thread
-from core.antigravity_switcher import AntigravityAccountManager
+from core.antigravity import AntigravityService
 from core.app_emoji_manager import AppEmojiManager
 from core.atomic_files import write_json_atomic
 from core.command_auth import validate_hmac_configuration
@@ -245,7 +245,8 @@ class PCControlAgent(
                 activity_config, LOG_DIR, self.stop_event, on_foreground_change=self._on_foreground_change,
             )
         self.stealth_mgr = StealthManager(self.config)
-        self.antigravity_manager = AntigravityAccountManager()
+        self.antigravity_service = AntigravityService()
+        self.antigravity_manager = self.antigravity_service
 
         self.load_state()
 
@@ -510,6 +511,9 @@ class PCControlAgent(
             )
             self.fast_watcher_thread.start()
 
+        if hasattr(self, "antigravity_service"):
+            self.antigravity_service.start()
+
         self._start_shutdown_watcher()
         psutil.cpu_percent(interval=None)
 
@@ -561,6 +565,8 @@ class PCControlAgent(
                 fn()
             except Exception as exc:
                 LOG.debug("%s error on shutdown: %s", label, exc)
+        if hasattr(self, "antigravity_service"):
+            self.antigravity_service.stop()
         self.sensor_helper.stop()
         if self.activity_tracker:
             self.activity_tracker.stop()

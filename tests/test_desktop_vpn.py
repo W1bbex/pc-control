@@ -106,10 +106,10 @@ def test_heal_vpn_and_antigravity_returns_failed_when_relaunch_impossible(tmp_pa
             self.config = {"apps": {"Antigravity": str(tmp_path / "missing_ag.exe")}}
 
     vpn = TestVpn()
-    with patch("core.antigravity_switcher.AntigravityAccountManager.kill_ide"), \
+    with patch("core.antigravity.process.kill_ide"), \
          patch.object(vpn, "switch_next_incy_server", return_value={"success": True, "server": "DE-2", "latency": 30}), \
          patch.object(vpn, "probe_google_https", return_value=True), \
-         patch("core.antigravity_switcher.AntigravityAccountManager.launch_ide", side_effect=RuntimeError("no binary")), \
+         patch("core.antigravity.process.launch_ide", side_effect=RuntimeError("no binary")), \
          patch("time.sleep"):
         res = vpn.heal_vpn_and_antigravity(attempts=1)
 
@@ -286,10 +286,10 @@ def test_heal_vpn_and_antigravity_orchestrates_switch_probe_and_restart():
             self.config = {}
 
     agent = DummyAgent()
-    with patch("core.antigravity_switcher.AntigravityAccountManager.kill_ide") as mock_kill, \
+    with patch("core.antigravity.process.kill_ide") as mock_kill, \
          patch.object(agent, "switch_next_incy_server", return_value={"success": True, "server": "Sweden", "latency": 40}) as mock_switch, \
          patch.object(agent, "probe_google_https", return_value=True) as mock_probe, \
-         patch("core.antigravity_switcher.AntigravityAccountManager.launch_ide", return_value=True) as mock_launch:
+         patch("core.antigravity.process.launch_ide", return_value=True) as mock_launch:
         res = agent.heal_vpn_and_antigravity(attempts=2)
 
         assert res["success"] is True
@@ -630,22 +630,22 @@ def test_heal_vpn_and_antigravity_requires_active_incy_tunnel_for_fallback():
             self.config = {}
 
     vpn = TestVpn()
-    with patch("core.antigravity_switcher.AntigravityAccountManager.kill_ide"), \
+    with patch("core.antigravity.process.kill_ide"), \
          patch.object(vpn, "switch_next_incy_server", return_value={"success": False, "error": "no servers"}), \
          patch.object(vpn, "check_incy_vpn_active", return_value=False), \
          patch.object(vpn, "probe_google_https", return_value=True), \
-         patch("core.antigravity_switcher.AntigravityAccountManager.launch_ide") as mock_launch, \
+         patch("core.antigravity.process.launch_ide") as mock_launch, \
          patch("time.sleep"):
         res_fail = vpn.heal_vpn_and_antigravity(attempts=1)
 
     assert res_fail["success"] is False
     mock_launch.assert_not_called()
 
-    with patch("core.antigravity_switcher.AntigravityAccountManager.kill_ide"), \
+    with patch("core.antigravity.process.kill_ide"), \
          patch.object(vpn, "switch_next_incy_server", return_value={"success": False, "error": "switch failed"}), \
          patch.object(vpn, "check_incy_vpn_active", return_value=True), \
          patch.object(vpn, "probe_google_https", return_value=True), \
-         patch("core.antigravity_switcher.AntigravityAccountManager.launch_ide", return_value=True) as mock_launch_ok, \
+         patch("core.antigravity.process.launch_ide", return_value=True) as mock_launch_ok, \
          patch("time.sleep"):
         res_ok = vpn.heal_vpn_and_antigravity(attempts=1)
 

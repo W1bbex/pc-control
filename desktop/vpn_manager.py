@@ -523,8 +523,8 @@ class VpnManagerMixin:
     @staticmethod
     def _kill_antigravity_for_heal():
         try:
-            from core.antigravity_switcher import AntigravityAccountManager
-            AntigravityAccountManager.kill_ide()
+            from core.antigravity.process import kill_ide
+            kill_ide()
         except Exception:
             for p in psutil.process_iter(["name", "pid"]):
                 if "antigravity" in (p.info["name"] or "").lower():
@@ -537,8 +537,8 @@ class VpnManagerMixin:
         restarted = False
         launch_error = None
         try:
-            from core.antigravity_switcher import AntigravityAccountManager
-            restarted = bool(AntigravityAccountManager.launch_ide())
+            from core.antigravity.process import launch_ide
+            restarted = bool(launch_ide())
         except Exception as e:
             launch_error = str(e)
             LOG.error("Failed to launch Antigravity via switcher: %s", e)

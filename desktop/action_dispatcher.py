@@ -181,57 +181,46 @@ class ActionDispatcherMixin:
                 return
 
             if action == "antigravity_list":
-                accounts = self.antigravity_manager.list_accounts()
-                active = self.antigravity_manager.get_active_account()
-                self.acknowledge(
-                    command_id,
-                    "executed",
-                    {
-                        "accounts": accounts,
-                        "active": active,
-                        "is_running": self.antigravity_manager.is_ide_running(),
-                    },
-                )
+                svc = getattr(self, "antigravity_service", None) or getattr(self, "antigravity_manager", None)
+                live = bool(args.get("live", False)) if isinstance(args, dict) else False
+                self.acknowledge(command_id, "executed", svc.get_overview(refresh_live=live))
                 return
 
             if action == "antigravity_switch":
-                acc_id = args.get("account_id")
-                restart = bool(args.get("restart", True))
-                if acc_id == "auto":
-                    best = self.antigravity_manager.find_best_account()
-                    if not best:
-                        self.acknowledge(command_id, "failed", {"error": "Нет доступных аккаунтов с остатком квоты"})
-                        return
-                    acc_id = best["id"]
+                svc = getattr(self, "antigravity_service", None) or getattr(self, "antigravity_manager", None)
+                acc_id = args.get("account_id") if isinstance(args, dict) else None
+                target = args.get("target") if isinstance(args, dict) else None
+                restart = bool(args.get("restart", True)) if isinstance(args, dict) else True
+                res = svc.switch_account(acc_id or "auto", target=target, restart_ide=restart)
+                self.acknowledge(command_id, "executed", res)
+                return
 
-                res = self.antigravity_manager.switch_account(acc_id, restart_ide=restart)
+            if action == "antigravity_warmup":
+                svc = getattr(self, "antigravity_service", None) or getattr(self, "antigravity_manager", None)
+                target_email = args.get("email") if isinstance(args, dict) else None
+                res = svc.run_warmup(target_email=target_email)
+                self.acknowledge(
+                    command_id,
+                    "executed" if res.get("success") else "failed",
+                    res,
+                )
+                return
+
+            if action == "antigravity_settings":
+                svc = getattr(self, "antigravity_service", None) or getattr(self, "antigravity_manager", None)
+                key = str(args.get("key") or "") if isinstance(args, dict) else ""
+                val = args.get("value") if isinstance(args, dict) else None
+                res = svc.update_setting(key, val)
                 self.acknowledge(command_id, "executed", res)
                 return
 
             if action == "antigravity_restart":
-                was_running = self.antigravity_manager.is_ide_running()
-                if was_running:
-                    self.antigravity_manager.kill_ide()
-                try:
-                    restarted = bool(self.antigravity_manager.launch_ide())
-                except Exception as err:
-                    self.acknowledge(
-                        command_id,
-                        "failed",
-                        {"success": False, "restarted": False, "error": str(err)},
-                    )
-                    return
-                if not restarted:
-                    self.acknowledge(
-                        command_id,
-                        "failed",
-                        {"success": False, "restarted": False, "error": "Failed to launch Antigravity IDE"},
-                    )
-                    return
+                svc = getattr(self, "antigravity_service", None) or getattr(self, "antigravity_manager", None)
+                res = svc.restart_ide()
                 self.acknowledge(
                     command_id,
-                    "executed",
-                    {"success": True, "restarted": True},
+                    "executed" if res.get("restarted") else "failed",
+                    res,
                 )
                 return
 
@@ -247,7 +236,8 @@ class ActionDispatcherMixin:
                 return
 
             if action == "antigravity_export":
-                bundle = self.antigravity_manager.export_accounts(dest_path=EXPORT_PATH)
+                svc = getattr(self, "antigravity_service", None) or getattr(self, "antigravity_manager", None)
+                bundle = svc.export_accounts(dest_path=EXPORT_PATH)
                 self.acknowledge(
                     command_id,
                     "executed",

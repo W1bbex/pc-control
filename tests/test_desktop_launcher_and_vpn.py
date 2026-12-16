@@ -1,17 +1,11 @@
 """Tests for desktop application launcher, UAC elevation, workspace config steps, VPN rotation, and Antigravity integration."""
 
-import ctypes
-import importlib
 import json
-import os
 import threading
 import time
-from ctypes import wintypes
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from core.antigravity_crypto import ProtobufHelper
-from core.antigravity_switcher import AntigravityAccountManager
 from desktop.action_dispatcher import ActionDispatcherMixin as DesktopActionDispatcher
 from desktop.launcher import LauncherMixin
 from desktop.vpn_manager import VpnManagerMixin
@@ -24,62 +18,6 @@ from vds_bot.routers.antigravity_router import (
 from vds_bot.telegram_ui import TelegramBotApi
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-
-
-def test_kill_ide_waits_for_terminated_and_killed_processes():
-    mock_proc1 = MagicMock()
-    mock_proc1.info = {"name": "antigravity.exe"}
-    mock_proc2 = MagicMock()
-    mock_proc2.info = {"name": "antigravity.exe"}
-
-    with patch("core.antigravity_process.psutil.process_iter", return_value=[mock_proc1, mock_proc2]), \
-         patch("core.antigravity_process.psutil.wait_procs", side_effect=[
-             ([mock_proc1], [mock_proc2]),
-             ([mock_proc2], []),
-         ]) as mock_wait:
-        AntigravityAccountManager.kill_ide()
-        assert mock_proc2.kill.called
-        assert mock_wait.call_count == 2
-
-
-def test_antigravity_client_secret_reads_env_override():
-    import core.antigravity_switcher as switcher_mod
-
-    had_prev = "ANTIGRAVITY_CLIENT_SECRET" in os.environ
-    prev_val = os.environ.get("ANTIGRAVITY_CLIENT_SECRET")
-    os.environ["ANTIGRAVITY_CLIENT_SECRET"] = "custom-secret-123"
-    try:
-        importlib.reload(switcher_mod)
-        assert switcher_mod.DEFAULT_CLIENT_SECRET == "custom-secret-123"
-    finally:
-        if had_prev:
-            os.environ["ANTIGRAVITY_CLIENT_SECRET"] = prev_val
-        else:
-            os.environ.pop("ANTIGRAVITY_CLIENT_SECRET", None)
-        importlib.reload(switcher_mod)
-
-
-def test_launcher_winerror_740_retries_with_runas_uac():
-    class TestApp(LauncherMixin):
-        def __init__(self):
-            self.config = {"apps": {"DummyApp": r"C:\Tools\tool.exe"}}
-
-    app = TestApp()
-    err_740 = OSError()
-    err_740.winerror = 740
-
-    mock_running_proc = MagicMock()
-    mock_running_proc.info = {"name": "tool.exe"}
-
-    with patch("desktop.launcher.shutil.which", return_value=r"C:\Tools\tool.exe"), \
-         patch("desktop.launcher.Path.exists", return_value=True), \
-         patch("subprocess.Popen", side_effect=err_740), \
-         patch("desktop.launcher.psutil.process_iter", side_effect=[[], [mock_running_proc]]), \
-         patch("ctypes.windll.shell32.ShellExecuteW", return_value=42) as mock_shell:
-        res = app.launch_app("DummyApp", r"C:\Tools\tool.exe")
-        assert res.get("success") is True
-        mock_shell.assert_called_once()
-        assert mock_shell.call_args[0][1] == "runas"
 
 
 def test_run_shell_command_preserves_cmd_quotes_and_hides_window():
@@ -143,17 +81,43 @@ def test_run_shell_command_kills_process_on_timeout():
     fake_proc.kill.assert_called_once()
 
 
+def test_launcher_winerror_740_retries_with_runas_uac():
+    class TestApp(LauncherMixin):
+        def __init__(self):
+            self.config = {"apps": {"DummyApp": r"C:\Tools\tool.exe"}}
+
+    app = TestApp()
+    err_740 = OSError()
+    err_740.winerror = 740
+
+    mock_running_proc = MagicMock()
+    mock_running_proc.info = {"name": "tool.exe"}
+
+    with patch("desktop.launcher.shutil.which", return_value=r"C:\Tools\tool.exe"), \
+         patch("desktop.launcher.Path.exists", return_value=True), \
+         patch("subprocess.Popen", side_effect=err_740), \
+         patch("desktop.launcher.psutil.process_iter", side_effect=[[], [mock_running_proc]]), \
+         patch("ctypes.windll.shell32.ShellExecuteW", return_value=42) as mock_shell:
+        res = app.launch_app("DummyApp", r"C:\Tools\tool.exe")
+        assert res.get("success") is True
+        mock_shell.assert_called_once()
+        assert mock_shell.call_args[0][1] == "runas"
+
+
 def test_desktop_antigravity_restart_acknowledges_failed_on_launch_error():
     class DummyDispatcher(DesktopActionDispatcher):
         def __init__(self):
-            self.antigravity_manager = MagicMock()
-            self.antigravity_manager.is_ide_running.return_value = True
-            self.antigravity_manager.launch_ide.side_effect = RuntimeError("missing executable")
+            self.antigravity_service = MagicMock()
+            self.antigravity_service.restart_ide.return_value = {
+                "success": False,
+                "restarted": False,
+                "error": "missing executable",
+            }
             self.acknowledge = MagicMock()
 
     disp = DummyDispatcher()
     disp.execute_action("cmd-restart-1", "antigravity_restart", {})
-    disp.antigravity_manager.kill_ide.assert_called_once()
+    disp.antigravity_service.restart_ide.assert_called_once()
     disp.acknowledge.assert_called_once()
     call_args = disp.acknowledge.call_args[0]
     assert call_args[0] == "cmd-restart-1"
@@ -202,15 +166,6 @@ def test_action_dispatcher_acknowledges_cancelled_workspace():
     )
 
 
-def test_antigravity_switcher_declares_64bit_dpapi_signatures():
-    import core.antigravity_crypto  # noqa: F401
-
-    assert hasattr(ctypes.windll.crypt32.CryptUnprotectData, "argtypes")
-    assert ctypes.windll.crypt32.CryptUnprotectData.restype == wintypes.BOOL
-    assert hasattr(ctypes.windll.kernel32.LocalFree, "argtypes")
-    assert ctypes.windll.kernel32.LocalFree.restype == ctypes.c_void_p
-
-
 def test_system_action_dispatcher_clamps_negative_timeout(make_system_dispatcher):
     import io
 
@@ -227,88 +182,6 @@ def test_system_action_dispatcher_clamps_negative_timeout(make_system_dispatcher
 
         agent_sys.execute_action("cmd-1", "cmd", {"command": "echo test", "timeout": -10})
         assert mock_proc.wait.call_args.kwargs["timeout"] >= 1
-
-
-def test_protobuf_replace_topic_skips_all_wire_types_intact():
-    def make_varint(v):
-        res = bytearray()
-        while v > 0x7F:
-            res.append((v & 0x7F) | 0x80)
-            v >>= 7
-        res.append(v & 0x7F)
-        return bytes(res)
-
-    def make_tag(field_num, wire_type):
-        return make_varint((field_num << 3) | wire_type)
-
-    buf = bytearray()
-    s_val = b"hello world"
-    buf.extend(make_tag(1, 2))
-    buf.extend(make_varint(len(s_val)))
-    buf.extend(s_val)
-
-    buf.extend(make_tag(2, 0))
-    buf.extend(make_varint(1337))
-
-    buf.extend(make_tag(3, 1))
-    buf.extend(b"\x01\x02\x03\x04\x05\x06\x07\x08")
-
-    buf.extend(make_tag(4, 5))
-    buf.extend(b"\x0a\x0b\x0c\x0d")
-
-    buf.extend(make_tag(5, 0))
-    buf.extend(make_varint(999))
-
-    raw_data = bytes(buf)
-    new_data = ProtobufHelper.replace_unified_topic_entry(raw_data, "test-topic-id", b"payload-bytes-123")
-    assert len(new_data) > len(raw_data)
-    assert b"hello world" in new_data
-    assert b"\x01\x02\x03\x04\x05\x06\x07\x08" in new_data
-    assert b"\x0a\x0b\x0c\x0d" in new_data
-    assert b"test-topic-id" in new_data
-
-
-def test_antigravity_find_best_account_rejects_zero_quota():
-    mgr = AntigravityAccountManager()
-    candidates = [
-        {"id": "acc1", "email": "active_zero@test.com", "is_active": True, "min_quota": 0, "status": "active", "has_valid_token": True},
-        {"id": "acc2", "email": "inactive_zero@test.com", "is_active": False, "min_quota": 0, "status": "active", "has_valid_token": True},
-    ]
-
-    with patch.object(mgr, "list_accounts", return_value=candidates):
-        assert mgr.find_best_account() is None
-
-        candidates.append({"id": "acc3", "email": "has_quota@test.com", "is_active": False, "min_quota": 85, "status": "active", "has_valid_token": True})
-        best = mgr.find_best_account()
-        assert best is not None
-        assert best["id"] == "acc3"
-
-
-def test_antigravity_switch_account_skips_ide_launch_when_not_running(tmp_path):
-    import sqlite3
-
-    vscdb = tmp_path / "state.vscdb"
-    with sqlite3.connect(vscdb) as conn:
-        conn.execute("CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT)")
-        conn.commit()
-    cloud_db = tmp_path / "accounts.db"
-    with sqlite3.connect(cloud_db) as conn:
-        conn.execute("CREATE TABLE accounts (id TEXT PRIMARY KEY, email TEXT, name TEXT, token_json TEXT, device_profile_json TEXT, is_active INTEGER, last_used INTEGER)")
-        conn.execute("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)")
-        conn.execute("INSERT INTO accounts VALUES ('acc1', 'test@test.com', 'test', '{}', NULL, 0, 0)")
-        conn.commit()
-
-    mgr = AntigravityAccountManager()
-    mgr.is_ide_running = MagicMock(return_value=False)
-    mgr.launch_ide = MagicMock(return_value=True)
-    mgr.refresh_token_if_needed = MagicMock(return_value={"access_token": "tok"})
-    mgr.get_ide_state_paths = MagicMock(return_value=(vscdb, tmp_path / "storage.json"))
-    mgr.get_cloud_db_path = MagicMock(return_value=cloud_db)
-
-    res = mgr.switch_account("acc1", restart_ide=True)
-
-    assert not mgr.launch_ide.called
-    assert res["restarted_ide"] is False
 
 
 def test_action_dispatcher_executes_heal_antigravity():
