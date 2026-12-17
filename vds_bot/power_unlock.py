@@ -318,9 +318,13 @@ def prepare_unlock_success_locked(flow: Any, now: float) -> Optional[Tuple[str, 
         flow.auto_launch_game = False
         flow.stage = PowerFlowStage.WORKSPACE_RUNNING
         flow.expires_at = now + FLOW_TTL_SECONDS
-        flow.workspace_cancelled = False
         ws_id = f"game-{int(now)}"
-        flow.active_workspace_id = ws_id
+        issue_token = getattr(flow, "_issue_operation_token_locked", None)
+        if callable(issue_token):
+            issue_token(workspace_id=ws_id)
+        else:
+            flow.workspace_cancelled = False
+            flow.active_workspace_id = ws_id
         return "game", flow_id, mid, ws_id, game_key, vpn_key
 
     if flow.auto_launch_workspace:
@@ -328,9 +332,13 @@ def prepare_unlock_success_locked(flow: Any, now: float) -> Optional[Tuple[str, 
         flow.auto_launch_workspace = False
         flow.stage = PowerFlowStage.WORKSPACE_RUNNING
         flow.expires_at = now + FLOW_TTL_SECONDS
-        flow.workspace_cancelled = False
         ws_id = f"ws-{int(now)}"
-        flow.active_workspace_id = ws_id
+        issue_token = getattr(flow, "_issue_operation_token_locked", None)
+        if callable(issue_token):
+            issue_token(workspace_id=ws_id)
+        else:
+            flow.workspace_cancelled = False
+            flow.active_workspace_id = ws_id
         return "workspace", flow_id, mid, ws_id, None, vpn_key
 
     flow.stage = PowerFlowStage.WAITING_WORKSPACE_DECISION
@@ -345,6 +353,8 @@ def on_unlock_success(flow: Any, chat_id: int, now: float, *, manual: bool = Fal
         if prep is None:
             LOG.info("Ignoring stale on_unlock_success while stage=%s", flow.stage)
             return
+        cur_getter = getattr(flow, "_current_token_locked", None)
+        op_token = cur_getter() if callable(cur_getter) else None
     mode, flow_id, mid, ws_id, game_key, vpn_key = prep
     flow.save_state()
 
@@ -353,10 +363,17 @@ def on_unlock_success(flow: Any, chat_id: int, now: float, *, manual: bool = Fal
         assert ws_id is not None and vpn_key is not None
 
         def start_after_card() -> None:
-            with flow._lock:
-                if flow.flow_id != flow_id or flow.active_workspace_id != ws_id or flow.stage != PowerFlowStage.WORKSPACE_RUNNING:
+            is_cur = getattr(flow, "is_current", None)
+            if op_token is not None and callable(is_cur):
+                if not is_cur(op_token):
                     return
-                card_id = flow.message_id
+                with flow._lock:
+                    card_id = flow.message_id
+            else:
+                with flow._lock:
+                    if flow.flow_id != flow_id or flow.active_workspace_id != ws_id or flow.stage != PowerFlowStage.WORKSPACE_RUNNING:
+                        return
+                    card_id = flow.message_id
             invoke_unlock_launch_cb(flow, mode, chat_id, card_id, ws_id, game_key, vpn_key)
 
         pending = delivery.submit(chat_id, start_after_card)

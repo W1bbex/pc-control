@@ -847,3 +847,86 @@ def test_workspace_runner_optional_step_skipped_does_not_fail_setup():
         incomplete_header="Incomplete",
     )
     assert ok is True
+
+
+def test_operation_token_generation_pinning_and_stale_runner_isolation(tmp_path, monkeypatch):
+    monkeypatch.setattr(power_flow_mod, "FLOW_STATE_PATH", tmp_path / "flow_state.json")
+
+    ui = MagicMock()
+    mqtt = MagicMock(desktop_status="online", system_status="online", system_session="unlocked")
+    flow = PowerFlowManager(ui, mqtt)
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        power_flow=flow,
+        allowed_user_id=123,
+    )
+    app.save_state = MagicMock()
+
+    # Back-to-back direct starts (even reusing the same ws_id within the same second) mint unique generations
+    ws1 = flow.start_direct_setup(123, message_id=10, prefix="ws")
+    tok1 = flow.current_operation_token()
+    assert tok1 is not None and tok1.workspace_id == ws1
+    assert flow.is_current(tok1) is True
+
+    # Reset and start again within the same timestamp
+    flow.reset_flow(expected_token=tok1)
+    assert flow.is_current(tok1) is False
+    assert flow.current_operation_token() is None
+
+    flow.start_direct_setup(123, message_id=10, prefix="ws")
+    tok2 = flow.current_operation_token()
+    assert tok2 is not None and tok2.generation > tok1.generation
+    assert flow.is_current(tok1) is False
+    assert flow.is_current(tok2) is True
+
+    # Cancelling or resetting with stale tok1 must NOT affect tok2
+    assert flow.cancel(tok1) is False
+    assert flow.is_current(tok2) is True
+    assert flow.cancel_workspace(123, expected_token=tok1) is False
+    assert flow.reset_flow(expected_token=tok1) is False
+    assert flow.stage == PowerFlowStage.WORKSPACE_RUNNING
+
+    # Stale runner calls holding tok1 must not publish launch_app, overwrite UI, or reset tok2
+    app.workspace_cancel_event = threading.Event()  # Even with event cleared, tok1 is stale
+    app.current_scenario_title = "Test"
+    app.current_workspace_steps = []
+    app.app_statuses = {}
+    app.workspace_execution_result = None
+    ui.send_message.reset_mock()
+    mqtt.publish_desktop_action.reset_mock()
+
+    ok = app.workspace._dispatch_and_wait_vpn(
+        123,
+        10,
+        lambda: "stale card",
+        launch_app_name="Рабочий сетап",
+        ws_id=tok1.workspace_id,
+        active_vpn="incy",
+        retry_label="Retry",
+        retry_callback="workspace_start_direct",
+        vpn_fail_note="note",
+        op_token=tok1,
+    )
+    assert ok is False
+    mqtt.publish_desktop_action.assert_not_called()
+    app.workspace._finish_setup_message(
+        123, 10, "stale finish", {"inline_keyboard": []}, ws_id=tok1.workspace_id, op_token=tok1
+    )
+    ui.send_message.assert_not_called()
+    assert flow.stage == PowerFlowStage.WORKSPACE_RUNNING
+    assert flow.is_current(tok2) is True
+
+    # Token-only cancellation (even without setting workspace_cancel_event) halts waits & UI updates
+    assert flow.cancel(tok2) is True
+    assert flow.is_current(tok2) is False
+    ev = threading.Event()
+    assert app.workspace.wait_event_or_cancel(ev, 5.0, op_token=tok2) is False
+
+    app.workspace_card_msg_id = 10
+    app.workspace._active_token = tok2
+    app.workspace.update_workspace_card_ui()
+    ui.send_message.assert_not_called()
+
+    assert flow.reset_flow(expected_token=tok2) is True
+    assert flow.stage == PowerFlowStage.IDLE

@@ -43,6 +43,15 @@ def coerce_optional_int_id(value: Any) -> Optional[int]:
     return None
 
 
+@dataclass(frozen=True)
+class OperationToken:
+    """Immutable generation-pinned identity for an active power or workspace operation."""
+
+    flow_id: Optional[str]
+    generation: int
+    workspace_id: Optional[str] = None
+
+
 @dataclass
 class PowerFlowState:
     """Typed runtime state for PowerFlowManager flows."""

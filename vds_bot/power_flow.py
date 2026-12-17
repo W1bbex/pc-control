@@ -11,6 +11,7 @@ from .power_state import (
     FLOW_STATE_FIELD_NAMES,
     FLOW_STATE_PATH,
     FLOW_TTL_SECONDS,
+    OperationToken,
     PowerFlowStage,
     PowerFlowState,
     build_flow_snapshot,
@@ -97,8 +98,70 @@ class PowerFlowManager:
         self._lock = threading.Lock()
         self._save_lock = threading.Lock()
         self._workspace_dispatch_lock = threading.Lock()
+        self._operation_generation: int = 0
+        self._active_token: Optional[OperationToken] = None
         self._reset_fields_locked()
         self.load_state()
+
+    def _bump_generation_locked(self) -> int:
+        self._operation_generation = getattr(self, "_operation_generation", 0) + 1
+        return self._operation_generation
+
+    def _issue_operation_token_locked(self, *, workspace_id: Optional[str] = None) -> OperationToken:
+        gen = self._bump_generation_locked()
+        if workspace_id is not None:
+            self.active_workspace_id = workspace_id
+        self.workspace_cancelled = False
+        token = OperationToken(flow_id=self.flow_id, generation=gen, workspace_id=workspace_id)
+        self._active_token = token
+        return token
+
+    def _current_token_locked(self) -> Optional[OperationToken]:
+        active = getattr(self, "_active_token", None)
+        if self.stage == PowerFlowStage.IDLE and self.flow_id is None and self.active_workspace_id is None:
+            self._active_token = None
+            return None
+        if (
+            isinstance(active, OperationToken)
+            and active.flow_id == self.flow_id
+            and active.workspace_id == self.active_workspace_id
+        ):
+            return active
+        gen = self._bump_generation_locked()
+        token = OperationToken(
+            flow_id=self.flow_id,
+            generation=gen,
+            workspace_id=self.active_workspace_id,
+        )
+        self._active_token = token
+        return token
+
+    def current_operation_token(self) -> Optional[OperationToken]:
+        """Return the immutable OperationToken for the active operation, or None when idle."""
+        with self._lock:
+            return self._current_token_locked()
+
+    def is_current(self, token: Optional[OperationToken]) -> bool:
+        """Return True when token still matches the active non-cancelled operation."""
+        if token is None:
+            return False
+        with self._lock:
+            cur = self._current_token_locked()
+            if cur != token:
+                return False
+            if token.workspace_id is not None and (
+                self.workspace_cancelled or self.stage != PowerFlowStage.WORKSPACE_RUNNING
+            ):
+                return False
+            return True
+
+    def cancel(self, token: Optional[OperationToken] = None) -> bool:
+        """Mark the active workspace operation cancelled if token matches (or unconditionally when None)."""
+        with self._lock:
+            if token is not None and self._current_token_locked() != token:
+                return False
+            self.workspace_cancelled = True
+            return True
 
     def _apply_state_locked(self, state: PowerFlowState, *, preserve_message_id: bool = False) -> None:
         current_mid = getattr(self, "message_id", None)
@@ -121,6 +184,12 @@ class PowerFlowManager:
             PowerFlowState(stage=stage, flow_id=flow_id, chat_id=chat_id, message_id=message_id),
             preserve_message_id=preserve_message_id,
         )
+        gen = self._bump_generation_locked()
+        self._active_token = (
+            None
+            if stage == PowerFlowStage.IDLE
+            else OperationToken(flow_id=self.flow_id, generation=gen, workspace_id=self.active_workspace_id)
+        )
 
     def load_state(self) -> None:
         try:
@@ -135,6 +204,7 @@ class PowerFlowManager:
 
             with self._lock:
                 self._apply_state_locked(state)
+                self._current_token_locked()
 
             if self.stage == PowerFlowStage.UNLOCKING:
                 LOG.info("Bot restarted during UNLOCKING. Pausing auto-retry, requiring user interaction.")
@@ -174,9 +244,12 @@ class PowerFlowManager:
         expected_stage: Optional[str] = None,
         expected_flow_id: Optional[str] = None,
         expected_workspace_id: Optional[str] = None,
+        expected_token: Optional[OperationToken] = None,
     ) -> bool:
         with self._ensure_save_lock():
             with self._lock:
+                if expected_token is not None and self._current_token_locked() != expected_token:
+                    return False
                 if expected_stage is not None and self.stage != expected_stage:
                     return False
                 if expected_flow_id is not None and self.flow_id != expected_flow_id:
@@ -427,8 +500,7 @@ class PowerFlowManager:
             if message_id is not None:
                 self.message_id = message_id
             self.stage = PowerFlowStage.WORKSPACE_RUNNING
-            self.workspace_cancelled = False
-            self.active_workspace_id = ws_id
+            self._issue_operation_token_locked(workspace_id=ws_id)
         self.save_state()
         return ws_id
 
@@ -788,20 +860,21 @@ class PowerFlowManager:
         if choice == "flow_workspace_yes":
             with self._lock:
                 self.stage = PowerFlowStage.WORKSPACE_RUNNING
-                self.workspace_cancelled = False
                 ws_id = f"ws-{int(time.time())}"
-                self.active_workspace_id = ws_id
+                self._issue_operation_token_locked(workspace_id=ws_id)
                 mid = self.message_id
             self.save_state()
             runner_func(chat_id, card_message_id=mid, workspace_id=ws_id)
 
-    def cancel_workspace(self, chat_id):
+    def cancel_workspace(self, chat_id, *, expected_token: Optional[OperationToken] = None):
         dispatch_lock = getattr(self, "_workspace_dispatch_lock", None)
         if dispatch_lock is None:
             dispatch_lock = threading.Lock()
             self._workspace_dispatch_lock = dispatch_lock
         with dispatch_lock:
             with self._lock:
+                if expected_token is not None and self._current_token_locked() != expected_token:
+                    return False
                 self.workspace_cancelled = True
                 ws_id = self.active_workspace_id
                 mid = self.message_id or self.workspace_card_msg_id
@@ -841,6 +914,7 @@ class PowerFlowManager:
             chat_id = self.chat_id
             msg_id = self.message_id
             ws_id = self.active_workspace_id
+            timeout_token = self._current_token_locked()
             if stage_at_timeout == PowerFlowStage.WORKSPACE_RUNNING:
                 self.workspace_cancelled = True
 
@@ -863,7 +937,10 @@ class PowerFlowManager:
                     self.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
                 except Exception:
                     LOG.exception("Failed publishing cancel_workspace on flow timeout")
-        self.reset_flow(expected_flow_id=flow_id, expected_stage=stage_at_timeout)
+        if timeout_token is not None:
+            self.reset_flow(expected_token=timeout_token)
+        else:
+            self.reset_flow(expected_flow_id=flow_id, expected_stage=stage_at_timeout)
 
         if chat_id:
             try:
