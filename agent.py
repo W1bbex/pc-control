@@ -329,6 +329,16 @@ class PCControlAgent(
             LOG.exception("Could not save state")
             raise
 
+    def is_command_processed(self, command_id):
+        ids = getattr(self, "processed_ids", None)
+        if not isinstance(ids, list):
+            return False
+        lock = getattr(self, "state_lock", None)
+        if lock is not None:
+            with lock:
+                return command_id in self.processed_ids
+        return command_id in ids
+
     def remember_command(self, command_id):
         with self.state_lock:
             if command_id in self.processed_ids:

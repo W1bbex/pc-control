@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import threading
 import time
 from typing import Any
 
@@ -18,9 +19,12 @@ from desktop.constants import (
 )
 
 LOG = logging.getLogger("pc-control-agent")
+_MEDIA_DEDUP_LOCK = threading.Lock()
+_INFLIGHT_MEDIA_COMMANDS: set[tuple[int, str]] = set()
 
 
 def handle_media_command_payload(agent: Any, payload_str: str) -> None:
+    inflight_key: tuple[int, str] | None = None
     try:
         cmd = json.loads(payload_str)
         if not isinstance(cmd, dict):
@@ -43,14 +47,32 @@ def handle_media_command_payload(agent: Any, payload_str: str) -> None:
             if not math.isfinite(expires_ts) or time.time() > expires_ts:
                 LOG.info("Ignoring expired media command %s (%s)", action, command_id)
                 return
-        if command_id and not agent.remember_command(command_id):
-            LOG.info("Ignoring duplicate media command %s (%s)", action, command_id)
-            return
+        if command_id:
+            is_processed_fn = getattr(agent, "is_command_processed", None)
+            with _MEDIA_DEDUP_LOCK:
+                if callable(is_processed_fn) and is_processed_fn(command_id):
+                    LOG.info("Ignoring duplicate media command %s (%s)", action, command_id)
+                    return
+                key = (id(agent), command_id)
+                if key in _INFLIGHT_MEDIA_COMMANDS:
+                    LOG.info("Ignoring in-flight duplicate media command %s (%s)", action, command_id)
+                    return
+                _INFLIGHT_MEDIA_COMMANDS.add(key)
+                inflight_key = key
         kwargs = {k: v for k, v in cmd.items() if k not in {"action", "id", "expires", "sig"}}
         LOG.info("Received media command: %s (args: %s)", action, kwargs)
-        agent.media_manager.execute_command(action, **kwargs)
+        executed = agent.media_manager.execute_command(action, **kwargs)
+        if executed is False:
+            LOG.warning("Media command %s (%s) was not executed; leaving ID unrecorded for retry", action, command_id)
+            return
+        if command_id:
+            agent.remember_command(command_id)
     except Exception:
         LOG.exception("Failed executing media command")
+    finally:
+        if inflight_key is not None:
+            with _MEDIA_DEDUP_LOCK:
+                _INFLIGHT_MEDIA_COMMANDS.discard(inflight_key)
 
 
 def handle_activity_query(agent: Any, payload_str: str) -> None:

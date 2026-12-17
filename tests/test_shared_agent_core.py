@@ -470,6 +470,7 @@ def test_desktop_agent_media_command_dedup_and_ttl():
 
     d = desktop_agent_mod.PCControlAgent.__new__(desktop_agent_mod.PCControlAgent)
     seen: set[str] = set()
+    d.is_command_processed = MagicMock(side_effect=lambda cid: cid in seen)
     d.remember_command = MagicMock(side_effect=lambda cid: (cid not in seen) and (seen.add(cid) or True))
     d.media_manager = MagicMock()
 
@@ -491,6 +492,43 @@ def test_desktop_agent_media_command_dedup_and_ttl():
         d._shutdown_aux_executor()
 
     d.media_manager.execute_command.assert_called_once_with("seek", position_sec=42)
+
+
+def test_media_command_allows_retry_after_failure_or_false_result():
+    import json
+
+    import agent as desktop_agent_mod
+    from desktop.mqtt_runtime import handle_media_command_payload
+
+    d = desktop_agent_mod.PCControlAgent.__new__(desktop_agent_mod.PCControlAgent)
+    d.state_lock = threading.Lock()
+    d.processed_ids = []
+    d.save_state = MagicMock()
+    d.media_manager = MagicMock()
+    fut_expire = int(time.time()) + 60
+
+    # 1. Exception during execute_command leaves ID unrecorded so retry executes and then deduplicates
+    d.media_manager.execute_command.side_effect = [RuntimeError("boom"), True]
+    payload_exc = json.dumps({"id": "media-retry-1", "action": "next", "expires": fut_expire})
+    handle_media_command_payload(d, payload_exc)
+    assert "media-retry-1" not in d.processed_ids
+
+    handle_media_command_payload(d, payload_exc)
+    assert "media-retry-1" in d.processed_ids
+    handle_media_command_payload(d, payload_exc)
+    assert d.media_manager.execute_command.call_count == 2
+
+    # 2. execute_command returning False leaves ID unrecorded so retry executes and then deduplicates
+    d.media_manager.execute_command.reset_mock()
+    d.media_manager.execute_command.side_effect = [False, True]
+    payload_false = json.dumps({"id": "media-retry-2", "action": "prev", "expires": fut_expire})
+    handle_media_command_payload(d, payload_false)
+    assert "media-retry-2" not in d.processed_ids
+
+    handle_media_command_payload(d, payload_false)
+    assert "media-retry-2" in d.processed_ids
+    handle_media_command_payload(d, payload_false)
+    assert d.media_manager.execute_command.call_count == 2
 
 
 def test_close_activity_db_resets_singleton_and_write_json_atomic_formats(tmp_path):
