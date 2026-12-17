@@ -3,20 +3,22 @@
 
 Provides:
 - PowerFlowStage state enumeration.
-- PowerFlowState typed dataclass with dict serialization.
+- PowerFlowState typed dataclass with single-source dict serialization/validation.
 - Atomic file-based state serialization to flow_state.json.
-- TTL expiration checking and state validation.
+- Typed load results distinguishing missing, corrupt, and unreadable state files.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import threading
 from dataclasses import dataclass, fields
+from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Literal, Optional, Tuple
 
 LOG = logging.getLogger("pc-control-bot.power_state")
 
@@ -24,7 +26,7 @@ FLOW_STATE_PATH = Path(os.environ.get("FLOW_STATE_PATH", "/var/lib/pc-control-bo
 FLOW_TTL_SECONDS = 300  # 5 minutes
 
 
-class PowerFlowStage:
+class PowerFlowStage(str, Enum):
     IDLE = "IDLE"
     POWERING_ON = "POWERING_ON"
     REBOOTING = "REBOOTING"
@@ -33,14 +35,131 @@ class PowerFlowStage:
     WAITING_WORKSPACE_DECISION = "WAITING_WORKSPACE_DECISION"
     WORKSPACE_RUNNING = "WORKSPACE_RUNNING"
 
+    def __str__(self) -> str:
+        return self.value
+
 
 def coerce_optional_int_id(value: Any) -> Optional[int]:
-    """Convert numeric ID (int or digit string) to int, rejecting booleans."""
+    """Convert numeric ID (int or ASCII digit string) to int, rejecting booleans."""
     if isinstance(value, int) and not isinstance(value, bool):
         return value
-    if isinstance(value, str) and value.isdigit():
+    if isinstance(value, str) and value.isascii() and value.isdigit():
         return int(value)
     return None
+
+
+def parse_flow_stage(value: Any) -> PowerFlowStage:
+    """Validate and convert persisted stage into PowerFlowStage."""
+    if isinstance(value, PowerFlowStage):
+        return value
+    if isinstance(value, str):
+        try:
+            return PowerFlowStage(value)
+        except ValueError as exc:
+            raise ValueError(f"Unknown PowerFlowStage: {value!r}") from exc
+    raise ValueError(f"Invalid PowerFlowStage type: {type(value).__name__}")
+
+
+def _parse_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    raise ValueError(f"Expected boolean, got {type(value).__name__}")
+
+
+def _parse_float(value: Any) -> float:
+    if value is None:
+        return 0.0
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"Expected float, got {type(value).__name__}")
+    parsed = float(value)
+    if not math.isfinite(parsed):
+        raise ValueError("Non-finite float value")
+    return parsed
+
+
+def _parse_int(value: Any) -> int:
+    if value is None:
+        return 0
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"Expected int, got {type(value).__name__}")
+    return value
+
+
+def _parse_optional_int_id(value: Any) -> Optional[int]:
+    if value is None:
+        return None
+    parsed = coerce_optional_int_id(value)
+    if parsed is None:
+        raise ValueError(f"Invalid integer ID: {value!r}")
+    return parsed
+
+
+def _parse_optional_str(value: Any) -> Optional[str]:
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"Expected string, got {type(value).__name__}")
+    return value
+
+
+def _serialize_stage(value: Any) -> str:
+    return value.value if isinstance(value, PowerFlowStage) else str(value)
+
+
+def _serialize_optional_str(value: Any) -> Optional[str]:
+    return str(value) if value else None
+
+
+def _serialize_float(value: Any) -> float:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        parsed = float(value)
+        if math.isfinite(parsed):
+            return parsed
+    return 0.0
+
+
+def _serialize_int(value: Any) -> int:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return int(value)
+    return 0
+
+
+def _serialize_bool(value: Any) -> bool:
+    return bool(value)
+
+
+@dataclass(frozen=True)
+class _PersistedFieldSpec:
+    name: str
+    default: Any
+    parse: Callable[[Any], Any]
+    serialize: Callable[[Any], Any]
+
+
+_PERSISTED_FIELD_SPECS: Tuple[_PersistedFieldSpec, ...] = (
+    _PersistedFieldSpec("flow_id", None, _parse_optional_str, _serialize_optional_str),
+    _PersistedFieldSpec("chat_id", None, _parse_optional_int_id, coerce_optional_int_id),
+    _PersistedFieldSpec("stage", PowerFlowStage.IDLE, parse_flow_stage, _serialize_stage),
+    _PersistedFieldSpec("message_id", None, _parse_optional_int_id, coerce_optional_int_id),
+    _PersistedFieldSpec("created_at", 0.0, _parse_float, _serialize_float),
+    _PersistedFieldSpec("expires_at", 0.0, _parse_float, _serialize_float),
+    _PersistedFieldSpec("unlock_attempts", 0, _parse_int, _serialize_int),
+    _PersistedFieldSpec("active_workspace_id", None, _parse_optional_str, _serialize_optional_str),
+    _PersistedFieldSpec("workspace_card_msg_id", None, _parse_optional_int_id, coerce_optional_int_id),
+    _PersistedFieldSpec("workspace_cancelled", False, _parse_bool, _serialize_bool),
+    _PersistedFieldSpec("auto_launch_workspace", False, _parse_bool, _serialize_bool),
+    _PersistedFieldSpec("auto_launch_game", False, _parse_bool, _serialize_bool),
+    _PersistedFieldSpec("target_game", None, _parse_optional_str, _serialize_optional_str),
+    _PersistedFieldSpec("target_game_vpn", None, _parse_optional_str, _serialize_optional_str),
+    _PersistedFieldSpec("target_workspace_vpn", None, _parse_optional_str, _serialize_optional_str),
+    _PersistedFieldSpec("reboot_with_unlock", False, _parse_bool, _serialize_bool),
+    _PersistedFieldSpec("reboot_started_at", 0.0, _parse_float, _serialize_float),
+    _PersistedFieldSpec("reboot_offline_detected", False, _parse_bool, _serialize_bool),
+    _PersistedFieldSpec("reboot_cmd_id", None, _parse_optional_str, _serialize_optional_str),
+    _PersistedFieldSpec("reboot_initial_boot_id", None, _parse_optional_str, _serialize_optional_str),
+)
+
+PERSISTED_FLOW_FIELD_NAMES = tuple(spec.name for spec in _PERSISTED_FIELD_SPECS)
 
 
 @dataclass(frozen=True)
@@ -50,6 +169,15 @@ class OperationToken:
     flow_id: Optional[str]
     generation: int
     workspace_id: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class FlowStateLoadResult:
+    """Typed outcome for reading and validating persisted flow state."""
+
+    status: Literal["ok", "missing", "corrupt", "read_error"]
+    data: Optional[Dict[str, Any]] = None
+    error: Optional[str] = None
 
 
 @dataclass
@@ -89,29 +217,18 @@ class PowerFlowState:
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> PowerFlowState:
-        raw_boot_id = data.get("reboot_initial_boot_id")
-        return cls(
-            flow_id=data.get("flow_id"),
-            chat_id=data.get("chat_id"),
-            stage=data.get("stage", PowerFlowStage.IDLE),
-            message_id=data.get("message_id"),
-            created_at=float(data.get("created_at", 0) or 0.0),
-            expires_at=float(data.get("expires_at", 0) or 0.0),
-            unlock_attempts=int(data.get("unlock_attempts", 0) or 0),
-            active_workspace_id=data.get("active_workspace_id"),
-            workspace_card_msg_id=coerce_optional_int_id(data.get("workspace_card_msg_id")),
-            workspace_cancelled=bool(data.get("workspace_cancelled", False)),
-            auto_launch_workspace=bool(data.get("auto_launch_workspace", False)),
-            auto_launch_game=bool(data.get("auto_launch_game", False)),
-            target_game=data.get("target_game"),
-            target_game_vpn=data.get("target_game_vpn"),
-            target_workspace_vpn=data.get("target_workspace_vpn"),
-            reboot_with_unlock=bool(data.get("reboot_with_unlock", False)),
-            reboot_started_at=float(data.get("reboot_started_at", 0.0) or 0.0),
-            reboot_offline_detected=bool(data.get("reboot_offline_detected", False)),
-            reboot_cmd_id=data.get("reboot_cmd_id"),
-            reboot_initial_boot_id=raw_boot_id if isinstance(raw_boot_id, str) and raw_boot_id else None,
-        )
+        if not isinstance(data, dict):
+            raise ValueError(f"Expected dict for PowerFlowState, got {type(data).__name__}")
+        kwargs: Dict[str, Any] = {}
+        for spec in _PERSISTED_FIELD_SPECS:
+            if spec.name not in data:
+                kwargs[spec.name] = spec.default
+                continue
+            try:
+                kwargs[spec.name] = spec.parse(data[spec.name])
+            except ValueError as exc:
+                raise ValueError(f"Invalid field {spec.name!r}: {exc}") from exc
+        return cls(**kwargs)
 
 
 FLOW_STATE_FIELD_NAMES = tuple(f.name for f in fields(PowerFlowState))
@@ -119,71 +236,72 @@ FLOW_STATE_FIELD_NAMES = tuple(f.name for f in fields(PowerFlowState))
 
 def build_flow_snapshot(flow: Any) -> Dict[str, Any]:
     """Serialize PowerFlowManager state attributes into a JSON-safe snapshot dict."""
-    target_ws_vpn = getattr(flow, "target_workspace_vpn", None)
-    reboot_cmd_id = getattr(flow, "reboot_cmd_id", None)
-    reboot_boot_id = getattr(flow, "reboot_initial_boot_id", None)
     return {
-        "flow_id": str(flow.flow_id) if flow.flow_id else None,
-        "chat_id": coerce_optional_int_id(flow.chat_id),
-        "stage": str(flow.stage),
-        "message_id": coerce_optional_int_id(flow.message_id),
-        "created_at": float(flow.created_at) if isinstance(flow.created_at, (int, float)) else 0.0,
-        "expires_at": float(flow.expires_at) if isinstance(flow.expires_at, (int, float)) else 0.0,
-        "unlock_attempts": int(flow.unlock_attempts) if isinstance(flow.unlock_attempts, (int, float)) else 0,
-        "active_workspace_id": str(flow.active_workspace_id) if flow.active_workspace_id else None,
-        "workspace_card_msg_id": coerce_optional_int_id(getattr(flow, "workspace_card_msg_id", None)),
-        "workspace_cancelled": bool(getattr(flow, "workspace_cancelled", False)),
-        "auto_launch_workspace": bool(flow.auto_launch_workspace),
-        "auto_launch_game": bool(flow.auto_launch_game),
-        "target_game": str(flow.target_game) if flow.target_game else None,
-        "target_game_vpn": str(flow.target_game_vpn) if flow.target_game_vpn else None,
-        "target_workspace_vpn": str(target_ws_vpn) if target_ws_vpn else None,
-        "reboot_with_unlock": bool(flow.reboot_with_unlock),
-        "reboot_started_at": float(flow.reboot_started_at) if isinstance(flow.reboot_started_at, (int, float)) else 0.0,
-        "reboot_offline_detected": bool(flow.reboot_offline_detected),
-        "reboot_cmd_id": str(reboot_cmd_id) if reboot_cmd_id else None,
-        "reboot_initial_boot_id": str(reboot_boot_id) if reboot_boot_id else None,
+        spec.name: spec.serialize(getattr(flow, spec.name, spec.default))
+        for spec in _PERSISTED_FIELD_SPECS
     }
 
 
-def load_persisted_flow_state(path: Path = FLOW_STATE_PATH) -> Optional[Dict[str, Any]]:
-    """Loads and returns persisted flow state if present, else None."""
+def load_persisted_flow_state_result(path: Path = FLOW_STATE_PATH) -> FlowStateLoadResult:
+    """Load persisted flow state with explicit distinction between missing, corrupt, and I/O failures."""
     try:
         if not path.exists():
-            return None
-        return json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
+            return FlowStateLoadResult(status="missing")
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return FlowStateLoadResult(status="missing")
+    except OSError as exc:
         LOG.exception("Could not read flow state from %s", path)
-        return None
+        return FlowStateLoadResult(status="read_error", error=str(exc))
+
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        LOG.exception("Corrupt JSON in flow state at %s", path)
+        return FlowStateLoadResult(status="corrupt", error=str(exc))
+
+    if not isinstance(parsed, dict):
+        msg = f"Expected JSON object in flow state, got {type(parsed).__name__}"
+        LOG.warning("%s (%s)", msg, path)
+        return FlowStateLoadResult(status="corrupt", error=msg)
+
+    return FlowStateLoadResult(status="ok", data=parsed)
+
+
+def load_persisted_flow_state(path: Path = FLOW_STATE_PATH) -> Optional[Dict[str, Any]]:
+    """Load and validate persisted flow state dict if present and valid, else None."""
+    result = load_persisted_flow_state_result(path)
+    return result.data if result.status == "ok" else None
 
 
 def save_persisted_flow_state(data: Dict[str, Any], path: Path = FLOW_STATE_PATH) -> bool:
-    """Atomically writes flow state dict to target path using PID/tid temp file."""
+    """Atomically write flow state dict to target path using PID/tid temp file."""
     temp = None
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temp = path.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}")
+        if path.parent:
+            path.parent.mkdir(parents=True, exist_ok=True)
+        temp = path.with_name(f"{path.name}.tmp.{os.getpid()}.{threading.get_ident()}")
         temp.write_text(json.dumps(data, indent=2), encoding="utf-8")
         try:
             os.chmod(temp, 0o600)
-        except Exception:
-            pass
+        except OSError as exc:
+            LOG.debug("Could not chmod temp flow state %s: %s", temp, exc)
         os.replace(temp, path)
         return True
-    except Exception:
+    except (OSError, TypeError, ValueError):
         LOG.exception("Could not atomically save flow state to %s", path)
         if temp is not None:
             try:
                 temp.unlink(missing_ok=True)
-            except Exception:
-                pass
+            except OSError as exc:
+                LOG.debug("Could not remove temp flow state %s: %s", temp, exc)
         return False
 
 
 def clear_persisted_flow_state(path: Path = FLOW_STATE_PATH) -> None:
-    """Safely removes persisted flow state file if present."""
+    """Safely remove persisted flow state file if present."""
     try:
         if path.exists():
             path.unlink(missing_ok=True)
-    except Exception:
+    except OSError:
         LOG.warning("Failed to delete flow state at %s", path)

@@ -16,7 +16,7 @@ from .power_state import (
     PowerFlowState,
     build_flow_snapshot,
     clear_persisted_flow_state,
-    load_persisted_flow_state,
+    load_persisted_flow_state_result,
     save_persisted_flow_state,
 )
 from .power_transitions import (
@@ -193,10 +193,17 @@ class PowerFlowManager:
 
     def load_state(self) -> None:
         try:
-            data = load_persisted_flow_state(FLOW_STATE_PATH)
-            if not data:
+            result = load_persisted_flow_state_result(FLOW_STATE_PATH)
+            if result.status == "missing":
                 return
-            state = PowerFlowState.from_dict(data)
+            if result.status == "read_error":
+                LOG.warning("Skipping flow_state recovery due to read error: %s", result.error)
+                return
+            if result.status == "corrupt" or result.data is None:
+                LOG.warning("Persisted flow_state is corrupt (%s). Resetting to IDLE.", result.error)
+                self.reset_flow()
+                return
+            state = PowerFlowState.from_dict(result.data)
             if time.time() > state.expires_at:
                 LOG.info("Persisted flow_state expired. Resetting to IDLE.")
                 self.reset_flow()

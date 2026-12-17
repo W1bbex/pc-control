@@ -502,3 +502,130 @@ def test_start_power_on_allows_unreachable_when_esp_online(tmp_path, monkeypatch
 
     assert flow.stage == PowerFlowStage.POWERING_ON
     assert mqtt.publish_esp_action.call_args_list[0].args == ("PRESS",)
+
+
+def test_power_flow_state_round_trip_preserves_all_persisted_fields():
+    import json
+
+    from vds_bot.power_state import PERSISTED_FLOW_FIELD_NAMES, PowerFlowState
+
+    state = PowerFlowState(
+        flow_id="flow-42",
+        chat_id=987654,
+        stage=PowerFlowStage.REBOOTING,
+        message_id=321,
+        created_at=1000.5,
+        expires_at=1300.5,
+        unlock_attempts=2,
+        active_workspace_id="ws-99",
+        workspace_card_msg_id=654,
+        workspace_cancelled=True,
+        auto_launch_workspace=True,
+        auto_launch_game=True,
+        target_game="cs2",
+        target_game_vpn="vless",
+        target_workspace_vpn="incy",
+        reboot_with_unlock=True,
+        reboot_started_at=1010.25,
+        reboot_offline_detected=True,
+        reboot_cmd_id="sys-rst-1",
+        reboot_initial_boot_id="boot-abc",
+    )
+
+    payload = json.loads(json.dumps(state.to_dict()))
+    assert tuple(payload.keys()) == PERSISTED_FLOW_FIELD_NAMES
+
+    restored = PowerFlowState.from_dict(payload)
+    assert isinstance(restored.stage, PowerFlowStage)
+    assert str(restored.stage) == "REBOOTING"
+    for field_name in PERSISTED_FLOW_FIELD_NAMES:
+        assert getattr(restored, field_name) == getattr(state, field_name)
+
+
+def test_load_persisted_flow_state_rejects_non_dict_json_and_distinguishes_statuses(tmp_path):
+    import pytest
+
+    from vds_bot.power_state import (
+        PowerFlowState,
+        load_persisted_flow_state,
+        load_persisted_flow_state_result,
+    )
+
+    missing_path = tmp_path / "missing.json"
+    missing_res = load_persisted_flow_state_result(missing_path)
+    assert missing_res.status == "missing"
+    assert missing_res.data is None
+    assert load_persisted_flow_state(missing_path) is None
+
+    for raw in ('[]', '"hello"', '123', 'true', 'null', '{bad json'):
+        bad_file = tmp_path / "flow.json"
+        bad_file.write_text(raw, encoding="utf-8")
+        res = load_persisted_flow_state_result(bad_file)
+        assert res.status == "corrupt", f"Expected corrupt for {raw!r}, got {res}"
+        assert res.data is None
+        assert res.error
+        assert load_persisted_flow_state(bad_file) is None
+
+    locked_file = tmp_path / "locked.json"
+    locked_file.write_text('{"stage": "IDLE"}', encoding="utf-8")
+    with patch.object(Path, "read_text", side_effect=PermissionError("access denied")):
+        err_res = load_persisted_flow_state_result(locked_file)
+        assert err_res.status == "read_error"
+        assert err_res.data is None
+        assert "access denied" in (err_res.error or "")
+
+    with pytest.raises(ValueError, match="Expected dict"):
+        PowerFlowState.from_dict(["not", "a", "dict"])  # type: ignore[arg-type]
+
+
+def test_power_flow_state_from_dict_rejects_string_booleans_and_unknown_stage():
+    import pytest
+
+    from vds_bot.power_state import PowerFlowState
+
+    for bool_field in (
+        "workspace_cancelled",
+        "auto_launch_workspace",
+        "auto_launch_game",
+        "reboot_with_unlock",
+        "reboot_offline_detected",
+    ):
+        for bad_val in ("false", "0", "no"):
+            with pytest.raises(ValueError, match=bool_field):
+                PowerFlowState.from_dict({"stage": "IDLE", bool_field: bad_val})
+
+    with pytest.raises(ValueError, match="stage"):
+        PowerFlowState.from_dict({"stage": "LEGACY_UNKNOWN_STAGE"})
+
+
+def test_power_flow_load_state_deletes_corrupt_file_but_preserves_on_read_error(tmp_path, monkeypatch):
+    import vds_bot.power_flow as pf_mod
+
+    flow_path = tmp_path / "flow_state.json"
+    monkeypatch.setattr(pf_mod, "FLOW_STATE_PATH", flow_path)
+    monkeypatch.setattr("vds_bot.power_state.FLOW_STATE_PATH", flow_path)
+
+    # 1. Valid non-dict JSON -> corrupt -> reset and unlink file
+    flow_path.write_text('["bad"]', encoding="utf-8")
+    flow = PowerFlowManager(MagicMock(), MagicMock())
+    assert flow.stage == PowerFlowStage.IDLE
+    assert not flow_path.exists()
+
+    # 2. Unknown FSM stage -> ValueError in from_dict -> reset and unlink file
+    flow_path.write_text(
+        f'{{"stage": "LEGACY_STAGE", "expires_at": {time.time() + 300}}}',
+        encoding="utf-8",
+    )
+    flow2 = PowerFlowManager(MagicMock(), MagicMock())
+    assert flow2.stage == PowerFlowStage.IDLE
+    assert not flow_path.exists()
+
+    # 3. Transient OSError during read -> stays IDLE WITHOUT deleting persisted file
+    flow_path.write_text(
+        f'{{"stage": "POWERING_ON", "expires_at": {time.time() + 300}}}',
+        encoding="utf-8",
+    )
+    with patch.object(Path, "read_text", side_effect=PermissionError("busy")):
+        flow3 = PowerFlowManager(MagicMock(), MagicMock())
+    assert flow3.stage == PowerFlowStage.IDLE
+    assert flow_path.exists()
