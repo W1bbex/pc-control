@@ -14,6 +14,7 @@ from core.antigravity.quota_client import (
     send_warmup_ping,
 )
 from core.antigravity.settings import AppSettings, mask_email
+from core.antigravity.writers import keep_active_vault_token_fresh
 
 
 class BackgroundQuotaWorker:
@@ -203,6 +204,12 @@ class BackgroundQuotaWorker:
                     )
                     with self._lock:
                         updated = list(self._accounts)
+
+                if self._refresh_fn is refresh_all_quotas and not self._stop_event.is_set():
+                    try:
+                        keep_active_vault_token_fresh(list(updated))
+                    except Exception:
+                        pass
                 return updated, errors
             finally:
                 with self._lock:

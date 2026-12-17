@@ -6,6 +6,7 @@ import io
 import json
 import sqlite3
 import time
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -45,11 +46,13 @@ from core.antigravity.quota_client import (
     summarize_account_quotas,
 )
 from core.antigravity.writers import (
+    capture_native_unified_credential,
     detect_current_accounts,
     get_agy_cli_token_path,
     get_google_accounts_path,
     get_google_oauth_creds_path,
     get_ide_state_db_path,
+    get_native_tokens_path,
     get_unified_session_marker_path,
     switch_account,
 )
@@ -580,3 +583,60 @@ def test_switch_account_enforces_auto_close_clients_setting(tmp_path):
         assert sw_ide["restarted_ide"] is True
         mock_stop.assert_called_once_with("ide")
         mock_launch.assert_called_once()
+
+
+def test_switch_account_45min_leeway_and_native_token_capture_reuse(tmp_path):
+    home = tmp_path / "home"
+    appdata = tmp_path / "appdata"
+    now = int(time.time())
+
+    # 1) Token with 200s remaining must refresh under 45-min leeway
+    near_exp = AccountRecord(
+        id="acc-near",
+        email="near@gmail.com",
+        name="Near",
+        token=TokenData("at-old", "1//db-rt", now + 200),
+    )
+    writes: list[str] = []
+    updated, warn = switch_account(
+        near_exp,
+        "classic",
+        home=home,
+        appdata=appdata,
+        refresher=lambda tok: replace(tok, access_token="at-fresh", expiry_timestamp=now + 3600),
+        write_cred=writes.append,
+    )
+    assert warn is None
+    assert updated.token.access_token == "at-fresh"
+    assert json.loads(writes[0])["token"]["access_token"] == "at-fresh"
+
+    # 2) Capture native Antigravity 2.0 token and reuse its native refresh_token on subsequent switch
+    native_payload = json.dumps(
+        {
+            "token": {
+                "access_token": "at-native",
+                "token_type": "Bearer",
+                "refresh_token": "1//native-rt",
+                "expiry": "2027-01-01T00:00:00Z",
+            },
+            "auth_method": "consumer",
+            "unified": True,
+            "id_token_email": "near@gmail.com",
+            "writer_id": "native-writer-123",
+        }
+    )
+    assert capture_native_unified_credential(native_payload, home=home, accounts=[near_exp]) is True
+    assert get_native_tokens_path(home).is_file()
+
+    reused_writes: list[str] = []
+    switch_account(
+        near_exp,
+        "classic",
+        refresh_if_expired=False,
+        home=home,
+        appdata=appdata,
+        write_cred=reused_writes.append,
+    )
+    reused_obj = json.loads(reused_writes[0])
+    assert reused_obj["token"]["refresh_token"] == "1//native-rt"
+    assert reused_obj["writer_id"] != "native-writer-123"
