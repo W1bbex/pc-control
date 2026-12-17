@@ -92,13 +92,17 @@ def launch_ide() -> bool:
         Path(os.environ.get("PROGRAMFILES", "")) / "Antigravity" / "Antigravity.exe",
         Path(os.environ.get("PROGRAMFILES", "")) / "Antigravity IDE" / "Antigravity IDE.exe",
     ]
+    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
     for candidate in candidates:
         if candidate.exists():
             try:
                 subprocess.Popen(
                     [str(candidate)],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
                     close_fds=True,
-                    creationflags=subprocess.DETACHED_PROCESS,
+                    creationflags=flags,
                 )
                 return True
             except Exception as exc:
@@ -111,8 +115,11 @@ def launch_ide() -> bool:
             try:
                 subprocess.Popen(
                     [resolved],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
                     close_fds=True,
-                    creationflags=subprocess.DETACHED_PROCESS,
+                    creationflags=flags,
                 )
                 return True
             except Exception as exc:
@@ -122,8 +129,11 @@ def launch_ide() -> bool:
     try:
         subprocess.Popen(
             ["Antigravity.exe"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             close_fds=True,
-            creationflags=subprocess.DETACHED_PROCESS,
+            creationflags=flags,
         )
         return True
     except Exception as exc:
