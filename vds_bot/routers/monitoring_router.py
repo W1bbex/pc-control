@@ -13,6 +13,14 @@ from vds_bot.action_helpers import (
     apply_led_preset,
     led_brightness_percent,
 )
+from vds_bot.bot_state import (
+    cancel_pending_activity,
+    clear_pending_activity,
+    discard_card_lease,
+    navigate_card,
+    record_card_lease,
+    register_pending_activity,
+)
 from vds_bot.power_flow import PowerFlowStage
 from vds_bot.power_scheduler import get_app_state_lock
 from vds_bot.telegram_ui import ICONS
@@ -51,10 +59,7 @@ def _handle_main_menu(app, data: str, chat_id: int, message_id: int, callback_id
     with get_app_state_lock(app):
         app.awaiting_shutdown_time_chat_id = None
         app.console_active_chat_id = None
-        app.pending_activity_chat_id = None
-        app.pending_activity_msg_id = None
-        app.pending_activity_requested_at = None
-        app.pending_activity_req_id = None
+        clear_pending_activity(app)
     app.ui.answer_callback(callback_id)
     if hasattr(app, "power_flow") and getattr(app.power_flow, "stage", None) in (
         PowerFlowStage.WAITING_WORKSPACE_DECISION,
@@ -62,8 +67,7 @@ def _handle_main_menu(app, data: str, chat_id: int, message_id: int, callback_id
     ):
         app.power_flow.reset_flow()
     with get_app_state_lock(app):
-        app.current_menu_view = "main"
-        app.active_main_menu_message_id = message_id
+        navigate_card(app, "main", chat_id=chat_id, message_id=message_id, set_main_menu_id=True)
     app.save_state()
     app.ui.send_message(
         chat_id,
@@ -76,7 +80,8 @@ def _handle_main_menu(app, data: str, chat_id: int, message_id: int, callback_id
 
 def _handle_settings_menu(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     app.ui.answer_callback(callback_id)
-    app.current_menu_view = "settings_menu"
+    with get_app_state_lock(app):
+        navigate_card(app, "settings_menu", chat_id=chat_id, message_id=message_id)
     gear_icon = ICONS.get("gear")
     prefix = f'<tg-emoji emoji-id="{gear_icon}">⚙️</tg-emoji> ' if gear_icon else ""
     text = f"{prefix}<b>Настройки и сервисы</b>\n\nВыбери нужный раздел:"
@@ -85,7 +90,8 @@ def _handle_settings_menu(app, data: str, chat_id: int, message_id: int, callbac
 
 
 def _handle_monitoring_menu(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
-    app.current_menu_view = "monitoring_menu"
+    with get_app_state_lock(app):
+        navigate_card(app, "monitoring_menu", chat_id=chat_id, message_id=message_id)
     app.ui.answer_callback(callback_id)
     app.ui.send_message(
         chat_id,
@@ -120,17 +126,8 @@ def _handle_menu_activity(app, data: str, chat_id: int, message_id: int, callbac
     now = time.time()
     app_lock = get_app_state_lock(app)
     with app_lock:
-        if not isinstance(getattr(app, "pending_activity_requests", None), dict):
-            app.pending_activity_requests = {}
-        app.pending_activity_requests[req_id] = {
-            "chat_id": chat_id,
-            "msg_id": message_id,
-            "requested_at": now,
-        }
-        app.pending_activity_chat_id = chat_id
-        app.pending_activity_msg_id = message_id
-        app.pending_activity_requested_at = now
-        app.pending_activity_req_id = req_id
+        register_pending_activity(app, req_id, chat_id, message_id, now)
+        record_card_lease(app, req_id, chat_id=chat_id, message_id=message_id)
     sent = app.mqtt.query_activity(
         "summary",
         today_str,
@@ -140,12 +137,7 @@ def _handle_menu_activity(app, data: str, chat_id: int, message_id: int, callbac
     )
     if not sent:
         with app_lock:
-            getattr(app, "pending_activity_requests", {}).pop(req_id, None)
-            if getattr(app, "pending_activity_req_id", None) == req_id:
-                app.pending_activity_chat_id = None
-                app.pending_activity_msg_id = None
-                app.pending_activity_requested_at = None
-                app.pending_activity_req_id = None
+            cancel_pending_activity(app, req_id)
         app.ui.answer_callback(callback_id, "MQTT недоступен", alert=True)
         app.ui.send_message(
             chat_id,
@@ -188,7 +180,8 @@ def _handle_screenshot(app, data: str, chat_id: int, message_id: int, callback_i
 
 
 def _handle_history_menu(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
-    app.current_menu_view = "history_menu"
+    with get_app_state_lock(app):
+        navigate_card(app, "history_menu", chat_id=chat_id, message_id=message_id)
     app.ui.answer_callback(callback_id)
     stats = app.monitoring.history.stats()
     text = app.ui.history_menu_text(count=stats.get("count", 0))
@@ -304,9 +297,10 @@ def _handle_telemetry_now(app, data: str, chat_id: int, message_id: int, callbac
     cmd_id = f"desk-{uuid.uuid4().hex}"
     with get_app_state_lock(app):
         app.pending_telemetry_cmd_ids[cmd_id] = (chat_id, message_id)
+        lease = record_card_lease(app, cmd_id, chat_id=chat_id, message_id=message_id)
         if not isinstance(getattr(app, "pending_telemetry_views", None), dict):
             app.pending_telemetry_views = {}
-        app.pending_telemetry_views[cmd_id] = getattr(app, "_menu_nav_gen", 0)
+        app.pending_telemetry_views[cmd_id] = lease.revision
         if not hasattr(app, "pending_cmd_timestamps"):
             app.pending_cmd_timestamps = {}
         app.pending_cmd_timestamps[cmd_id] = time.time()
@@ -317,13 +311,15 @@ def _handle_telemetry_now(app, data: str, chat_id: int, message_id: int, callbac
         with get_app_state_lock(app):
             app.pending_telemetry_cmd_ids.pop(cmd_id, None)
             getattr(app, "pending_telemetry_views", {}).pop(cmd_id, None)
+            discard_card_lease(app, cmd_id)
             app.pending_cmd_timestamps.pop(cmd_id, None)
         app.ui.answer_callback(callback_id, "❌ Не удалось запросить телеметрию: сбой MQTT", alert=True)
     return True
 
 
 def _handle_led_menu(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
-    app.current_menu_view = "led_menu"
+    with get_app_state_lock(app):
+        navigate_card(app, "led_menu", chat_id=chat_id, message_id=message_id)
     app.ui.answer_callback(callback_id)
     text = (
         "<b>💡 Подсветка кулера</b>\n\n"
@@ -339,7 +335,8 @@ def _handle_led_menu(app, data: str, chat_id: int, message_id: int, callback_id:
 
 
 def _handle_led_palette(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
-    app.current_menu_view = "led_palette"
+    with get_app_state_lock(app):
+        navigate_card(app, "led_palette", chat_id=chat_id, message_id=message_id)
     app.ui.answer_callback(callback_id)
     text = (
         "<b>🎨 Все оттенки белого (1..12)</b>\n\n"

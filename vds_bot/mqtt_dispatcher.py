@@ -14,6 +14,12 @@ import time
 from datetime import datetime
 
 from .antigravity_ui import mask_email, tg_icon
+from .bot_state import (
+    consume_pending_activity,
+    is_card_owner,
+    navigate_card,
+    pop_card_lease,
+)
 from .power_scheduler import (
     get_app_state_lock,
     is_pc_online_for_auto_led,
@@ -306,12 +312,14 @@ class MqttDispatcher:
             getattr(app, "pending_cmd_timestamps", {}).pop(cmd_id, None)
             getattr(app, "pending_cmd_deadlines", {}).pop(cmd_id, None)
             pending_ag = getattr(app, "pending_antigravity_cmd_ids", {}).pop(cmd_id, None)
+            ag_lease = pop_card_lease(app, cmd_id)
+            ag_timeout_allowed = (ag_lease is None) or is_card_owner(app, ag_lease)
             pending_fo = getattr(app, "pending_force_off", {}).pop(cmd_id, None)
             pending_console = app.pending_console_cmds.pop(cmd_id, None) if hasattr(app, "pending_console_cmds") else None
 
         if pending_screenshot:
             app.ui.send_message(pending_screenshot["chat_id"], "❌ Desktop-агент не прислал скриншот за 35 секунд.")
-        self._notify_timed_out_ag_and_force_off(pending_ag, pending_fo, target_user)
+        self._notify_timed_out_ag_and_force_off(pending_ag if ag_timeout_allowed else None, pending_fo, target_user)
 
         pending_shutdown = getattr(app, "pending_shutdown_cmd_id", None)
         if cmd_id and pending_shutdown and cmd_id == pending_shutdown:
@@ -488,28 +496,35 @@ class MqttDispatcher:
         with get_app_state_lock(app):
             pending_telemetry = getattr(app, "pending_telemetry_cmd_ids", {})
             target = pending_telemetry.pop(cmd_id, None)
-            view_info = getattr(app, "pending_telemetry_views", {}).pop(cmd_id, None)
             if target is not None:
+                view_info = getattr(app, "pending_telemetry_views", {}).pop(cmd_id, None)
+                lease = pop_card_lease(app, cmd_id)
                 getattr(app, "pending_cmd_timestamps", {}).pop(cmd_id, None)
-            current_view = getattr(app, "current_menu_view", None)
-            current_nav_gen = getattr(app, "_menu_nav_gen", 0)
-            active_menu_mid = getattr(app, "active_main_menu_message_id", None)
+                if lease is not None:
+                    same_screen = is_card_owner(app, lease)
+                else:
+                    current_view = getattr(app, "current_menu_view", None)
+                    current_nav_gen = getattr(app, "_menu_nav_gen", 0)
+                    active_menu_mid = getattr(app, "active_main_menu_message_id", None)
+                    _req_chat_id_tmp, req_msg_id_tmp = target if isinstance(target, tuple) else (target, None)
+                    if isinstance(view_info, tuple):
+                        expected_nav_gen, expected_view = view_info
+                    else:
+                        expected_nav_gen, expected_view = view_info, None
+                    same_screen = (
+                        (expected_view is None or current_view == expected_view)
+                        and (expected_nav_gen is None or current_nav_gen == expected_nav_gen)
+                        and (active_menu_mid is None or req_msg_id_tmp is None or active_menu_mid == req_msg_id_tmp)
+                    )
+            else:
+                same_screen = False
         if target is None:
             return
         req_chat_id, req_msg_id = target if isinstance(target, tuple) else (target, None)
-        if isinstance(view_info, tuple):
-            expected_nav_gen, expected_view = view_info
-        else:
-            expected_nav_gen, expected_view = view_info, None
         if result == "executed" and isinstance(ack_data, dict):
             alerts = app.monitoring.process_telemetry(ack_data)
             for alert_text in alerts:
                 app.ui.send_message(target_user, alert_text)
-            same_screen = (
-                (expected_view is None or current_view == expected_view)
-                and (expected_nav_gen is None or current_nav_gen == expected_nav_gen)
-                and (active_menu_mid is None or req_msg_id is None or active_menu_mid == req_msg_id)
-            )
             if same_screen:
                 app.ui.send_message(
                     req_chat_id,
@@ -602,7 +617,8 @@ class MqttDispatcher:
         if isinstance(overview, dict) and isinstance(overview.get("accounts"), list):
             app.latest_antigravity_data = overview
             self._store_antigravity_id_hashes(overview)
-            app.current_menu_view = "antigravity_menu"
+            with get_app_state_lock(app):
+                navigate_card(app, "antigravity_menu", chat_id=req_chat_id, message_id=req_msg_id)
             app.ui.send_message(
                 req_chat_id,
                 app.ui.antigravity_card_text(overview, notice=notice),
@@ -683,7 +699,8 @@ class MqttDispatcher:
             if isinstance(overview, dict):
                 app.latest_antigravity_data = overview
                 self._store_antigravity_id_hashes(overview)
-                app.current_menu_view = "antigravity_settings"
+                with get_app_state_lock(app):
+                    navigate_card(app, "antigravity_settings", chat_id=req_chat_id, message_id=req_msg_id)
                 key = ack_data.get("key")
                 notice = f"Параметр '{key}' обновлен." if key else "Настройки обновлены."
                 app.ui.send_message(
@@ -751,17 +768,33 @@ class MqttDispatcher:
             message_id=req_msg_id,
         )
 
+    def _cache_overview_from_stale_ag_ack(self, action_kind, result, ack_data):
+        if result != "executed" or not isinstance(ack_data, dict):
+            return
+        overview = ack_data if action_kind == "list" else ack_data.get("overview")
+        if isinstance(overview, dict) and (isinstance(overview.get("accounts"), list) or isinstance(overview.get("settings"), dict)):
+            self.app.latest_antigravity_data = overview
+            self._store_antigravity_id_hashes(overview)
+
     def _handle_antigravity_ack(self, cmd_id, result, ack_data):
         app = self.app
         with get_app_state_lock(app):
             pending_ag = getattr(app, "pending_antigravity_cmd_ids", {})
             target = pending_ag.pop(cmd_id, None)
             if target is not None:
+                lease = pop_card_lease(app, cmd_id)
+                owns_card = (lease is None) or is_card_owner(app, lease)
                 getattr(app, "pending_cmd_timestamps", {}).pop(cmd_id, None)
                 getattr(app, "pending_cmd_deadlines", {}).pop(cmd_id, None)
+            else:
+                owns_card = False
         if target is None:
             return
         req_chat_id, req_msg_id, action_kind = target
+        if not owns_card:
+            LOG.debug("Skipping stale Antigravity ACK UI render for cmd_id=%s (%s)", cmd_id, action_kind)
+            self._cache_overview_from_stale_ag_ack(action_kind, result, ack_data)
+            return
         ag_handlers = {
             "list": self._ack_ag_list,
             "switch": self._ack_ag_switch,
@@ -855,33 +888,12 @@ class MqttDispatcher:
         resp_req_id = str(raw_req_id).strip() if raw_req_id is not None else ""
 
         with get_app_state_lock(app):
-            requests_map = getattr(app, "pending_activity_requests", None)
-            entry = requests_map.pop(resp_req_id, None) if isinstance(requests_map, dict) and resp_req_id else None
-            if entry is not None:
-                chat_id = entry.get("chat_id")
-                msg_id = entry.get("msg_id")
-                if getattr(app, "pending_activity_req_id", None) == resp_req_id:
-                    app.pending_activity_chat_id = None
-                    app.pending_activity_msg_id = None
-                    app.pending_activity_requested_at = None
-                    app.pending_activity_req_id = None
-            else:
-                chat_id = getattr(app, "pending_activity_chat_id", None)
-                msg_id = getattr(app, "pending_activity_msg_id", None)
-                pending_req_id = getattr(app, "pending_activity_req_id", None)
-                if not chat_id:
-                    return
-                if pending_req_id and resp_req_id and resp_req_id != str(pending_req_id).strip():
-                    LOG.debug("Ignoring stale activity response req_id=%s (expected %s)", resp_req_id, pending_req_id)
-                    return
-                if pending_req_id and isinstance(requests_map, dict):
-                    requests_map.pop(str(pending_req_id), None)
-                app.pending_activity_chat_id = None
-                app.pending_activity_msg_id = None
-                app.pending_activity_requested_at = None
-                app.pending_activity_req_id = None
-            if not chat_id:
+            entry = consume_pending_activity(app, resp_req_id)
+            lease = pop_card_lease(app, entry.req_id) if (entry is not None and entry.req_id) else None
+            if entry is None or (lease is not None and not is_card_owner(app, lease)):
                 return
+        chat_id = entry.chat_id
+        msg_id = entry.msg_id
 
         date_str = str(req.get("val") or datetime.now(MOSCOW).strftime("%Y-%m-%d"))
         error = data.get("error")

@@ -2,7 +2,8 @@
 """Console Router: handles callbacks for interactive terminal, target/shell toggling, and quick commands."""
 
 import logging
-from typing import Any
+
+from vds_bot.bot_state import navigate_card
 
 LOG = logging.getLogger("pc-control-bot.routers.console")
 
@@ -11,11 +12,23 @@ def _update_console_state(app, **changes) -> None:
     lock = getattr(app, "state_lock", None)
     if lock is not None:
         with lock:
+            view = changes.pop("current_menu_view", None)
+            chat_id = changes.pop("_nav_chat_id", None)
+            message_id = changes.pop("_nav_message_id", None)
+            set_main = bool(changes.pop("_nav_set_main", False))
             for key, value in changes.items():
                 setattr(app, key, value)
+            if view is not None:
+                navigate_card(app, view, chat_id=chat_id, message_id=message_id, set_main_menu_id=set_main)
     else:
+        view = changes.pop("current_menu_view", None)
+        chat_id = changes.pop("_nav_chat_id", None)
+        message_id = changes.pop("_nav_message_id", None)
+        set_main = bool(changes.pop("_nav_set_main", False))
         for key, value in changes.items():
             setattr(app, key, value)
+        if view is not None:
+            navigate_card(app, view, chat_id=chat_id, message_id=message_id, set_main_menu_id=set_main)
 
 
 def route_console_callback(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
@@ -27,6 +40,8 @@ def route_console_callback(app, data: str, chat_id: int, message_id: int, callba
             console_active_chat_id=chat_id,
             awaiting_shutdown_time_chat_id=None,
             current_menu_view="console",
+            _nav_chat_id=chat_id,
+            _nav_message_id=message_id,
         )
         app.ui.answer_callback(callback_id)
         text = app.ui.console_card_text(target=app.console_target, shell=app.console_shell)
@@ -36,10 +51,14 @@ def route_console_callback(app, data: str, chat_id: int, message_id: int, callba
 
     # 2. Close Console
     if data == "console_close":
-        state_updates: dict[str, Any] = {"console_active_chat_id": None, "current_menu_view": "main"}
-        if message_id:
-            state_updates["active_main_menu_message_id"] = message_id
-        _update_console_state(app, **state_updates)
+        _update_console_state(
+            app,
+            console_active_chat_id=None,
+            current_menu_view="main",
+            _nav_chat_id=chat_id,
+            _nav_message_id=message_id,
+            _nav_set_main=bool(message_id),
+        )
         app.ui.answer_callback(callback_id)
         if hasattr(app, "save_state"):
             app.save_state()

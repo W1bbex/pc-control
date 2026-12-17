@@ -8,6 +8,7 @@ import logging
 import math
 import os
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
@@ -93,6 +94,467 @@ def resolve_menu_view(data: str) -> Optional[str]:
     return None
 
 
+@dataclass(frozen=True)
+class PendingActivityEntry:
+    """Single in-flight desktop activity query tracked by the bot."""
+
+    req_id: str
+    chat_id: int
+    msg_id: Optional[int]
+    requested_at: float
+
+
+class PendingActivityStore:
+    """Unified store for concurrent pending activity requests and fallback correlation."""
+
+    def __init__(self) -> None:
+        self._entries: dict[str, PendingActivityEntry] = {}
+        self._latest_req_id: Optional[str] = None
+
+    @property
+    def latest(self) -> Optional[PendingActivityEntry]:
+        if self._latest_req_id is None:
+            return None
+        return self._entries.get(self._latest_req_id)
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    def __contains__(self, req_id: object) -> bool:
+        return req_id in self._entries
+
+    def register(
+        self, req_id: str, chat_id: int, msg_id: Optional[int], now: float
+    ) -> PendingActivityEntry:
+        entry = PendingActivityEntry(
+            req_id=req_id,
+            chat_id=chat_id,
+            msg_id=msg_id,
+            requested_at=now,
+        )
+        self._entries[req_id] = entry
+        self._latest_req_id = req_id
+        return entry
+
+    def cancel(self, req_id: str) -> Optional[PendingActivityEntry]:
+        removed = self._entries.pop(req_id, None)
+        if self._latest_req_id == req_id:
+            self._latest_req_id = None
+        return removed
+
+    def consume(self, resp_req_id: Optional[str]) -> Optional[PendingActivityEntry]:
+        normalized = str(resp_req_id).strip() if resp_req_id is not None else ""
+        if normalized:
+            entry = self._entries.pop(normalized, None)
+            if entry is not None and self._latest_req_id == normalized:
+                self._latest_req_id = None
+            return entry
+        if self._latest_req_id is not None:
+            latest_id = self._latest_req_id
+            self._latest_req_id = None
+            return self._entries.pop(latest_id, None)
+        return None
+
+    def clear(self) -> None:
+        self._entries.clear()
+        self._latest_req_id = None
+
+    def expire(self, now: float, ttl: float = 15.0) -> list[tuple[int, Optional[int]]]:
+        expired: list[tuple[int, Optional[int]]] = []
+        for req_id, entry in list(self._entries.items()):
+            if (now - float(entry.requested_at)) >= ttl:
+                self._entries.pop(req_id, None)
+                if self._latest_req_id == req_id:
+                    self._latest_req_id = None
+                if entry.chat_id:
+                    expired.append((entry.chat_id, entry.msg_id))
+        return expired
+
+    def as_dict(self) -> dict[str, dict[str, Any]]:
+        return {
+            req_id: {
+                "chat_id": entry.chat_id,
+                "msg_id": entry.msg_id,
+                "requested_at": entry.requested_at,
+            }
+            for req_id, entry in self._entries.items()
+        }
+
+
+def _get_or_create_activity_store(app: Any) -> PendingActivityStore:
+    store = getattr(app, "pending_activity_store", None)
+    if isinstance(store, PendingActivityStore):
+        return store
+    store = PendingActivityStore()
+    app.pending_activity_store = store
+    return store
+
+
+def _clear_legacy_flat_pending_activity_attrs(app: Any) -> None:
+    app.pending_activity_chat_id = None
+    app.pending_activity_msg_id = None
+    app.pending_activity_requested_at = None
+    app.pending_activity_req_id = None
+
+
+def _sync_legacy_pending_activity_attrs(app: Any, store: PendingActivityStore) -> None:
+    app.pending_activity_requests = store.as_dict()
+    latest = store.latest
+    if latest is None:
+        _clear_legacy_flat_pending_activity_attrs(app)
+    else:
+        app.pending_activity_chat_id = latest.chat_id
+        app.pending_activity_msg_id = latest.msg_id
+        app.pending_activity_requested_at = latest.requested_at
+        app.pending_activity_req_id = latest.req_id
+
+
+def _hydrate_legacy_dict_entries(app: Any, store: PendingActivityStore) -> None:
+    raw_requests = getattr(app, "pending_activity_requests", None)
+    if not isinstance(raw_requests, dict):
+        return
+    for req_id, raw in list(raw_requests.items()):
+        if req_id in store or not (isinstance(req_id, str) and isinstance(raw, dict)):
+            continue
+        chat_id = raw.get("chat_id")
+        if not (isinstance(chat_id, int) and not isinstance(chat_id, bool)):
+            continue
+        raw_msg_id = raw.get("msg_id")
+        msg_id = raw_msg_id if (isinstance(raw_msg_id, int) and not isinstance(raw_msg_id, bool)) else None
+        raw_ts = raw.get("requested_at")
+        requested_at = (
+            float(raw_ts) if (isinstance(raw_ts, (int, float)) and not isinstance(raw_ts, bool)) else 0.0
+        )
+        store._entries[req_id] = PendingActivityEntry(
+            req_id=req_id,
+            chat_id=chat_id,
+            msg_id=msg_id,
+            requested_at=requested_at,
+        )
+
+
+def _read_legacy_flat_activity(
+    app: Any,
+) -> tuple[Optional[int], Optional[int], Optional[float], Optional[str]]:
+    raw_chat = getattr(app, "pending_activity_chat_id", None)
+    chat_id = raw_chat if (isinstance(raw_chat, int) and not isinstance(raw_chat, bool)) else None
+    raw_msg = getattr(app, "pending_activity_msg_id", None)
+    msg_id = raw_msg if (isinstance(raw_msg, int) and not isinstance(raw_msg, bool)) else None
+    raw_ts = getattr(app, "pending_activity_requested_at", None)
+    requested_at = float(raw_ts) if (isinstance(raw_ts, (int, float)) and not isinstance(raw_ts, bool)) else None
+    raw_req = getattr(app, "pending_activity_req_id", None)
+    req_id = raw_req.strip() if isinstance(raw_req, str) and raw_req.strip() else None
+    return chat_id, msg_id, requested_at, req_id
+
+
+def register_pending_activity(
+    app: Any, req_id: str, chat_id: int, msg_id: Optional[int], now: float
+) -> PendingActivityEntry:
+    """Register a pending activity request on app and synchronize legacy attributes."""
+    store = _get_or_create_activity_store(app)
+    entry = store.register(req_id, chat_id, msg_id, now)
+    _sync_legacy_pending_activity_attrs(app, store)
+    return entry
+
+
+def cancel_pending_activity(app: Any, req_id: str) -> Optional[PendingActivityEntry]:
+    """Cancel a pending activity request after publish failure."""
+    discard_card_lease(app, req_id)
+    store = _get_or_create_activity_store(app)
+    _hydrate_legacy_dict_entries(app, store)
+    removed = store.cancel(req_id)
+    if removed is not None:
+        _sync_legacy_pending_activity_attrs(app, store)
+        return removed
+    app.pending_activity_requests = store.as_dict()
+    _, _, _, pending_req_id = _read_legacy_flat_activity(app)
+    if pending_req_id == req_id:
+        _clear_legacy_flat_pending_activity_attrs(app)
+    return None
+
+
+def clear_pending_activity(app: Any) -> None:
+    """Clear all pending activity state when navigating away to main menu."""
+    store = _get_or_create_activity_store(app)
+    for req_id in list(store._entries):
+        discard_card_lease(app, req_id)
+    store.clear()
+    _sync_legacy_pending_activity_attrs(app, store)
+
+
+def consume_pending_activity(app: Any, resp_req_id: Optional[str]) -> Optional[PendingActivityEntry]:
+    """Pop matching pending activity request (or fallback to legacy flat attrs), ignoring stale req_ids."""
+    store = _get_or_create_activity_store(app)
+    _hydrate_legacy_dict_entries(app, store)
+    entry = store.consume(resp_req_id)
+    if entry is not None:
+        _sync_legacy_pending_activity_attrs(app, store)
+        return entry
+
+    chat_id, msg_id, requested_at, pending_req_id = _read_legacy_flat_activity(app)
+    if chat_id is None:
+        return None
+    norm_resp = str(resp_req_id).strip() if resp_req_id is not None else ""
+    if pending_req_id and norm_resp and norm_resp != pending_req_id:
+        LOG.debug("Ignoring stale activity response req_id=%s (expected %s)", norm_resp, pending_req_id)
+        return None
+    if pending_req_id:
+        store.cancel(pending_req_id)
+    _clear_legacy_flat_pending_activity_attrs(app)
+    app.pending_activity_requests = store.as_dict()
+    return PendingActivityEntry(
+        req_id=pending_req_id or norm_resp,
+        chat_id=chat_id,
+        msg_id=msg_id,
+        requested_at=requested_at or 0.0,
+    )
+
+
+def expire_pending_activity(app: Any, now: float, ttl: float = 15.0) -> list[tuple[int, Optional[int]]]:
+    """Expire stale pending activity requests and return (chat_id, msg_id) tuples to notify."""
+    store = _get_or_create_activity_store(app)
+    _hydrate_legacy_dict_entries(app, store)
+    before_ids = set(store._entries)
+    expired = store.expire(now, ttl=ttl)
+    if expired:
+        for req_id in before_ids - set(store._entries):
+            discard_card_lease(app, req_id)
+        _sync_legacy_pending_activity_attrs(app, store)
+
+    chat_id, msg_id, requested_at, pending_req_id = _read_legacy_flat_activity(app)
+    if chat_id is not None and requested_at is not None and (now - requested_at >= ttl):
+        if pending_req_id:
+            discard_card_lease(app, pending_req_id)
+        expired.append((chat_id, msg_id))
+        _clear_legacy_flat_pending_activity_attrs(app)
+    return expired
+
+
+@dataclass(frozen=True)
+class CardLease:
+    """Snapshot of the active Telegram card ownership at async-dispatch time."""
+
+    chat_id: Optional[int]
+    message_id: Optional[int]
+    view: str
+    revision: int
+
+
+@dataclass
+class CardOwnership:
+    """Single source of truth for the active Telegram card's chat, message_id, view, and revision."""
+
+    chat_id: Optional[int] = None
+    message_id: Optional[int] = None
+    view: str = "main"
+    revision: int = 0
+    _synced_view: str = "main"
+    _synced_main_mid: Optional[int] = None
+    _synced_gen: int = 0
+
+    def navigate(
+        self,
+        view: str,
+        *,
+        chat_id: Optional[int] = None,
+        message_id: Optional[int] = None,
+        update_message_id: bool = False,
+    ) -> int:
+        self.view = view
+        if chat_id is not None:
+            self.chat_id = chat_id
+        if update_message_id or message_id is not None:
+            self.message_id = message_id
+        self.revision += 1
+        return self.revision
+
+    def replace_message_id(self, expected_message_id: Optional[int], new_message_id: int) -> bool:
+        if expected_message_id is not None and self.message_id != expected_message_id:
+            return False
+        self.message_id = new_message_id
+        return True
+
+    def capture(
+        self,
+        *,
+        chat_id: Optional[int] = None,
+        message_id: Optional[int] = None,
+        view: Optional[str] = None,
+    ) -> CardLease:
+        return CardLease(
+            chat_id=chat_id if chat_id is not None else self.chat_id,
+            message_id=message_id if message_id is not None else self.message_id,
+            view=view if view is not None else self.view,
+            revision=self.revision,
+        )
+
+    def is_owner(self, lease: CardLease, *, allow_same_view_revision: bool = False) -> bool:
+        if lease.view and self.view != lease.view:
+            return False
+        if not allow_same_view_revision and self.revision != lease.revision:
+            return False
+        if self.message_id is not None and lease.message_id is not None and self.message_id != lease.message_id:
+            return False
+        if self.chat_id is not None and lease.chat_id is not None and self.chat_id != lease.chat_id:
+            return False
+        return True
+
+
+def _as_opt_int(val: Any) -> Optional[int]:
+    return val if (isinstance(val, int) and not isinstance(val, bool)) else None
+
+
+def _sync_card_ownership_from_app(app: Any, ownership: CardOwnership) -> None:
+    app_view = getattr(app, "current_menu_view", None)
+    app_mid = _as_opt_int(getattr(app, "active_main_menu_message_id", None))
+    app_gen = _as_opt_int(getattr(app, "_menu_nav_gen", None))
+
+    mutated = False
+    if isinstance(app_view, str) and app_view != ownership._synced_view:
+        ownership.view = app_view
+        ownership._synced_view = app_view
+        mutated = True
+
+    if app_mid != ownership._synced_main_mid:
+        if app_mid is not None:
+            if ownership._synced_main_mid is not None:
+                mutated = True
+            ownership.message_id = app_mid
+        elif ownership._synced_main_mid is not None and ownership.message_id == ownership._synced_main_mid:
+            ownership.message_id = None
+            mutated = True
+        ownership._synced_main_mid = app_mid
+
+    if app_gen is not None and app_gen != ownership._synced_gen:
+        if app_gen > ownership.revision:
+            ownership.revision = app_gen
+        ownership._synced_gen = app_gen
+    elif mutated:
+        ownership.revision += 1
+        ownership._synced_gen = ownership.revision
+        app._menu_nav_gen = ownership.revision
+
+
+def get_card_ownership(app: Any) -> CardOwnership:
+    """Return app's CardOwnership, synchronizing any external legacy field writes (e.g., tests)."""
+    ownership = getattr(app, "card_ownership", None)
+    if isinstance(ownership, CardOwnership):
+        _sync_card_ownership_from_app(app, ownership)
+        return ownership
+
+    raw_view = getattr(app, "current_menu_view", "main")
+    view = raw_view if isinstance(raw_view, str) else "main"
+    main_mid = _as_opt_int(getattr(app, "active_main_menu_message_id", None))
+    nav_gen = _as_opt_int(getattr(app, "_menu_nav_gen", None))
+    rev = nav_gen if nav_gen is not None else 0
+    ownership = CardOwnership(
+        chat_id=None,
+        message_id=main_mid,
+        view=view,
+        revision=rev,
+        _synced_view=view,
+        _synced_main_mid=main_mid,
+        _synced_gen=rev,
+    )
+    app.card_ownership = ownership
+    return ownership
+
+
+def navigate_card(
+    app: Any,
+    view: str,
+    *,
+    chat_id: Optional[int] = None,
+    message_id: Optional[int] = None,
+    set_main_menu_id: bool = False,
+) -> int:
+    """Advance card ownership to a new view/message and sync legacy attributes."""
+    ownership = get_card_ownership(app)
+    rev = ownership.navigate(view, chat_id=chat_id, message_id=message_id)
+    app.current_menu_view = ownership.view
+    app._menu_nav_gen = rev
+    ownership._synced_view = ownership.view
+    ownership._synced_gen = rev
+    if set_main_menu_id and message_id is not None:
+        app.active_main_menu_message_id = message_id
+        ownership._synced_main_mid = message_id
+    return rev
+
+
+def capture_card_lease(
+    app: Any,
+    *,
+    chat_id: Optional[int] = None,
+    message_id: Optional[int] = None,
+    view: Optional[str] = None,
+) -> CardLease:
+    """Capture an immutable ownership lease for the current or specified card view."""
+    ownership = get_card_ownership(app)
+    return ownership.capture(chat_id=chat_id, message_id=message_id, view=view)
+
+
+def is_card_owner(
+    app: Any,
+    lease: CardLease,
+    *,
+    allow_same_view_revision: bool = False,
+) -> bool:
+    """Check whether lease still owns the active Telegram card."""
+    ownership = get_card_ownership(app)
+    return ownership.is_owner(lease, allow_same_view_revision=allow_same_view_revision)
+
+
+def replace_card_message_id(app: Any, lease: CardLease, new_message_id: int) -> bool:
+    """Atomically replace card message_id when lease still owns it."""
+    ownership = get_card_ownership(app)
+    if not ownership.is_owner(lease):
+        return False
+    if not ownership.replace_message_id(lease.message_id, new_message_id):
+        return False
+    if lease.view == "main" or _as_opt_int(getattr(app, "active_main_menu_message_id", None)) == lease.message_id:
+        app.active_main_menu_message_id = new_message_id
+        ownership._synced_main_mid = new_message_id
+    return True
+
+
+def _get_or_create_card_leases(app: Any) -> dict[str, CardLease]:
+    leases = getattr(app, "pending_card_leases", None)
+    if isinstance(leases, dict):
+        return leases
+    leases = {}
+    app.pending_card_leases = leases
+    return leases
+
+
+def record_card_lease(
+    app: Any,
+    key: str,
+    *,
+    chat_id: Optional[int] = None,
+    message_id: Optional[int] = None,
+    view: Optional[str] = None,
+) -> CardLease:
+    """Capture and associate a CardLease with an in-flight async request key."""
+    lease = capture_card_lease(app, chat_id=chat_id, message_id=message_id, view=view)
+    _get_or_create_card_leases(app)[key] = lease
+    return lease
+
+
+def pop_card_lease(app: Any, key: Optional[str]) -> Optional[CardLease]:
+    """Pop and return the stored CardLease for key, if present."""
+    if not key:
+        return None
+    leases = getattr(app, "pending_card_leases", None)
+    if isinstance(leases, dict):
+        return leases.pop(key, None)
+    return None
+
+
+def discard_card_lease(app: Any, key: Optional[str]) -> None:
+    """Remove any stored CardLease for key without returning it."""
+    pop_card_lease(app, key)
+
+
 def init_app_runtime_state(app: Any) -> None:
     """Initialize all runtime fields on PcControlBotApp with safe typed defaults."""
     app.state_lock = threading.RLock()
@@ -141,6 +603,7 @@ def init_app_runtime_state(app: Any) -> None:
     app.last_player_edit_time = 0.0
     app.player_edit_lock = threading.Lock()
     app.latest_media_state = {}
+    app.pending_activity_store = PendingActivityStore()
     app.pending_activity_chat_id = None
     app.pending_activity_msg_id = None
     app.pending_activity_requested_at = None
@@ -149,6 +612,8 @@ def init_app_runtime_state(app: Any) -> None:
 
     app._chart_render_lock = threading.Lock()
     app._chart_render_slots = {}
+    app.card_ownership = CardOwnership()
+    app.pending_card_leases = {}
     app.active_main_menu_message_id = None
     app.current_menu_view = "main"
     app._menu_nav_gen = 0
@@ -245,6 +710,7 @@ def load_app_state(app: Any, state_path: Path, lock: threading.RLock) -> None:
                 fn()
             except Exception as exc:
                 LOG.warning("Ignoring corrupt state.json field %r: %s", field, exc)
+        get_card_ownership(app)
 
 
 def save_app_state(app: Any, state_path: Path, lock: threading.RLock) -> bool:

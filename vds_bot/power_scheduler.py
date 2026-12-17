@@ -12,6 +12,13 @@ import threading
 import time
 from datetime import datetime
 
+from .bot_state import (
+    capture_card_lease,
+    expire_pending_activity,
+    is_card_owner,
+    pop_card_lease,
+    replace_card_message_id,
+)
 from .power_ui import (
     get_activity_timeout_card,
     get_ag_timeout_card,
@@ -409,8 +416,11 @@ class PowerScheduler:
 
     def check_dashboard_auto_refresh(self, now):
         app = self.app
-        if not getattr(app, "active_main_menu_message_id", None) or getattr(app, "current_menu_view", "main") != "main":
-            return
+        app_lock = get_app_state_lock(app)
+        with app_lock:
+            initial_lease = capture_card_lease(app, view="main")
+            if not initial_lease.message_id or not is_card_owner(app, initial_lease):
+                return
         if not self.is_user_in_telegram_on_pc():
             return
 
@@ -424,7 +434,6 @@ class PowerScheduler:
             in_pc_control = "pc control" in active_title or (bool(bot_username) and bot_username in active_title)
 
         refresh_interval = 5.0 if in_pc_control else 10.0
-        app_lock = get_app_state_lock(app)
         with app_lock:
             if now - getattr(app, "last_dashboard_auto_refresh", 0.0) < refresh_interval:
                 return
@@ -436,16 +445,14 @@ class PowerScheduler:
         def _send_refresh():
             try:
                 with app_lock:
-                    expected_mid = getattr(app, "active_main_menu_message_id", None)
-                    if not expected_mid or getattr(app, "current_menu_view", "main") != "main":
+                    lease = capture_card_lease(app, view="main")
+                    expected_mid = lease.message_id
+                    if not expected_mid or not is_card_owner(app, lease):
                         return
 
                 def _can_send_dashboard():
                     with app_lock:
-                        return (
-                            getattr(app, "active_main_menu_message_id", None) == expected_mid
-                            and getattr(app, "current_menu_view", "main") == "main"
-                        )
+                        return is_card_owner(app, lease)
 
                 target_user = getattr(app, "allowed_user_id", ALLOWED_USER_ID)
                 text = app.monitoring.dashboard_text(getattr(app, "latest_media_state", None) or getattr(app.mqtt, "last_media_state", {}))
@@ -475,14 +482,8 @@ class PowerScheduler:
                 if isinstance(res, dict) and res.get("message_id") and not res.get("not_modified"):
                     new_mid = res["message_id"]
                     if new_mid != expected_mid:
-                        updated = False
                         with app_lock:
-                            if (
-                                getattr(app, "active_main_menu_message_id", None) == expected_mid
-                                and getattr(app, "current_menu_view", "main") == "main"
-                            ):
-                                app.active_main_menu_message_id = new_mid
-                                updated = True
+                            updated = replace_card_message_id(app, lease, new_mid)
                         if updated:
                             app.save_state()
                 elif not res:
@@ -534,33 +535,12 @@ class PowerScheduler:
                 cmd_deadlines.pop(cmd_id, None)
                 pending_telem.pop(cmd_id, None)
                 getattr(app, "pending_telemetry_views", {}).pop(cmd_id, None)
+                lease = pop_card_lease(app, cmd_id)
                 ag_pending = pending_ag.pop(cmd_id, None)
-                if ag_pending:
+                if ag_pending and (lease is None or is_card_owner(app, lease)):
                     timed_out_ag.append(ag_pending)
 
-        timed_out_activity = []
-        act_requests = getattr(app, "pending_activity_requests", None)
-        if isinstance(act_requests, dict):
-            for req_id, entry in list(act_requests.items()):
-                req_ts = entry.get("requested_at") if isinstance(entry, dict) else None
-                if req_ts is not None and (now - float(req_ts) >= 15.0):
-                    act_requests.pop(req_id, None)
-                    if isinstance(entry, dict) and entry.get("chat_id"):
-                        timed_out_activity.append((entry["chat_id"], entry.get("msg_id")))
-                    if getattr(app, "pending_activity_req_id", None) == req_id:
-                        app.pending_activity_chat_id = None
-                        app.pending_activity_msg_id = None
-                        app.pending_activity_requested_at = None
-                        app.pending_activity_req_id = None
-
-        act_chat = getattr(app, "pending_activity_chat_id", None)
-        act_ts = getattr(app, "pending_activity_requested_at", None)
-        if act_chat and act_ts is not None and (now - float(act_ts) >= 15.0):
-            timed_out_activity.append((act_chat, getattr(app, "pending_activity_msg_id", None)))
-            app.pending_activity_chat_id = None
-            app.pending_activity_msg_id = None
-            app.pending_activity_requested_at = None
-            app.pending_activity_req_id = None
+        timed_out_activity = expire_pending_activity(app, now, ttl=15.0)
 
         return timed_out_screenshots, timed_out_console, timed_out_ag, timed_out_activity
 

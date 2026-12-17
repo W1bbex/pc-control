@@ -757,3 +757,167 @@ def test_dashboard_auto_refresh_persists_replaced_message_id():
     app.scheduler.check_dashboard_auto_refresh(120.0)
     assert app.active_main_menu_message_id == 1001
     app.save_state.assert_called_once()
+
+
+def test_card_ownership_unit_and_stale_lease_rejection():
+    from vds_bot.bot_state import (
+        CardOwnership,
+        capture_card_lease,
+        is_card_owner,
+        navigate_card,
+        replace_card_message_id,
+    )
+
+    ownership = CardOwnership(chat_id=10, message_id=50, view="main", revision=1)
+    lease_main = ownership.capture()
+    assert ownership.is_owner(lease_main) is True
+
+    # Replacing message_id requires matching expected_message_id
+    assert ownership.replace_message_id(999, 51) is False
+    assert ownership.replace_message_id(50, 51) is True
+    assert ownership.is_owner(lease_main) is False
+
+    rev = ownership.navigate("monitoring_menu", chat_id=10, message_id=51)
+    assert rev == 2
+    assert ownership.is_owner(lease_main) is False
+
+    app = PcControlBotApp.create_for_tests(
+        ui=MagicMock(),
+        mqtt=MagicMock(),
+        monitoring=MagicMock(),
+        power_flow=MagicMock(),
+        physical_btn=MagicMock(),
+        allowed_user_id=123,
+        active_main_menu_message_id=50,
+        current_menu_view="main",
+    )
+    app_lease = capture_card_lease(app, view="main")
+    assert is_card_owner(app, app_lease) is True
+    assert replace_card_message_id(app, app_lease, 52) is True
+    assert app.active_main_menu_message_id == 52
+
+    navigate_card(app, "settings_menu", chat_id=123, message_id=52)
+    assert app.current_menu_view == "settings_menu"
+    assert app._menu_nav_gen == 1
+    assert is_card_owner(app, app_lease) is False
+
+
+def test_stale_antigravity_ack_and_timeout_do_not_clobber_navigated_menu():
+    from vds_bot.routers.antigravity_router import route_antigravity_callback
+
+    ui = MagicMock()
+    mqtt = MagicMock(desktop_status="online")
+    mqtt.publish_desktop_action.side_effect = lambda _a, _args, **_kw: _kw.get("command_id")
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        monitoring=MagicMock(telemetry_age=MagicMock(return_value=100.0)),
+        power_flow=MagicMock(),
+        physical_btn=MagicMock(),
+        allowed_user_id=123,
+        current_menu_view="main",
+        active_main_menu_message_id=50,
+    )
+    app._main_menu_markup = MagicMock(return_value={"inline_keyboard": []})
+    app.save_state = MagicMock()
+
+    assert route_antigravity_callback(app, "ag_refresh_live", 123, 50, "cb-ag") is True
+    cmd_id = next(iter(app.pending_antigravity_cmd_ids))
+
+    # User navigates back to main menu before Antigravity ACK arrives
+    app.handle_callback({
+        "id": "cb-menu",
+        "data": "menu",
+        "from": {"id": 123},
+        "message": {"chat": {"id": 123}, "message_id": 50},
+    })
+    assert app.current_menu_view == "main"
+    ui.send_message.reset_mock()
+
+    fresh_overview = {"schema_version": 2, "accounts": [{"id": "a1", "email": "a@example.com"}], "settings": {}}
+    app.mqtt_dispatcher.on_mqtt_event("ack", {"id": cmd_id, "result": "executed", "data": fresh_overview})
+    assert app.latest_antigravity_data == fresh_overview
+    assert app.current_menu_view == "main"
+    ui.send_message.assert_not_called()
+
+    # Stale timeout (both command_timeout and scheduler_tick) must not overwrite navigated view
+    assert route_antigravity_callback(app, "ag_refresh_live", 123, 50, "cb-ag2") is True
+    cmd_to = next(iter(app.pending_antigravity_cmd_ids))
+    app.handle_callback({
+        "id": "cb-menu2",
+        "data": "menu",
+        "from": {"id": 123},
+        "message": {"chat": {"id": 123}, "message_id": 50},
+    })
+    ui.send_message.reset_mock()
+    app.mqtt_dispatcher.on_mqtt_event("command_timeout", {"id": cmd_to})
+    ui.send_message.assert_not_called()
+
+    assert route_antigravity_callback(app, "ag_refresh_live", 123, 50, "cb-ag3") is True
+    cmd_sched = next(iter(app.pending_antigravity_cmd_ids))
+    app.pending_cmd_timestamps[cmd_sched] = time.time() - 100.0
+    app.pending_cmd_deadlines[cmd_sched] = time.time() - 10.0
+    app.handle_callback({
+        "id": "cb-menu3",
+        "data": "menu",
+        "from": {"id": 123},
+        "message": {"chat": {"id": 123}, "message_id": 50},
+    })
+    ui.send_message.reset_mock()
+    app.scheduler.scheduler_tick()
+    ui.send_message.assert_not_called()
+
+
+def test_stale_inline_activity_and_queued_media_update_skip_navigated_card():
+    from concurrent.futures import ThreadPoolExecutor
+
+    from vds_bot.bot_state import navigate_card
+    from vds_bot.routers.monitoring_router import route_monitoring_callback
+
+    ui = MagicMock()
+    mqtt = MagicMock(desktop_status="online", system_status="online")
+    mqtt.query_activity.return_value = True
+    monitoring = MagicMock()
+    monitoring.dashboard_text.return_value = "Dashboard"
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        monitoring=monitoring,
+        power_flow=MagicMock(),
+        physical_btn=MagicMock(),
+        allowed_user_id=123,
+        active_main_menu_message_id=50,
+        current_menu_view="main",
+    )
+    app._main_menu_markup = MagicMock(return_value={"inline_keyboard": []})
+    app.save_state = MagicMock()
+
+    # Request inline activity, then navigate to settings_menu (not "menu", so pending store wasn't cleared)
+    assert route_monitoring_callback(app, "menu_activity", 123, 50, "cb-act") is True
+    req_id = app.pending_activity_req_id
+    assert req_id
+    assert route_monitoring_callback(app, "settings_menu", 123, 50, "cb-set") is True
+    ui.send_message.reset_mock()
+
+    app.mqtt_dispatcher.handle_activity_response_event({"req": {"id": req_id, "val": "2026-12-17"}, "result": []})
+    ui.send_message.assert_not_called()
+
+    # Media update queued on main card must abort if user navigates away before executor runs
+    executor = ThreadPoolExecutor(max_workers=1)
+    app._executor = executor
+    app.async_dispatch = True
+    navigate_card(app, "main", chat_id=123, message_id=50, set_main_menu_id=True)
+    gate = threading.Event()
+    started = threading.Event()
+
+    def _blocker():
+        started.set()
+        gate.wait(timeout=2.0)
+
+    executor.submit(_blocker)
+    assert started.wait(timeout=2.0)
+    app.player.update_dashboard_on_media({"title": "Track"})
+    navigate_card(app, "settings_menu", chat_id=123, message_id=50)
+    gate.set()
+    executor.shutdown(wait=True)
+    ui.send_message.assert_not_called()

@@ -13,6 +13,11 @@ from vds_bot.action_helpers import (
     apply_led_preset,
     apply_stealth_state,
 )
+from vds_bot.bot_state import (
+    cancel_pending_activity,
+    navigate_card,
+    register_pending_activity,
+)
 from vds_bot.power_scheduler import get_app_state_lock
 from vds_bot.tz import MOSCOW
 
@@ -85,8 +90,7 @@ def route_message(app, message: dict) -> None:
         )
         if res and isinstance(res, dict) and "message_id" in res:
             with get_app_state_lock(app):
-                app.active_main_menu_message_id = res["message_id"]
-                app.current_menu_view = "main"
+                navigate_card(app, "main", chat_id=chat_id, message_id=res["message_id"], set_main_menu_id=True)
             app.save_state()
         return
 
@@ -95,7 +99,7 @@ def route_message(app, message: dict) -> None:
         with get_app_state_lock(app):
             app.awaiting_shutdown_time_chat_id = None
             app.console_active_chat_id = chat_id
-            app.current_menu_view = "console"
+            navigate_card(app, "console", chat_id=chat_id)
         text_card = app.ui.console_card_text(target=app.console_target, shell=app.console_shell)
         markup = app.ui.console_menu_markup(target=app.console_target, shell=app.console_shell)
         app.ui.send_message(chat_id, text_card, reply_markup=markup)
@@ -106,12 +110,12 @@ def route_message(app, message: dict) -> None:
             is_console_chat = app.console_active_chat_id == chat_id
             if is_console_chat:
                 app.console_active_chat_id = None
-                app.current_menu_view = "main"
+                navigate_card(app, "main", chat_id=chat_id)
         if is_console_chat:
             res = app.ui.send_message(chat_id, "🚪 <b>Консоль закрыта.</b>", reply_markup=app._main_menu_markup())
             if res and isinstance(res, dict) and "message_id" in res:
                 with get_app_state_lock(app):
-                    app.active_main_menu_message_id = res["message_id"]
+                    navigate_card(app, "main", chat_id=chat_id, message_id=res["message_id"], set_main_menu_id=True)
             app.save_state()
             return
 
@@ -237,17 +241,7 @@ def route_message(app, message: dict) -> None:
         now_ts = time.time()
         app_lock = get_app_state_lock(app)
         with app_lock:
-            if not isinstance(getattr(app, "pending_activity_requests", None), dict):
-                app.pending_activity_requests = {}
-            app.pending_activity_requests[req_id] = {
-                "chat_id": chat_id,
-                "msg_id": msg_id,
-                "requested_at": now_ts,
-            }
-            app.pending_activity_chat_id = chat_id
-            app.pending_activity_msg_id = msg_id
-            app.pending_activity_requested_at = now_ts
-            app.pending_activity_req_id = req_id
+            register_pending_activity(app, req_id, chat_id, msg_id, now_ts)
         sent = app.mqtt.query_activity(
             "summary",
             today_str,
@@ -257,12 +251,7 @@ def route_message(app, message: dict) -> None:
         )
         if not sent:
             with app_lock:
-                getattr(app, "pending_activity_requests", {}).pop(req_id, None)
-                if getattr(app, "pending_activity_req_id", None) == req_id:
-                    app.pending_activity_chat_id = None
-                    app.pending_activity_msg_id = None
-                    app.pending_activity_requested_at = None
-                    app.pending_activity_req_id = None
+                cancel_pending_activity(app, req_id)
             app.ui.send_message(
                 chat_id,
                 "❌ <b>Не удалось запросить активность:</b> MQTT недоступен.",

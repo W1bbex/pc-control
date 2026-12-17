@@ -13,6 +13,8 @@ from contextlib import nullcontext
 LOG = logging.getLogger("pc-control-bot.player")
 ALLOWED_USER_ID = int(os.environ.get("TELEGRAM_ALLOWED_USER_ID") or 0)
 
+from .bot_state import capture_card_lease, is_card_owner
+from .power_scheduler import get_app_state_lock
 from .telegram_delivery import get_delivery
 
 
@@ -100,12 +102,18 @@ class PlayerManager:
 
     def update_dashboard_on_media(self, data):
         app = self.app
-        menu_msg_id = getattr(app, "active_main_menu_message_id", None)
-        if not menu_msg_id or getattr(app, "current_menu_view", "main") != "main":
-            return
+        app_lock = get_app_state_lock(app)
+        with app_lock:
+            lease = capture_card_lease(app, view="main")
+            menu_msg_id = lease.message_id
+            if not menu_msg_id or not is_card_owner(app, lease):
+                return
 
         def _send_update():
             try:
+                with app_lock:
+                    if not is_card_owner(app, lease):
+                        return
                 text = app.monitoring.dashboard_text(data)
                 markup = app._main_menu_markup()
                 target_user_id = getattr(app, "allowed_user_id", ALLOWED_USER_ID)

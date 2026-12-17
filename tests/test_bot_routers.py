@@ -742,3 +742,45 @@ def test_concurrent_activity_queries_correlate_independently():
     edited_mids = [call.kwargs.get("message_id") for call in ui.send_message.call_args_list if call.kwargs.get("message_id")]
     assert 501 in edited_mids
     assert req1 not in app.pending_activity_requests and req2 in app.pending_activity_requests
+
+
+def test_pending_activity_store_lifecycle():
+    from vds_bot.bot_state import PendingActivityStore
+
+    store = PendingActivityStore()
+    e1 = store.register("req-1", chat_id=10, msg_id=101, now=100.0)
+    e2 = store.register("req-2", chat_id=10, msg_id=102, now=105.0)
+    assert len(store) == 2
+    assert "req-1" in store and "req-2" in store
+    assert store.latest == e2
+
+    # Stale/unknown non-empty req_id must not consume any active entry
+    assert store.consume("req-stale") is None
+    assert len(store) == 2
+
+    # Consuming req-1 leaves req-2 and latest intact
+    assert store.consume("req-1") == e1
+    assert "req-1" not in store
+    assert store.latest == e2
+
+    # Cancelling latest clears latest without removing remaining entries
+    store.register("req-3", chat_id=10, msg_id=103, now=110.0)
+    assert store.cancel("req-3") is not None
+    assert store.latest is None
+    assert "req-2" in store
+
+    # Re-registering sets latest; empty/None response falls back to consuming latest
+    e4 = store.register("req-4", chat_id=10, msg_id=104, now=118.0)
+    assert store.consume("") == e4
+    assert store.latest is None
+
+    # Expire removes only entries at or past TTL and returns (chat_id, msg_id)
+    expired = store.expire(now=120.0, ttl=15.0)
+    assert expired == [(10, 102)]
+    assert len(store) == 0
+
+    # Clear removes everything and resets latest
+    store.register("req-5", chat_id=20, msg_id=None, now=200.0)
+    store.clear()
+    assert len(store) == 0
+    assert store.latest is None

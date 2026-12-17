@@ -22,6 +22,7 @@ from core.command_auth import validate_hmac_configuration
 from .bot_state import (
     init_app_runtime_state,
     load_app_state,
+    navigate_card,
     resolve_menu_view,
     sanitize_callback_for_log,
     save_app_state,
@@ -398,8 +399,7 @@ class PcControlBotApp:
         new_view = resolve_menu_view(data)
         if new_view is not None and chat_id == target_user and not business_connection_id:
             with get_app_state_lock(self):
-                self.current_menu_view = new_view
-                self._menu_nav_gen = getattr(self, "_menu_nav_gen", 0) + 1
+                navigate_card(self, new_view, chat_id=chat_id, message_id=message_id)
                 if new_view != "stealth_menu":
                     self.active_stealth_card = None
 
@@ -644,8 +644,8 @@ class PcControlBotApp:
         target_user = self.allowed_user_id
         res = self.ui.send_message(target_user, self.monitoring.dashboard_text(), reply_markup=self._main_menu_markup())
         if res and isinstance(res, dict) and "message_id" in res:
-            self.active_main_menu_message_id = res["message_id"]
-            self.current_menu_view = "main"
+            with get_app_state_lock(self):
+                navigate_card(self, "main", chat_id=target_user, message_id=res["message_id"], set_main_menu_id=True)
             self.save_state()
 
         try:

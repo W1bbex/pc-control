@@ -10,6 +10,7 @@ import uuid
 from typing import Optional
 
 from vds_bot.antigravity_ui import tg_icon
+from vds_bot.bot_state import discard_card_lease, navigate_card, record_card_lease
 from vds_bot.power_scheduler import get_app_state_lock
 
 LOG = logging.getLogger("pc-control-bot.routers.antigravity")
@@ -17,7 +18,14 @@ LOG = logging.getLogger("pc-control-bot.routers.antigravity")
 ANTIGRAVITY_HEAL_TIMEOUT_SECONDS = 120
 
 
-def _register_ag_cmd(app, cmd_id: str, item: tuple, *, ttl: float = 60.0) -> None:
+def _register_ag_cmd(
+    app,
+    cmd_id: str,
+    item: tuple,
+    *,
+    ttl: float = 60.0,
+    capture_lease: bool = False,
+) -> None:
     now = time.time()
     with get_app_state_lock(app):
         if not hasattr(app, "pending_antigravity_cmd_ids"):
@@ -29,12 +37,22 @@ def _register_ag_cmd(app, cmd_id: str, item: tuple, *, ttl: float = 60.0) -> Non
         app.pending_antigravity_cmd_ids[cmd_id] = item
         app.pending_cmd_timestamps[cmd_id] = now
         app.pending_cmd_deadlines[cmd_id] = now + float(ttl)
+        if capture_lease and len(item) >= 2 and item[1] is not None:
+            record_card_lease(app, cmd_id, chat_id=item[0], message_id=item[1])
 
 
-def _publish_ag_cmd(app, action, args, item, *, timeout: Optional[int] = None):
+def _publish_ag_cmd(
+    app,
+    action,
+    args,
+    item,
+    *,
+    timeout: Optional[int] = None,
+    capture_lease: bool = False,
+):
     cmd_id = f"desk-{uuid.uuid4().hex}"
     ttl = max(60.0, float(timeout) + 15.0) if timeout is not None else 60.0
-    _register_ag_cmd(app, cmd_id, item, ttl=ttl)
+    _register_ag_cmd(app, cmd_id, item, ttl=ttl, capture_lease=capture_lease)
     if timeout is not None:
         sent_id = app.mqtt.publish_desktop_action(action, args, timeout=timeout, command_id=cmd_id)
     else:
@@ -44,6 +62,7 @@ def _publish_ag_cmd(app, action, args, item, *, timeout: Optional[int] = None):
             app.pending_antigravity_cmd_ids.pop(cmd_id, None)
             app.pending_cmd_timestamps.pop(cmd_id, None)
             app.pending_cmd_deadlines.pop(cmd_id, None)
+            discard_card_lease(app, cmd_id)
     return sent_id
 
 
@@ -149,7 +168,8 @@ def route_antigravity_callback(app, data: str, chat_id: int, message_id: int, ca
         app.ui.answer_callback(callback_id, "")
         cached = getattr(app, "latest_antigravity_data", None)
         if isinstance(cached, dict) and cached.get("accounts") is not None:
-            app.current_menu_view = "antigravity_menu"
+            with get_app_state_lock(app):
+                navigate_card(app, "antigravity_menu", chat_id=chat_id, message_id=message_id)
             app.ui.send_message(
                 chat_id,
                 app.ui.antigravity_card_text(cached),
@@ -165,7 +185,8 @@ def route_antigravity_callback(app, data: str, chat_id: int, message_id: int, ca
         app.ui.answer_callback(callback_id, "")
         cached = getattr(app, "latest_antigravity_data", None)
         if isinstance(cached, dict) and cached.get("accounts"):
-            app.current_menu_view = "antigravity_account"
+            with get_app_state_lock(app):
+                navigate_card(app, "antigravity_account", chat_id=chat_id, message_id=message_id)
             app.ui.send_message(
                 chat_id,
                 app.ui.antigravity_account_text(cached, acc_ref),
@@ -205,7 +226,8 @@ def route_antigravity_callback(app, data: str, chat_id: int, message_id: int, ca
         app.ui.answer_callback(callback_id, "")
         cached = getattr(app, "latest_antigravity_data", None)
         if isinstance(cached, dict) and isinstance(cached.get("settings"), dict):
-            app.current_menu_view = "antigravity_settings"
+            with get_app_state_lock(app):
+                navigate_card(app, "antigravity_settings", chat_id=chat_id, message_id=message_id)
             app.ui.send_message(
                 chat_id,
                 app.ui.antigravity_settings_text(cached),
@@ -243,7 +265,8 @@ def open_antigravity_menu(
     refresh_live: bool = False,
 ) -> None:
     """Request account overview from desktop agent and render/update card."""
-    app.current_menu_view = "antigravity_menu"
+    with get_app_state_lock(app):
+        navigate_card(app, "antigravity_menu", chat_id=chat_id, message_id=message_id)
     if not hasattr(app, "pending_antigravity_cmd_ids"):
         app.pending_antigravity_cmd_ids = {}
 
@@ -284,6 +307,7 @@ def open_antigravity_menu(
         {"live": bool(refresh_live)},
         (chat_id, target_msg_id, "list"),
         timeout=timeout_sec,
+        capture_lease=(message_id is not None),
     )
     if not cmd_id:
         app.ui.send_message(
@@ -331,7 +355,13 @@ def switch_antigravity_account(
     args: dict = {"account_id": resolved_id, "restart": True}
     if target:
         args["target"] = target
-    cmd_id = _publish_ag_cmd(app, "antigravity_switch", args, (chat_id, target_msg_id, "switch"))
+    cmd_id = _publish_ag_cmd(
+        app,
+        "antigravity_switch",
+        args,
+        (chat_id, target_msg_id, "switch"),
+        capture_lease=(message_id is not None),
+    )
     if not cmd_id:
         app.ui.send_message(
             chat_id,
@@ -379,6 +409,7 @@ def warmup_antigravity(
         args,
         (chat_id, target_msg_id, "warmup"),
         timeout=35,
+        capture_lease=(message_id is not None),
     )
     if not cmd_id:
         app.ui.send_message(
@@ -415,6 +446,7 @@ def update_antigravity_setting(
         "antigravity_settings",
         {"key": key},
         (chat_id, message_id, "settings"),
+        capture_lease=(message_id is not None),
     )
     if not cmd_id:
         app.ui.send_message(
@@ -450,7 +482,13 @@ def restart_antigravity_ide(app, chat_id: int, message_id: Optional[int] = None)
         if isinstance(res, dict) and res.get("message_id"):
             target_msg_id = res["message_id"]
 
-    cmd_id = _publish_ag_cmd(app, "antigravity_restart", {}, (chat_id, target_msg_id, "restart"))
+    cmd_id = _publish_ag_cmd(
+        app,
+        "antigravity_restart",
+        {},
+        (chat_id, target_msg_id, "restart"),
+        capture_lease=(message_id is not None),
+    )
     if not cmd_id:
         app.ui.send_message(
             chat_id,
@@ -511,6 +549,7 @@ def heal_antigravity(app, chat_id: int, message_id: Optional[int] = None) -> Non
         {"attempts": 3},
         (chat_id, message_id, "heal"),
         timeout=ANTIGRAVITY_HEAL_TIMEOUT_SECONDS,
+        capture_lease=(message_id is not None),
     )
     if not cmd_id:
         app.ui.send_message(
