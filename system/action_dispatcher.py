@@ -4,6 +4,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import ClassVar
 
 from core.agent_common import execute_common_agent_action, suspend_windows_system
 from system.constants import BASE_DIR, LOG
@@ -11,6 +12,10 @@ from system.session_manager import (
     active_console_session,
     find_active_interactive_session_id,
 )
+
+
+def _find_first_existing(candidates: list[str | None]) -> str | None:
+    return next((p for p in candidates if p and Path(p).is_file()), None)
 
 
 class ActionDispatcher:
@@ -33,241 +38,204 @@ class ActionDispatcher:
         self.restart_service = restart_service
         self.restart_desktop_agent = restart_desktop_agent
 
+    def _find_psexec(self) -> tuple[str | None, list[str | None]]:
+        unlock_cfg = self.config.get("unlock", {})
+        candidates = [
+            unlock_cfg.get("psexec_path"),
+            str(BASE_DIR / "PsExec64.exe"),
+            str(BASE_DIR / "hardware" / "PsExec64.exe"),
+            shutil.which("PsExec64.exe"),
+            shutil.which("PsExec.exe"),
+        ]
+        return _find_first_existing(candidates), candidates
+
+    def _run_lock_tool(self, cmd: list[str], label: str, no_window: int) -> tuple[bool, str | None]:
+        process = None
+        try:
+            process = subprocess.Popen(cmd, creationflags=no_window)
+            code = process.wait(timeout=5)
+            if code == 0:
+                return True, None
+            return False, f"{label} exited with code {code}"
+        except subprocess.TimeoutExpired:
+            if process is not None:
+                process.kill()
+            msg = f"{label} timed out"
+            LOG.warning("%s", msg)
+            return False, msg
+        except Exception as err:
+            LOG.warning("%s lock failed: %s", label, err)
+            return False, str(err)
+
+    def _resolve_unlock_tools(self) -> tuple[str, str, str]:
+        unlock_cfg = self.config.get("unlock", {})
+        psexec, psexec_candidates = self._find_psexec()
+        if not psexec:
+            LOG.error("PsExec64.exe not found in candidates: %s", psexec_candidates)
+            raise FileNotFoundError(
+                f"PsExec64.exe executable not found in local system (checked: {[c for c in psexec_candidates if c]})"
+            )
+
+        pythonw_candidates = [
+            unlock_cfg.get("pythonw_path"),
+            str(BASE_DIR / ".venv" / "Scripts" / "pythonw.exe"),
+            str(Path(sys.executable).with_name("pythonw.exe")),
+            shutil.which("pythonw.exe"),
+            sys.executable,
+        ]
+        pythonw = _find_first_existing(pythonw_candidates)
+        if not pythonw:
+            LOG.error("pythonw.exe not found in candidates: %s", pythonw_candidates)
+            raise FileNotFoundError(
+                f"pythonw.exe not found in local system (checked: {[c for c in pythonw_candidates if c]})"
+            )
+
+        script_candidates = [
+            unlock_cfg.get("script_path"),
+            str(BASE_DIR / "scripts" / "type_password.py"),
+            str(BASE_DIR / "type_password.py"),
+        ]
+        script = _find_first_existing(script_candidates)
+        if not script:
+            LOG.error("type_password.py not found in candidates: %s", script_candidates)
+            raise FileNotFoundError("type_password.py script not found")
+        return psexec, pythonw, script
+
+    def _wait_for_unlock_confirmation(self, command_id) -> None:
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            session = active_console_session(ttl=0)
+            if session["session"] == "unlocked":
+                self.publish_status(force=True)
+                self.acknowledge(command_id, "executed", {"session": "unlocked"})
+                return
+            time.sleep(0.3)
+
+        self.publish_status(force=True)
+        final_session = active_console_session(ttl=0)
+        self.acknowledge(
+            command_id,
+            "unlock_not_confirmed",
+            {"session": final_session["session"]},
+        )
+
+    def _action_telemetry(self, command_id, _args):
+        self.acknowledge(command_id, "executed", self.collect_telemetry())
+
+    def _action_top_processes(self, command_id, _args):
+        self.acknowledge(command_id, "executed", {"processes": self.top_processes()})
+
+    def _action_restart_desktop_agent(self, command_id, _args):
+        self.acknowledge(command_id, "executed", self.restart_desktop_agent())
+
+    def _action_lock(self, command_id, _args):
+        sid = find_active_interactive_session_id()
+        if not sid or sid in (0xFFFFFFFF, -1, 0):
+            raise RuntimeError("No active interactive Windows session found to lock")
+
+        no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        last_error = None
+        psexec, _ = self._find_psexec()
+        if psexec:
+            ok, last_error = self._run_lock_tool(
+                [psexec, "-accepteula", "-nobanner", "-i", str(sid), "-d", "-s", "rundll32.exe", "user32.dll,LockWorkStation"],
+                "PsExec",
+                no_window,
+            )
+            if ok:
+                self.acknowledge(command_id, "executed", {"method": "psexec", "session_id": sid})
+                return
+
+        tsdiscon = shutil.which("tsdiscon.exe")
+        if tsdiscon:
+            ok, last_error = self._run_lock_tool([tsdiscon, str(sid)], "tsdiscon", no_window)
+            if ok:
+                self.acknowledge(command_id, "executed", {"method": "tsdiscon", "session_id": sid})
+                return
+
+        self.acknowledge(
+            command_id,
+            "failed",
+            {"error": last_error or "Neither PsExec nor tsdiscon.exe is available in Session 0"},
+        )
+
+    def _action_unlock(self, command_id, _args):
+        if not self.unlock_lock.acquire(blocking=False):
+            LOG.warning("Rejecting concurrent unlock command %s (unlock_lock is busy)", command_id)
+            self.acknowledge(command_id, "busy", {"error": "Another unlock command is currently in progress"})
+            return
+
+        try:
+            psexec, pythonw, script = self._resolve_unlock_tools()
+            session = active_console_session(ttl=0)
+            if session["session"] == "unlocked":
+                self.acknowledge(command_id, "executed", {"session": "unlocked", "already_unlocked": True})
+                return
+            if session["session"] not in {"login_screen", "locked"}:
+                self.acknowledge(command_id, "not_ready", {"session": session["session"]})
+                return
+
+            sid = find_active_interactive_session_id()
+            if not sid or sid in (0xFFFFFFFF, -1, 0):
+                raise RuntimeError("No active interactive Windows session found for unlock")
+
+            completed = subprocess.run(
+                [psexec, "-accepteula", "-nobanner", "-s", "-x", "-i", str(sid), pythonw, script],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            if completed.returncode != 0:
+                LOG.error(
+                    "Password input process failed (rc=%s): stdout=%r stderr=%r",
+                    completed.returncode,
+                    completed.stdout,
+                    completed.stderr,
+                )
+                raise RuntimeError(
+                    f"Password input process failed (exit code {completed.returncode}): "
+                    f"{completed.stderr.strip() or completed.stdout.strip()}"
+                )
+            self._wait_for_unlock_confirmation(command_id)
+        finally:
+            self.unlock_lock.release()
+
+    def _execute_common_action(self, command_id, action, args) -> bool:
+        return execute_common_agent_action(
+            command_id,
+            action,
+            args,
+            acknowledge=self.acknowledge,
+            pre_suspend_cb=lambda _act: self._turn_off_led_esp(),
+            kill_process_fn=lambda name: self.kill_process(name),
+            kill_pid_fn=lambda pid: self.kill_process_by_pid(pid),
+            restart_service_fn=lambda svc: self.restart_service(svc),
+            default_cwd=os.environ.get("USERPROFILE") or "C:\\",
+            popen_fn=subprocess.Popen,
+            sleep_fn=time.sleep,
+            suspend_fn=suspend_windows_system,
+        )
+
+    _ACTION_HANDLERS: ClassVar[dict[str, str]] = {
+        "telemetry": "_action_telemetry",
+        "top_processes": "_action_top_processes",
+        "lock": "_action_lock",
+        "restart_desktop_agent": "_action_restart_desktop_agent",
+        "unlock": "_action_unlock",
+    }
+
     def execute_action(self, command_id, action, args):
         try:
-            if action == "telemetry":
-                self.acknowledge(
-                    command_id,
-                    "executed",
-                    self.collect_telemetry(),
-                )
+            handler_name = self._ACTION_HANDLERS.get(action)
+            if handler_name is not None:
+                getattr(self, handler_name)(command_id, args)
                 return
-            if action == "top_processes":
-                self.acknowledge(
-                    command_id,
-                    "executed",
-                    {"processes": self.top_processes()},
-                )
+            if self._execute_common_action(command_id, action, args):
                 return
-            if action == "lock":
-                sid = find_active_interactive_session_id()
-                if not sid or sid in (0xFFFFFFFF, -1, 0):
-                    raise RuntimeError("No active interactive Windows session found to lock")
-                locked = False
-                method = None
-                last_error = None
-                no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-                unlock_cfg = self.config.get("unlock", {})
-                psexec_candidates = [
-                    unlock_cfg.get("psexec_path"),
-                    str(BASE_DIR / "PsExec64.exe"),
-                    str(BASE_DIR / "hardware" / "PsExec64.exe"),
-                    shutil.which("PsExec64.exe"),
-                    shutil.which("PsExec.exe"),
-                ]
-                psexec = next((p for p in psexec_candidates if p and Path(p).is_file()), None)
-                if psexec:
-                    try:
-                        process = subprocess.Popen(
-                            [psexec, "-accepteula", "-nobanner", "-i", str(sid), "-d", "-s", "rundll32.exe", "user32.dll,LockWorkStation"],
-                            creationflags=no_window,
-                        )
-                        code = process.wait(timeout=5)
-                        if code == 0:
-                            locked = True
-                            method = "psexec"
-                        else:
-                            last_error = f"PsExec exited with code {code}"
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        last_error = "PsExec timed out"
-                        LOG.warning("%s", last_error)
-                    except Exception as err:
-                        last_error = str(err)
-                        LOG.warning("PsExec lock failed: %s", err)
-                if not locked:
-                    tsdiscon = shutil.which("tsdiscon.exe")
-                    if tsdiscon:
-                        try:
-                            process = subprocess.Popen([tsdiscon, str(sid)], creationflags=no_window)
-                            code = process.wait(timeout=5)
-                            if code == 0:
-                                locked = True
-                                method = "tsdiscon"
-                            else:
-                                last_error = f"tsdiscon exited with code {code}"
-                        except subprocess.TimeoutExpired:
-                            process.kill()
-                            last_error = "tsdiscon timed out"
-                            LOG.warning("%s", last_error)
-                        except Exception as err:
-                            last_error = str(err)
-                            LOG.warning("tsdiscon lock failed: %s", err)
-                if locked:
-                    self.acknowledge(command_id, "executed", {"method": method, "session_id": sid})
-                else:
-                    self.acknowledge(
-                        command_id,
-                        "failed",
-                        {"error": last_error or "Neither PsExec nor tsdiscon.exe is available in Session 0"},
-                    )
-                return
-            if execute_common_agent_action(
-                command_id,
-                action,
-                args,
-                acknowledge=self.acknowledge,
-                pre_suspend_cb=lambda _act: self._turn_off_led_esp(),
-                kill_process_fn=lambda name: self.kill_process(name),
-                kill_pid_fn=lambda pid: self.kill_process_by_pid(pid),
-                restart_service_fn=lambda svc: self.restart_service(svc),
-                default_cwd=os.environ.get("USERPROFILE") or "C:\\",
-                popen_fn=subprocess.Popen,
-                sleep_fn=time.sleep,
-                suspend_fn=suspend_windows_system,
-            ):
-                return
-            if action == "restart_desktop_agent":
-                self.acknowledge(
-                    command_id,
-                    "executed",
-                    self.restart_desktop_agent(),
-                )
-                return
-            if action == "unlock":
-                if not self.unlock_lock.acquire(blocking=False):
-                    LOG.warning("Rejecting concurrent unlock command %s (unlock_lock is busy)", command_id)
-                    self.acknowledge(
-                        command_id,
-                        "busy",
-                        {"error": "Another unlock command is currently in progress"},
-                    )
-                    return
-
-                try:
-                    unlock_cfg = self.config.get("unlock", {})
-                    psexec_candidates = [
-                        unlock_cfg.get("psexec_path"),
-                        str(BASE_DIR / "PsExec64.exe"),
-                        str(BASE_DIR / "hardware" / "PsExec64.exe"),
-                        shutil.which("PsExec64.exe"),
-                        shutil.which("PsExec.exe"),
-                    ]
-                    psexec = next((p for p in psexec_candidates if p and Path(p).is_file()), None)
-                    if not psexec:
-                        LOG.error("PsExec64.exe not found in candidates: %s", psexec_candidates)
-                        raise FileNotFoundError(
-                            f"PsExec64.exe executable not found in local system (checked: {[c for c in psexec_candidates if c]})"
-                        )
-
-                    pythonw_candidates = [
-                        unlock_cfg.get("pythonw_path"),
-                        str(BASE_DIR / ".venv" / "Scripts" / "pythonw.exe"),
-                        str(Path(sys.executable).with_name("pythonw.exe")),
-                        shutil.which("pythonw.exe"),
-                        sys.executable,
-                    ]
-                    pythonw = next((p for p in pythonw_candidates if p and Path(p).is_file()), None)
-                    if not pythonw:
-                        LOG.error("pythonw.exe not found in candidates: %s", pythonw_candidates)
-                        raise FileNotFoundError(
-                            f"pythonw.exe not found in local system (checked: {[c for c in pythonw_candidates if c]})"
-                        )
-
-                    script_candidates = [
-                        unlock_cfg.get("script_path"),
-                        str(BASE_DIR / "scripts" / "type_password.py"),
-                        str(BASE_DIR / "type_password.py"),
-                    ]
-                    script = next((p for p in script_candidates if p and Path(p).is_file()), None)
-                    if not script:
-                        LOG.error("type_password.py not found in candidates: %s", script_candidates)
-                        raise FileNotFoundError("type_password.py script not found")
-
-                    session = active_console_session(ttl=0)
-                    if session["session"] == "unlocked":
-                        self.acknowledge(
-                            command_id,
-                            "executed",
-                            {"session": "unlocked", "already_unlocked": True},
-                        )
-                        return
-                    if session["session"] not in {"login_screen", "locked"}:
-                        self.acknowledge(
-                            command_id,
-                            "not_ready",
-                            {"session": session["session"]},
-                        )
-                        return
-
-                    sid = find_active_interactive_session_id()
-                    if not sid or sid in (0xFFFFFFFF, -1, 0):
-                        raise RuntimeError("No active interactive Windows session found for unlock")
-                    target_session = str(sid)
-
-                    completed = subprocess.run(
-                        [
-                            psexec,
-                            "-accepteula",
-                            "-nobanner",
-                            "-s",
-                            "-x",
-                            "-i",
-                            target_session,
-                            pythonw,
-                            script
-                        ],
-                        capture_output=True,
-                        text=True,
-                        timeout=30,
-                        creationflags=subprocess.CREATE_NO_WINDOW,
-                    )
-                    if completed.returncode != 0:
-                        LOG.error(
-                            "Password input process failed (rc=%s): stdout=%r stderr=%r",
-                            completed.returncode,
-                            completed.stdout,
-                            completed.stderr,
-                        )
-                        raise RuntimeError(
-                            f"Password input process failed (exit code {completed.returncode}): "
-                            f"{completed.stderr.strip() or completed.stdout.strip()}"
-                        )
-
-                    deadline = time.time() + 15
-                    while time.time() < deadline:
-                        session = active_console_session(ttl=0)
-                        if session["session"] == "unlocked":
-                            self.publish_status(force=True)
-                            self.acknowledge(
-                                command_id,
-                                "executed",
-                                {"session": "unlocked"},
-                            )
-                            return
-                        time.sleep(0.3)
-
-                    self.publish_status(force=True)
-                    final_session = active_console_session(ttl=0)
-                    self.acknowledge(
-                        command_id,
-                        "unlock_not_confirmed",
-                        {"session": final_session["session"]},
-                    )
-                    return
-                finally:
-                    self.unlock_lock.release()
             self.acknowledge(command_id, "unsupported_before_login")
         except PermissionError as error:
-            self.acknowledge(
-                command_id,
-                "permission_denied",
-                {"error": str(error)},
-            )
+            self.acknowledge(command_id, "permission_denied", {"error": str(error)})
         except Exception as error:
             LOG.exception("System action failed: %s", action)
-            self.acknowledge(
-                command_id,
-                "failed",
-                {"error": str(error)},
-            )
+            self.acknowledge(command_id, "failed", {"error": str(error)})

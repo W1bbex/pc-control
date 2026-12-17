@@ -7,6 +7,7 @@ import os
 import subprocess
 import time
 from ctypes import wintypes
+from typing import ClassVar
 
 from core.agent_common import (
     execute_common_agent_action,
@@ -25,228 +26,227 @@ EXPORT_PATH = BASE_DIR / "data" / "exports" / "antigravity-accounts.json"
 class ActionDispatcherMixin:
     """Dispatches incoming remote MQTT commands to corresponding handlers."""
 
+    def _get_antigravity_service(self):
+        return getattr(self, "antigravity_service", None) or getattr(self, "antigravity_manager", None)
+
+    def _pre_suspend_led(self, act_name):
+        tag = {"sleep": "sleep", "hibernate": "hib", "shutdown": "shut", "restart": "rst"}.get(act_name, act_name)
+        try:
+            self.mqtt.publish("pc/main/command", f"LED_OFF|agent-{tag}-{int(time.time())}|{int(time.time())+30}", qos=1)
+        except Exception as exc:
+            LOG.debug("Pre-suspend LED publish failed: %s", exc)
+
+    def _execute_common_action(self, command_id, action, args):
+        return execute_common_agent_action(
+            command_id,
+            action,
+            args,
+            acknowledge=self.acknowledge,
+            pre_suspend_cb=self._pre_suspend_led,
+            kill_process_fn=lambda name: self.kill_process(name),
+            kill_pid_fn=lambda pid: self.kill_process_by_pid(pid),
+            restart_service_fn=lambda svc: self.restart_service(svc),
+            default_cwd=os.environ.get("USERPROFILE") or "C:\\",
+            shutdown_comment="PC CONTROL: удалённое выключение",
+            restart_comment="PC CONTROL: удалённая перезагрузка",
+            popen_fn=subprocess.Popen,
+            sleep_fn=time.sleep,
+            suspend_fn=suspend_windows_system,
+        )
+
+    def _action_diagnose_codex_launch(self, command_id, args):
+        variant = str(args.get("variant", ""))
+        try:
+            raw_chatgpt = self.config.get("apps", {}).get("ChatGPT", "")
+            if isinstance(raw_chatgpt, str):
+                chatgpt_path = raw_chatgpt
+            elif isinstance(raw_chatgpt, list) and raw_chatgpt:
+                chatgpt_path = raw_chatgpt[0]
+            else:
+                chatgpt_path = str(raw_chatgpt or "")
+            result = diagnose_codex_launch(variant, chatgpt_path, self._has_visible_window)
+        except (OSError, ValueError) as error:
+            LOG.exception("Codex diagnostic variant %s failed", variant)
+            result = {"codex_diagnostic": True, "variant": variant, "state": "error", "error": str(error)}
+        self.acknowledge(command_id, "executed", result)
+
+    def _action_telemetry(self, command_id, _args):
+        self.acknowledge(command_id, "executed", self.collect_telemetry())
+
+    def _action_top_processes(self, command_id, _args):
+        self.acknowledge(command_id, "executed", {"processes": self.top_processes()})
+
+    def _action_screenshot(self, command_id, _args):
+        self.acknowledge(command_id, "executed", self.make_screenshot(command_id))
+
+    def _action_lock(self, command_id, _args):
+        lock_fn = ctypes.windll.user32.LockWorkStation
+        try:
+            lock_fn.argtypes = []
+            lock_fn.restype = wintypes.BOOL
+        except (AttributeError, TypeError):
+            pass
+        if not lock_fn():
+            raise RuntimeError("LockWorkStation() returned 0")
+        self.acknowledge(command_id, "executed")
+
+    def _action_launch_app(self, command_id, args):
+        def report_progress(data):
+            self.acknowledge(command_id, "progress", data)
+
+        raw_ws = args.get("workspace_id")
+        ws_id = (str(raw_ws).strip() if raw_ws is not None else "") or command_id
+        extra = {"connect_vpn": False} if args.get("connect_vpn") is False else {}
+        res = self.launch_app(
+            args.get("app"),
+            workspace_id=ws_id,
+            progress_callback=report_progress,
+            vpn=args.get("vpn"),
+            **extra,
+        )
+        if isinstance(res, dict) and (res.get("cancelled") or res.get("success") is False):
+            status = "cancelled" if res.get("cancelled") else "failed"
+            self.acknowledge(command_id, status, res)
+        else:
+            self.acknowledge(command_id, "executed", res)
+
+    def _action_cancel_workspace(self, command_id, args):
+        raw_cancel_ws = args.get("workspace_id")
+        ws_id = str(raw_cancel_ws) if raw_cancel_ws is not None else ""
+        self.acknowledge(command_id, "executed", self.cancel_workspace(ws_id))
+
+    def _action_minimize_all(self, command_id, args):
+        try:
+            if args.get("verify_codex"):
+                if not self.minimize_workspace_windows():
+                    self.acknowledge(command_id, "failed", {"reason": "codex_not_minimized"})
+                    return
+            else:
+                self.minimize_all_windows()
+            self.acknowledge(command_id, "executed")
+        except Exception as error:
+            LOG.exception("minimize_all failed")
+            self.acknowledge(command_id, "failed", {"error": str(error)})
+
+    def _action_screen_off(self, command_id, _args):
+        self.acknowledge(command_id, "executed", self.turn_off_displays())
+
+    def _action_stealth_mode(self, command_id, args):
+        res = self.handle_stealth_action(
+            state=args.get("state", "toggle"),
+            hotkey=args.get("hotkey"),
+            timeout=args.get("timeout"),
+        )
+        ack_status = "failed" if isinstance(res, dict) and res.get("stealth") == "failed" else "executed"
+        self.acknowledge(command_id, ack_status, res)
+
+    def _action_volume(self, command_id, args):
+        data = self.set_volume(
+            percent=args.get("percent"),
+            mute=args.get("mute"),
+            toggle=bool(args.get("toggle", False)),
+        )
+        ack_status = "executed" if data is not None else "failed"
+        self.acknowledge(command_id, ack_status, data or {"error": "set_volume_failed"})
+
+    def _action_send_key(self, command_id, args):
+        raw_key = args.get("key")
+        key = str(raw_key if raw_key is not None else "esc").lower()
+        raw_count = args.get("count")
+        count = int(raw_count if raw_count is not None else 1)
+        raw_delay = args.get("delay")
+        delay = float(raw_delay if raw_delay is not None else 0.3)
+        if key in {"esc", "escape"}:
+            res = self.send_key_esc(count=count, delay=delay)
+            self.acknowledge(command_id, "executed" if res.get("success") else "failed", res)
+        else:
+            self.acknowledge(command_id, "failed", {"error": f"unsupported key: {key}"})
+
+    def _action_antigravity_list(self, command_id, args):
+        svc = self._get_antigravity_service()
+        live = bool(args.get("live", False)) if isinstance(args, dict) else False
+        self.acknowledge(command_id, "executed", svc.get_overview(refresh_live=live))
+
+    def _action_antigravity_switch(self, command_id, args):
+        svc = self._get_antigravity_service()
+        acc_id = args.get("account_id") if isinstance(args, dict) else None
+        target = args.get("target") if isinstance(args, dict) else None
+        restart = bool(args.get("restart", True)) if isinstance(args, dict) else True
+        res = svc.switch_account(acc_id or "auto", target=target, restart_ide=restart)
+        self.acknowledge(command_id, "executed", res)
+
+    def _action_antigravity_warmup(self, command_id, args):
+        svc = self._get_antigravity_service()
+        target_email = args.get("email") if isinstance(args, dict) else None
+        res = svc.run_warmup(target_email=target_email)
+        self.acknowledge(command_id, "executed" if res.get("success") else "failed", res)
+
+    def _action_antigravity_settings(self, command_id, args):
+        svc = self._get_antigravity_service()
+        key = str(args.get("key") or "") if isinstance(args, dict) else ""
+        val = args.get("value") if isinstance(args, dict) else None
+        self.acknowledge(command_id, "executed", svc.update_setting(key, val))
+
+    def _action_antigravity_restart(self, command_id, _args):
+        svc = self._get_antigravity_service()
+        res = svc.restart_ide()
+        self.acknowledge(command_id, "executed" if res.get("restarted") else "failed", res)
+
+    def _action_antigravity_heal(self, command_id, args):
+        raw_attempts = args.get("attempts") if isinstance(args, dict) else None
+        attempts = int(raw_attempts if raw_attempts is not None else 3)
+        res = self.heal_vpn_and_antigravity(attempts=attempts)
+        self.acknowledge(command_id, "executed" if res.get("success") else "failed", res)
+
+    def _action_antigravity_export(self, command_id, _args):
+        svc = self._get_antigravity_service()
+        bundle = svc.export_accounts(dest_path=EXPORT_PATH)
+        self.acknowledge(
+            command_id,
+            "executed",
+            {
+                "accounts_count": len(bundle.get("accounts", [])),
+                "exported_at": bundle.get("exported_at"),
+                "export_path": str(EXPORT_PATH),
+            },
+        )
+
+    _ACTION_HANDLERS: ClassVar[dict[str, str]] = {
+        "diagnose_codex_launch": "_action_diagnose_codex_launch",
+        "telemetry": "_action_telemetry",
+        "top_processes": "_action_top_processes",
+        "screenshot": "_action_screenshot",
+        "lock": "_action_lock",
+        "launch_app": "_action_launch_app",
+        "cancel_workspace": "_action_cancel_workspace",
+        "minimize_all": "_action_minimize_all",
+        "screen_off": "_action_screen_off",
+        "stealth_mode": "_action_stealth_mode",
+        "blackout_mode": "_action_stealth_mode",
+        "volume": "_action_volume",
+        "press_esc": "_action_send_key",
+        "send_key_esc": "_action_send_key",
+        "send_key": "_action_send_key",
+        "antigravity_list": "_action_antigravity_list",
+        "antigravity_switch": "_action_antigravity_switch",
+        "antigravity_warmup": "_action_antigravity_warmup",
+        "antigravity_settings": "_action_antigravity_settings",
+        "antigravity_restart": "_action_antigravity_restart",
+        "heal_antigravity": "_action_antigravity_heal",
+        "fix_antigravity": "_action_antigravity_heal",
+        "antigravity_heal": "_action_antigravity_heal",
+        "antigravity_export": "_action_antigravity_export",
+    }
+
     def execute_action(self, command_id, action, args):
         try:
-            if action == "diagnose_codex_launch":
-                variant = str(args.get("variant", ""))
-                try:
-                    raw_chatgpt = self.config.get("apps", {}).get("ChatGPT", "")
-                    chatgpt_path = raw_chatgpt if isinstance(raw_chatgpt, str) else (raw_chatgpt[0] if isinstance(raw_chatgpt, list) and raw_chatgpt else str(raw_chatgpt or ""))
-                    result = diagnose_codex_launch(variant, chatgpt_path, self._has_visible_window)
-                except (OSError, ValueError) as error:
-                    LOG.exception("Codex diagnostic variant %s failed", variant)
-                    result = {"codex_diagnostic": True, "variant": variant, "state": "error", "error": str(error)}
-                self.acknowledge(command_id, "executed", result)
+            handler_name = self._ACTION_HANDLERS.get(action)
+            if handler_name is not None:
+                getattr(self, handler_name)(command_id, args)
                 return
-
-            if action == "telemetry":
-                data = self.collect_telemetry()
-                self.acknowledge(command_id, "executed", data)
+            if self._execute_common_action(command_id, action, args):
                 return
-
-            if action == "top_processes":
-                self.acknowledge(
-                    command_id,
-                    "executed",
-                    {"processes": self.top_processes()},
-                )
-                return
-
-            if action == "screenshot":
-                data = self.make_screenshot(command_id)
-                self.acknowledge(command_id, "executed", data)
-                return
-
-            if action == "lock":
-                lock_fn = ctypes.windll.user32.LockWorkStation
-                try:
-                    lock_fn.argtypes = []
-                    lock_fn.restype = wintypes.BOOL
-                except (AttributeError, TypeError):
-                    pass
-                if not lock_fn():
-                    raise RuntimeError("LockWorkStation() returned 0")
-                self.acknowledge(command_id, "executed")
-                return
-
-            def _pre_suspend_led(act_name):
-                tag = {"sleep": "sleep", "hibernate": "hib", "shutdown": "shut", "restart": "rst"}.get(act_name, act_name)
-                try:
-                    self.mqtt.publish("pc/main/command", f"LED_OFF|agent-{tag}-{int(time.time())}|{int(time.time())+30}", qos=1)
-                except Exception:
-                    pass
-
-            if execute_common_agent_action(
-                command_id,
-                action,
-                args,
-                acknowledge=self.acknowledge,
-                pre_suspend_cb=_pre_suspend_led,
-                kill_process_fn=lambda name: self.kill_process(name),
-                kill_pid_fn=lambda pid: self.kill_process_by_pid(pid),
-                restart_service_fn=lambda svc: self.restart_service(svc),
-                default_cwd=os.environ.get("USERPROFILE") or "C:\\",
-                shutdown_comment="PC CONTROL: удалённое выключение",
-                restart_comment="PC CONTROL: удалённая перезагрузка",
-                popen_fn=subprocess.Popen,
-                sleep_fn=time.sleep,
-                suspend_fn=suspend_windows_system,
-            ):
-                return
-
-            if action == "launch_app":
-                def report_progress(data):
-                    self.acknowledge(command_id, "progress", data)
-
-                raw_ws = args.get("workspace_id")
-                ws_id = (str(raw_ws).strip() if raw_ws is not None else "") or command_id
-                res = self.launch_app(
-                    args.get("app"),
-                    workspace_id=ws_id,
-                    progress_callback=report_progress,
-                    vpn=args.get("vpn"),
-                    **({"connect_vpn": False} if args.get("connect_vpn") is False else {}),
-                )
-                if isinstance(res, dict) and (res.get("cancelled") or res.get("success") is False):
-                    status = "cancelled" if res.get("cancelled") else "failed"
-                    self.acknowledge(command_id, status, res)
-                else:
-                    self.acknowledge(command_id, "executed", res)
-                return
-
-            if action == "cancel_workspace":
-                raw_cancel_ws = args.get("workspace_id")
-                self.acknowledge(
-                    command_id,
-                    "executed",
-                    self.cancel_workspace(str(raw_cancel_ws) if raw_cancel_ws is not None else ""),
-                )
-                return
-
-            if action == "minimize_all":
-                try:
-                    if args.get("verify_codex"):
-                        if not self.minimize_workspace_windows():
-                            self.acknowledge(command_id, "failed", {"reason": "codex_not_minimized"})
-                            return
-                    else:
-                        self.minimize_all_windows()
-                    self.acknowledge(command_id, "executed")
-                except Exception as error:
-                    LOG.exception("minimize_all failed")
-                    self.acknowledge(command_id, "failed", {"error": str(error)})
-                return
-
-            if action == "screen_off":
-                self.acknowledge(
-                    command_id,
-                    "executed",
-                    self.turn_off_displays(),
-                )
-                return
-
-            if action in ("stealth_mode", "blackout_mode"):
-                state = args.get("state", "toggle")
-                res = self.handle_stealth_action(
-                    state=state,
-                    hotkey=args.get("hotkey"),
-                    timeout=args.get("timeout"),
-                )
-                ack_status = "failed" if isinstance(res, dict) and res.get("stealth") == "failed" else "executed"
-                self.acknowledge(command_id, ack_status, res)
-                return
-
-            if action == "volume":
-                data = self.set_volume(
-                    percent=args.get("percent"),
-                    mute=args.get("mute"),
-                    toggle=bool(args.get("toggle", False)),
-                )
-                ack_status = "executed" if data is not None else "failed"
-                self.acknowledge(command_id, ack_status, data or {"error": "set_volume_failed"})
-                return
-
-            if action in {"press_esc", "send_key_esc", "send_key"}:
-                raw_key = args.get("key")
-                key = str(raw_key if raw_key is not None else "esc").lower()
-                raw_count = args.get("count")
-                count = int(raw_count if raw_count is not None else 1)
-                raw_delay = args.get("delay")
-                delay = float(raw_delay if raw_delay is not None else 0.3)
-                if key in {"esc", "escape"}:
-                    res = self.send_key_esc(count=count, delay=delay)
-                    self.acknowledge(command_id, "executed" if res.get("success") else "failed", res)
-                else:
-                    self.acknowledge(command_id, "failed", {"error": f"unsupported key: {key}"})
-                return
-
-            if action == "antigravity_list":
-                svc = getattr(self, "antigravity_service", None) or getattr(self, "antigravity_manager", None)
-                live = bool(args.get("live", False)) if isinstance(args, dict) else False
-                self.acknowledge(command_id, "executed", svc.get_overview(refresh_live=live))
-                return
-
-            if action == "antigravity_switch":
-                svc = getattr(self, "antigravity_service", None) or getattr(self, "antigravity_manager", None)
-                acc_id = args.get("account_id") if isinstance(args, dict) else None
-                target = args.get("target") if isinstance(args, dict) else None
-                restart = bool(args.get("restart", True)) if isinstance(args, dict) else True
-                res = svc.switch_account(acc_id or "auto", target=target, restart_ide=restart)
-                self.acknowledge(command_id, "executed", res)
-                return
-
-            if action == "antigravity_warmup":
-                svc = getattr(self, "antigravity_service", None) or getattr(self, "antigravity_manager", None)
-                target_email = args.get("email") if isinstance(args, dict) else None
-                res = svc.run_warmup(target_email=target_email)
-                self.acknowledge(
-                    command_id,
-                    "executed" if res.get("success") else "failed",
-                    res,
-                )
-                return
-
-            if action == "antigravity_settings":
-                svc = getattr(self, "antigravity_service", None) or getattr(self, "antigravity_manager", None)
-                key = str(args.get("key") or "") if isinstance(args, dict) else ""
-                val = args.get("value") if isinstance(args, dict) else None
-                res = svc.update_setting(key, val)
-                self.acknowledge(command_id, "executed", res)
-                return
-
-            if action == "antigravity_restart":
-                svc = getattr(self, "antigravity_service", None) or getattr(self, "antigravity_manager", None)
-                res = svc.restart_ide()
-                self.acknowledge(
-                    command_id,
-                    "executed" if res.get("restarted") else "failed",
-                    res,
-                )
-                return
-
-            if action in ("heal_antigravity", "fix_antigravity", "antigravity_heal"):
-                raw_attempts = args.get("attempts") if isinstance(args, dict) else None
-                attempts = int(raw_attempts if raw_attempts is not None else 3)
-                res = self.heal_vpn_and_antigravity(attempts=attempts)
-                self.acknowledge(
-                    command_id,
-                    "executed" if res.get("success") else "failed",
-                    res,
-                )
-                return
-
-            if action == "antigravity_export":
-                svc = getattr(self, "antigravity_service", None) or getattr(self, "antigravity_manager", None)
-                bundle = svc.export_accounts(dest_path=EXPORT_PATH)
-                self.acknowledge(
-                    command_id,
-                    "executed",
-                    {"accounts_count": len(bundle.get("accounts", [])), "exported_at": bundle.get("exported_at"), "export_path": str(EXPORT_PATH)},
-                )
-                return
-
             self.acknowledge(command_id, "unknown_action")
-
         except PermissionError as error:
             LOG.warning("Permission denied for %s: %s", action, error)
             self.acknowledge(command_id, "permission_denied", {"error": str(error)})
