@@ -13,11 +13,13 @@ import time
 from datetime import datetime
 
 from .bot_state import (
+    CardLease,
     capture_card_lease,
-    expire_pending_activity,
+    expire_pending_activity_with_leases,
     is_card_owner,
     pop_card_lease,
     replace_card_message_id,
+    send_card_guarded,
 )
 from .power_ui import (
     get_activity_timeout_card,
@@ -450,35 +452,18 @@ class PowerScheduler:
                     if not expected_mid or not is_card_owner(app, lease):
                         return
 
-                def _can_send_dashboard():
-                    with app_lock:
-                        return is_card_owner(app, lease)
-
                 target_user = getattr(app, "allowed_user_id", ALLOWED_USER_ID)
                 text = app.monitoring.dashboard_text(getattr(app, "latest_media_state", None) or getattr(app.mqtt, "last_media_state", {}))
                 markup = app._main_menu_markup()
-                if not _can_send_dashboard():
-                    return
-                send_fn = app.ui.send_message
-                try:
-                    import inspect
-
-                    params = inspect.signature(send_fn).parameters
-                    supports_guard = "guard" in params or any(
-                        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
-                    )
-                except (TypeError, ValueError):
-                    supports_guard = False
-                if supports_guard:
-                    res = send_fn(
-                        target_user,
-                        text,
-                        reply_markup=markup,
-                        message_id=expected_mid,
-                        guard=_can_send_dashboard,
-                    )
-                else:
-                    res = send_fn(target_user, text, reply_markup=markup, message_id=expected_mid)
+                res = send_card_guarded(
+                    app,
+                    target_user,
+                    text,
+                    lease=lease,
+                    lock=app_lock,
+                    reply_markup=markup,
+                    message_id=expected_mid,
+                )
                 if isinstance(res, dict) and res.get("message_id") and not res.get("not_modified"):
                     new_mid = res["message_id"]
                     if new_mid != expected_mid:
@@ -538,9 +523,12 @@ class PowerScheduler:
                 lease = pop_card_lease(app, cmd_id)
                 ag_pending = pending_ag.pop(cmd_id, None)
                 if ag_pending and (lease is None or is_card_owner(app, lease)):
-                    timed_out_ag.append(ag_pending)
+                    if isinstance(ag_pending, tuple) and len(ag_pending) == 3:
+                        timed_out_ag.append((*ag_pending, lease))
+                    else:
+                        timed_out_ag.append(ag_pending)
 
-        timed_out_activity = expire_pending_activity(app, now, ttl=15.0)
+        timed_out_activity = expire_pending_activity_with_leases(app, now, ttl=15.0)
 
         return timed_out_screenshots, timed_out_console, timed_out_ag, timed_out_activity
 
@@ -563,19 +551,41 @@ class PowerScheduler:
                 except Exception as exc:
                     LOG.debug("Console timeout notify failed: %s", exc)
 
+        app_lock = get_app_state_lock(app)
         for ag_item in timed_out_ag:
             if isinstance(ag_item, tuple) and len(ag_item) >= 3:
-                c_id, m_id, act = ag_item
+                c_id, m_id, act = ag_item[:3]
+                ag_lease = ag_item[3] if len(ag_item) >= 4 and isinstance(ag_item[3], CardLease) else None
                 try:
                     text, markup = get_ag_timeout_card(act, bool(m_id), app.ui.back_button)
-                    app.ui.send_message(c_id, text, reply_markup=markup, message_id=m_id)
+                    send_card_guarded(
+                        app,
+                        c_id,
+                        text,
+                        lease=ag_lease,
+                        lock=app_lock,
+                        reply_markup=markup,
+                        message_id=m_id,
+                    )
                 except Exception as exc:
                     LOG.debug("Antigravity timeout notify failed: %s", exc)
 
-        for act_chat, act_msg in (timed_out_activity or []):
+        for act_item in (timed_out_activity or []):
+            if isinstance(act_item, tuple) and len(act_item) >= 3:
+                act_chat, act_msg, act_lease = act_item[0], act_item[1], act_item[2]
+            else:
+                act_chat, act_msg, act_lease = act_item[0], act_item[1], None
             try:
                 text, markup = get_activity_timeout_card(app.ui.back_button)
-                app.ui.send_message(act_chat, text, reply_markup=markup, message_id=act_msg)
+                send_card_guarded(
+                    app,
+                    act_chat,
+                    text,
+                    lease=act_lease,
+                    lock=app_lock,
+                    reply_markup=markup,
+                    message_id=act_msg,
+                )
             except Exception:
                 LOG.exception("Failed to send activity timeout notification")
 

@@ -13,7 +13,7 @@ from contextlib import nullcontext
 LOG = logging.getLogger("pc-control-bot.player")
 ALLOWED_USER_ID = int(os.environ.get("TELEGRAM_ALLOWED_USER_ID") or 0)
 
-from .bot_state import capture_card_lease, is_card_owner
+from .bot_state import capture_card_lease, is_card_owner, send_card_guarded
 from .power_scheduler import get_app_state_lock
 from .telegram_delivery import get_delivery
 
@@ -111,15 +111,15 @@ class PlayerManager:
 
         def _send_update():
             try:
-                with app_lock:
-                    if not is_card_owner(app, lease):
-                        return
                 text = app.monitoring.dashboard_text(data)
                 markup = app._main_menu_markup()
                 target_user_id = getattr(app, "allowed_user_id", ALLOWED_USER_ID)
-                app.ui.send_message(
+                send_card_guarded(
+                    app,
                     target_user_id,
                     text,
+                    lease=lease,
+                    lock=app_lock,
                     reply_markup=markup,
                     message_id=menu_msg_id,
                 )

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import math
@@ -159,16 +160,18 @@ class PendingActivityStore:
         self._entries.clear()
         self._latest_req_id = None
 
-    def expire(self, now: float, ttl: float = 15.0) -> list[tuple[int, Optional[int]]]:
-        expired: list[tuple[int, Optional[int]]] = []
+    def expire_entries(self, now: float, ttl: float = 15.0) -> list[PendingActivityEntry]:
+        expired: list[PendingActivityEntry] = []
         for req_id, entry in list(self._entries.items()):
             if (now - float(entry.requested_at)) >= ttl:
                 self._entries.pop(req_id, None)
                 if self._latest_req_id == req_id:
                     self._latest_req_id = None
-                if entry.chat_id:
-                    expired.append((entry.chat_id, entry.msg_id))
+                expired.append(entry)
         return expired
+
+    def expire(self, now: float, ttl: float = 15.0) -> list[tuple[int, Optional[int]]]:
+        return [(entry.chat_id, entry.msg_id) for entry in self.expire_entries(now, ttl=ttl) if entry.chat_id]
 
     def as_dict(self) -> dict[str, dict[str, Any]]:
         return {
@@ -310,24 +313,35 @@ def consume_pending_activity(app: Any, resp_req_id: Optional[str]) -> Optional[P
     )
 
 
-def expire_pending_activity(app: Any, now: float, ttl: float = 15.0) -> list[tuple[int, Optional[int]]]:
-    """Expire stale pending activity requests and return (chat_id, msg_id) tuples to notify."""
+def expire_pending_activity_with_leases(
+    app: Any, now: float, ttl: float = 15.0
+) -> list[tuple[int, Optional[int], Optional[CardLease]]]:
+    """Expire stale pending activity requests, filtering out requests whose card lease is no longer owned."""
     store = _get_or_create_activity_store(app)
     _hydrate_legacy_dict_entries(app, store)
-    before_ids = set(store._entries)
-    expired = store.expire(now, ttl=ttl)
-    if expired:
-        for req_id in before_ids - set(store._entries):
-            discard_card_lease(app, req_id)
+    expired_entries = store.expire_entries(now, ttl=ttl)
+    result: list[tuple[int, Optional[int], Optional[CardLease]]] = []
+    if expired_entries:
+        for entry in expired_entries:
+            lease = pop_card_lease(app, entry.req_id)
+            if lease is not None and not is_card_owner(app, lease):
+                continue
+            if entry.chat_id:
+                result.append((entry.chat_id, entry.msg_id, lease))
         _sync_legacy_pending_activity_attrs(app, store)
 
     chat_id, msg_id, requested_at, pending_req_id = _read_legacy_flat_activity(app)
     if chat_id is not None and requested_at is not None and (now - requested_at >= ttl):
-        if pending_req_id:
-            discard_card_lease(app, pending_req_id)
-        expired.append((chat_id, msg_id))
+        lease = pop_card_lease(app, pending_req_id) if pending_req_id else None
         _clear_legacy_flat_pending_activity_attrs(app)
-    return expired
+        if lease is None or is_card_owner(app, lease):
+            result.append((chat_id, msg_id, lease))
+    return result
+
+
+def expire_pending_activity(app: Any, now: float, ttl: float = 15.0) -> list[tuple[int, Optional[int]]]:
+    """Expire stale pending activity requests and return (chat_id, msg_id) tuples still owning their card."""
+    return [(chat_id, msg_id) for chat_id, msg_id, _lease in expire_pending_activity_with_leases(app, now, ttl=ttl)]
 
 
 @dataclass(frozen=True)
@@ -553,6 +567,48 @@ def pop_card_lease(app: Any, key: Optional[str]) -> Optional[CardLease]:
 def discard_card_lease(app: Any, key: Optional[str]) -> None:
     """Remove any stored CardLease for key without returning it."""
     pop_card_lease(app, key)
+
+
+def _send_message_supports_guard(send_fn: Any) -> bool:
+    try:
+        return "guard" in inspect.signature(send_fn).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def send_card_guarded(
+    app: Any,
+    chat_id: int,
+    text: str,
+    *,
+    lease: Optional[CardLease] = None,
+    lock: Any = None,
+    reply_markup: Any = None,
+    message_id: Optional[int] = None,
+    allow_same_view_revision: bool = False,
+) -> Any:
+    """Send or edit a Telegram card only while `lease` owns it, checking both immediately and at delivery time."""
+    send_fn = app.ui.send_message
+    kwargs: dict[str, Any] = {}
+    if reply_markup is not None:
+        kwargs["reply_markup"] = reply_markup
+    if message_id is not None:
+        kwargs["message_id"] = message_id
+
+    if lease is None:
+        return send_fn(chat_id, text, **kwargs)
+
+    def _guard() -> bool:
+        if lock is not None:
+            with lock:
+                return is_card_owner(app, lease, allow_same_view_revision=allow_same_view_revision)
+        return is_card_owner(app, lease, allow_same_view_revision=allow_same_view_revision)
+
+    if not _guard():
+        return None
+    if _send_message_supports_guard(send_fn):
+        kwargs["guard"] = _guard
+    return send_fn(chat_id, text, **kwargs)
 
 
 def init_app_runtime_state(app: Any) -> None:

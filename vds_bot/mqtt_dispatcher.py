@@ -15,10 +15,12 @@ from datetime import datetime
 
 from .antigravity_ui import mask_email, tg_icon
 from .bot_state import (
+    capture_card_lease,
     consume_pending_activity,
     is_card_owner,
     navigate_card,
     pop_card_lease,
+    send_card_guarded,
 )
 from .power_scheduler import (
     get_app_state_lock,
@@ -281,7 +283,7 @@ class MqttDispatcher:
             LOG.exception("Failed to unpack screenshot binary payload")
             app.ui.send_message(target_user, "❌ Ошибка парсинга скриншота от desktop-агента.")
 
-    def _notify_timed_out_ag_and_force_off(self, pending_ag, pending_fo, target_user):
+    def _notify_timed_out_ag_and_force_off(self, pending_ag, pending_fo, target_user, *, ag_lease=None):
         app = self.app
         if pending_ag:
             if isinstance(pending_ag, (tuple, list)):
@@ -289,7 +291,14 @@ class MqttDispatcher:
                 ag_msg_id = pending_ag[1] if len(pending_ag) > 1 else None
             else:
                 ag_chat_id, ag_msg_id = target_user, None
-            app.ui.send_message(ag_chat_id, f"{tg_icon('clock')} <b>Таймаут запроса к Antigravity.</b>\nDesktop-агент не ответил вовремя.", message_id=ag_msg_id)
+            send_card_guarded(
+                app,
+                ag_chat_id,
+                f"{tg_icon('clock')} <b>Таймаут запроса к Antigravity.</b>\nDesktop-агент не ответил вовремя.",
+                lease=ag_lease,
+                lock=get_app_state_lock(app),
+                message_id=ag_msg_id,
+            )
 
         if pending_fo and isinstance(pending_fo, dict):
             fo_chat = pending_fo.get("chat_id") or target_user
@@ -319,7 +328,12 @@ class MqttDispatcher:
 
         if pending_screenshot:
             app.ui.send_message(pending_screenshot["chat_id"], "❌ Desktop-агент не прислал скриншот за 35 секунд.")
-        self._notify_timed_out_ag_and_force_off(pending_ag if ag_timeout_allowed else None, pending_fo, target_user)
+        self._notify_timed_out_ag_and_force_off(
+            pending_ag if ag_timeout_allowed else None,
+            pending_fo,
+            target_user,
+            ag_lease=ag_lease,
+        )
 
         pending_shutdown = getattr(app, "pending_shutdown_cmd_id", None)
         if cmd_id and pending_shutdown and cmd_id == pending_shutdown:
@@ -517,6 +531,7 @@ class MqttDispatcher:
                         and (active_menu_mid is None or req_msg_id_tmp is None or active_menu_mid == req_msg_id_tmp)
                     )
             else:
+                lease = None
                 same_screen = False
         if target is None:
             return
@@ -526,9 +541,12 @@ class MqttDispatcher:
             for alert_text in alerts:
                 app.ui.send_message(target_user, alert_text)
             if same_screen:
-                app.ui.send_message(
+                send_card_guarded(
+                    app,
                     req_chat_id,
                     app.monitoring.dashboard_text(),
+                    lease=lease,
+                    lock=get_app_state_lock(app),
                     reply_markup=app.ui.monitoring_menu_markup(),
                     message_id=req_msg_id,
                 )
@@ -593,48 +611,70 @@ class MqttDispatcher:
         raw_err = ack_data.get("error") if isinstance(ack_data, dict) else None
         return raw_err if raw_err is not None else fallback
 
-    def _ack_ag_list(self, req_chat_id, req_msg_id, result, ack_data):
+    def _ack_ag_list(self, req_chat_id, req_msg_id, result, ack_data, *, lease=None):
         app = self.app
+        app_lock = get_app_state_lock(app)
         if result == "executed" and isinstance(ack_data, dict):
             app.latest_antigravity_data = ack_data
             self._store_antigravity_id_hashes(ack_data)
-            app.ui.send_message(
+            send_card_guarded(
+                app,
                 req_chat_id,
                 app.ui.antigravity_card_text(ack_data),
+                lease=lease,
+                lock=app_lock,
                 reply_markup=app.ui.antigravity_card_markup(ack_data),
                 message_id=req_msg_id,
             )
             return
         err = self._extract_ag_error(ack_data, "Не удалось загрузить аккаунты")
-        app.ui.send_message(
+        send_card_guarded(
+            app,
             req_chat_id,
             f"{tg_icon('cross')} Ошибка получения профилей Antigravity: {html.escape(str(err))}",
+            lease=lease,
+            lock=app_lock,
             message_id=req_msg_id,
         )
 
-    def _render_overview_or_notice(self, req_chat_id, req_msg_id, overview, notice, *, fallback_markup=None):
+    def _render_overview_or_notice(self, req_chat_id, req_msg_id, overview, notice, *, fallback_markup=None, lease=None):
         app = self.app
+        app_lock = get_app_state_lock(app)
         if isinstance(overview, dict) and isinstance(overview.get("accounts"), list):
             app.latest_antigravity_data = overview
             self._store_antigravity_id_hashes(overview)
-            with get_app_state_lock(app):
+            with app_lock:
+                if lease is not None and not is_card_owner(app, lease):
+                    return
                 navigate_card(app, "antigravity_menu", chat_id=req_chat_id, message_id=req_msg_id)
-            app.ui.send_message(
+                render_lease = (
+                    capture_card_lease(app, chat_id=req_chat_id, message_id=req_msg_id, view="antigravity_menu")
+                    if lease is not None
+                    else None
+                )
+            send_card_guarded(
+                app,
                 req_chat_id,
                 app.ui.antigravity_card_text(overview, notice=notice),
+                lease=render_lease,
+                lock=app_lock,
                 reply_markup=app.ui.antigravity_card_markup(overview),
                 message_id=req_msg_id,
             )
             return
-        app.ui.send_message(
+        send_card_guarded(
+            app,
             req_chat_id,
             f"{tg_icon('check')} {html.escape(notice)}",
+            lease=lease,
+            lock=app_lock,
             reply_markup=fallback_markup,
             message_id=req_msg_id,
         )
 
-    def _ack_ag_switch(self, req_chat_id, req_msg_id, result, ack_data):
+    def _ack_ag_switch(self, req_chat_id, req_msg_id, result, ack_data, *, lease=None):
         app = self.app
+        app_lock = get_app_state_lock(app)
         if result == "executed" and isinstance(ack_data, dict):
             overview = ack_data.get("overview")
             email_mode = (overview or {}).get("settings", {}).get("email_display", "full") if isinstance(overview, dict) else "full"
@@ -647,9 +687,16 @@ class MqttDispatcher:
                 if ack_data.get("restarted_ide", False):
                     notice += " (IDE перезапущена)"
             if isinstance(overview, dict) and isinstance(overview.get("accounts"), list):
-                self._render_overview_or_notice(req_chat_id, req_msg_id, overview, notice)
+                self._render_overview_or_notice(req_chat_id, req_msg_id, overview, notice, lease=lease)
                 return
-            app.ui.send_message(req_chat_id, f"{tg_icon('check')} <b>{html.escape(notice)}</b>", message_id=req_msg_id)
+            send_card_guarded(
+                app,
+                req_chat_id,
+                f"{tg_icon('check')} <b>{html.escape(notice)}</b>",
+                lease=lease,
+                lock=app_lock,
+                message_id=req_msg_id,
+            )
             refresh = getattr(app, "refresh_antigravity_menu", None)
             if refresh is not None and req_msg_id is None:
                 try:
@@ -658,13 +705,16 @@ class MqttDispatcher:
                     LOG.debug("Failed refreshing Antigravity menu after switch: %s", exc)
             return
         err = self._extract_ag_error(ack_data, "Сбой при переключении")
-        app.ui.send_message(
+        send_card_guarded(
+            app,
             req_chat_id,
             f"{tg_icon('cross')} Ошибка смены профиля Antigravity: {html.escape(str(err))}",
+            lease=lease,
+            lock=app_lock,
             message_id=req_msg_id,
         )
 
-    def _ack_ag_warmup(self, req_chat_id, req_msg_id, result, ack_data):
+    def _ack_ag_warmup(self, req_chat_id, req_msg_id, result, ack_data, *, lease=None):
         if isinstance(ack_data, dict):
             overview = ack_data.get("overview")
             pinged = ack_data.get("pinged") or []
@@ -683,67 +733,105 @@ class MqttDispatcher:
                 notice = f"Ошибка пинга: {first_err}"
             else:
                 notice = str(ack_data.get("skipped_msg") or "Нет аккаунтов для прогрева (таймеры уже идут).")
-            self._render_overview_or_notice(req_chat_id, req_msg_id, overview, notice)
+            self._render_overview_or_notice(req_chat_id, req_msg_id, overview, notice, lease=lease)
             return
         err = self._extract_ag_error(ack_data, "Ошибка прогрева")
-        self.app.ui.send_message(
+        send_card_guarded(
+            self.app,
             req_chat_id,
             f"{tg_icon('cross')} Ошибка прогрева Antigravity: {html.escape(str(err))}",
+            lease=lease,
+            lock=get_app_state_lock(self.app),
             message_id=req_msg_id,
         )
 
-    def _ack_ag_settings(self, req_chat_id, req_msg_id, result, ack_data):
+    def _ack_ag_settings(self, req_chat_id, req_msg_id, result, ack_data, *, lease=None):
         app = self.app
+        app_lock = get_app_state_lock(app)
         if result == "executed" and isinstance(ack_data, dict):
             overview = ack_data.get("overview")
             if isinstance(overview, dict):
                 app.latest_antigravity_data = overview
                 self._store_antigravity_id_hashes(overview)
-                with get_app_state_lock(app):
+                with app_lock:
+                    if lease is not None and not is_card_owner(app, lease):
+                        return
                     navigate_card(app, "antigravity_settings", chat_id=req_chat_id, message_id=req_msg_id)
+                    render_lease = (
+                        capture_card_lease(app, chat_id=req_chat_id, message_id=req_msg_id, view="antigravity_settings")
+                        if lease is not None
+                        else None
+                    )
                 key = ack_data.get("key")
                 notice = f"Параметр '{key}' обновлен." if key else "Настройки обновлены."
-                app.ui.send_message(
+                send_card_guarded(
+                    app,
                     req_chat_id,
                     app.ui.antigravity_settings_text(overview, notice=notice),
+                    lease=render_lease,
+                    lock=app_lock,
                     reply_markup=app.ui.antigravity_settings_markup(overview),
                     message_id=req_msg_id,
                 )
                 return
         err = self._extract_ag_error(ack_data, "Не удалось обновить настройку")
-        app.ui.send_message(
+        send_card_guarded(
+            app,
             req_chat_id,
             f"{tg_icon('cross')} Ошибка настроек Antigravity: {html.escape(str(err))}",
+            lease=lease,
+            lock=app_lock,
             message_id=req_msg_id,
         )
 
-    def _ack_ag_restart(self, req_chat_id, req_msg_id, result, ack_data):
+    def _ack_ag_restart(self, req_chat_id, req_msg_id, result, ack_data, *, lease=None):
         overview = ack_data.get("overview") if isinstance(ack_data, dict) else None
         if result == "executed" and isinstance(overview, dict):
-            self._render_overview_or_notice(req_chat_id, req_msg_id, overview, "Antigravity IDE перезапущена.")
+            self._render_overview_or_notice(
+                req_chat_id, req_msg_id, overview, "Antigravity IDE перезапущена.", lease=lease
+            )
             return
         text = (
             f"{tg_icon('refresh')} <b>Antigravity IDE перезапущена</b>"
             if result == "executed"
             else f"{tg_icon('cross')} Не удалось перезапустить IDE."
         )
-        self.app.ui.send_message(req_chat_id, text, message_id=req_msg_id)
+        send_card_guarded(
+            self.app,
+            req_chat_id,
+            text,
+            lease=lease,
+            lock=get_app_state_lock(self.app),
+            message_id=req_msg_id,
+        )
 
-    def _ack_ag_export(self, req_chat_id, req_msg_id, result, ack_data):
+    def _ack_ag_export(self, req_chat_id, req_msg_id, result, ack_data, *, lease=None):
+        app_lock = get_app_state_lock(self.app)
         if result == "executed" and isinstance(ack_data, dict):
             cnt = ack_data.get("accounts_count", 0)
             path = html.escape(str(ack_data.get("export_path") or ""))
-            self.app.ui.send_message(
+            send_card_guarded(
+                self.app,
                 req_chat_id,
                 f"<b>Экспорт сохранён локально на ПК.</b>\nАккаунтов: {cnt}\nФайл: <code>{path}</code>",
+                lease=lease,
+                lock=app_lock,
                 message_id=req_msg_id,
             )
             return
         error = html.escape(str(self._extract_ag_error(ack_data, result or "Неизвестная ошибка")))
-        self.app.ui.send_message(req_chat_id, f"Не удалось сохранить экспорт: <code>{error}</code>", message_id=req_msg_id)
+        send_card_guarded(
+            self.app,
+            req_chat_id,
+            f"Не удалось сохранить экспорт: <code>{error}</code>",
+            lease=lease,
+            lock=app_lock,
+            message_id=req_msg_id,
+        )
 
-    def _ack_ag_heal(self, req_chat_id, req_msg_id, result, ack_data):
+    def _ack_ag_heal(self, req_chat_id, req_msg_id, result, ack_data, *, lease=None):
         app = self.app
+        app_lock = get_app_state_lock(app)
         back_markup = None
         if req_msg_id and hasattr(app.ui, "back_button"):
             back_target = "apps_menu" if getattr(app, "current_menu_view", None) == "apps_menu" else "antigravity_menu"
@@ -758,12 +846,23 @@ class MqttDispatcher:
                 f" ├ Google HTTPS: <b>Доступен</b>\n"
                 f" └ Antigravity IDE: <b>Перезапущена</b>"
             )
-            app.ui.send_message(req_chat_id, msg, reply_markup=back_markup, message_id=req_msg_id)
+            send_card_guarded(
+                app,
+                req_chat_id,
+                msg,
+                lease=lease,
+                lock=app_lock,
+                reply_markup=back_markup,
+                message_id=req_msg_id,
+            )
             return
         err = self._extract_ag_error(ack_data, "Не удалось восстановить доступ к Google через VPN")
-        app.ui.send_message(
+        send_card_guarded(
+            app,
             req_chat_id,
             f"{tg_icon('cross')} Ошибка лечения Antigravity: {html.escape(str(err))}",
+            lease=lease,
+            lock=app_lock,
             reply_markup=back_markup,
             message_id=req_msg_id,
         )
@@ -787,6 +886,7 @@ class MqttDispatcher:
                 getattr(app, "pending_cmd_timestamps", {}).pop(cmd_id, None)
                 getattr(app, "pending_cmd_deadlines", {}).pop(cmd_id, None)
             else:
+                lease = None
                 owns_card = False
         if target is None:
             return
@@ -807,7 +907,7 @@ class MqttDispatcher:
         }
         handler = ag_handlers.get(action_kind)
         if handler is not None:
-            handler(req_chat_id, req_msg_id, result, ack_data)
+            handler(req_chat_id, req_msg_id, result, ack_data, lease=lease)
 
     def _handle_media_status(self, _event_type, data, _target_user):
         app = self.app
@@ -896,6 +996,7 @@ class MqttDispatcher:
         msg_id = entry.msg_id
 
         date_str = str(req.get("val") or datetime.now(MOSCOW).strftime("%Y-%m-%d"))
+        app_lock = get_app_state_lock(app)
         error = data.get("error")
         if error:
             safe_date = html.escape(date_str)
@@ -906,9 +1007,12 @@ class MqttDispatcher:
                     app.ui.back_button("menu"),
                 ]
             }
-            app.ui.send_message(
+            send_card_guarded(
+                app,
                 chat_id,
                 f"❌ <b>Не удалось получить статистику за {safe_date}</b>\n\n<code>{safe_err}</code>",
+                lease=lease,
+                lock=app_lock,
                 reply_markup=markup,
                 message_id=msg_id,
             )
@@ -917,4 +1021,12 @@ class MqttDispatcher:
         result = data.get("result", [])
         text = app.ui.activity_card_text(result, date_str)
         markup = {"inline_keyboard": [app.ui.back_button("menu")]}
-        app.ui.send_message(chat_id, text, reply_markup=markup, message_id=msg_id)
+        send_card_guarded(
+            app,
+            chat_id,
+            text,
+            lease=lease,
+            lock=app_lock,
+            reply_markup=markup,
+            message_id=msg_id,
+        )

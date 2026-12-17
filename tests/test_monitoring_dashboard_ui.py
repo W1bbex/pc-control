@@ -921,3 +921,143 @@ def test_stale_inline_activity_and_queued_media_update_skip_navigated_card():
     gate.set()
     executor.shutdown(wait=True)
     ui.send_message.assert_not_called()
+
+
+def test_stale_inline_activity_timeout_skips_navigated_card():
+    from vds_bot.routers.monitoring_router import route_monitoring_callback
+
+    ui = MagicMock()
+    mqtt = MagicMock(desktop_status="online", system_status="online")
+    mqtt.query_activity.return_value = True
+    monitoring = MagicMock(telemetry_age=MagicMock(return_value=100.0))
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        monitoring=monitoring,
+        power_flow=MagicMock(),
+        physical_btn=MagicMock(),
+        allowed_user_id=123,
+        active_main_menu_message_id=50,
+        current_menu_view="main",
+    )
+    app.save_state = MagicMock()
+
+    assert route_monitoring_callback(app, "menu_activity", 123, 50, "cb-act-to") is True
+    assert app.pending_activity_req_id
+    assert route_monitoring_callback(app, "settings_menu", 123, 50, "cb-set-to") is True
+    ui.send_message.reset_mock()
+
+    app.scheduler.scheduler_tick(now=time.time() + 20.0)
+    assert app.pending_activity_requests == {}
+    ui.send_message.assert_not_called()
+
+
+def test_delivery_queue_guard_drops_stale_mqtt_card_edits_at_send_time():
+    from vds_bot.bot_state import navigate_card
+    from vds_bot.monitoring import MonitoringManager
+    from vds_bot.routers.antigravity_router import route_antigravity_callback
+    from vds_bot.routers.monitoring_router import route_monitoring_callback
+    from vds_bot.telegram_ui import TelegramBotApi
+
+    ui = TelegramBotApi("test-token")
+    ui.call_raw = MagicMock(return_value={"ok": True, "result": {"message_id": 50}})
+    mqtt = MagicMock(desktop_status="online", system_status="online")
+    mqtt.publish_desktop_action.side_effect = lambda *_a, **kw: kw.get("command_id")
+    monitoring = MonitoringManager(ui, mqtt)
+
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        monitoring=monitoring,
+        power_flow=MagicMock(),
+        physical_btn=MagicMock(),
+        allowed_user_id=123,
+        active_main_menu_message_id=50,
+        current_menu_view="monitoring_menu",
+    )
+    app._main_menu_markup = MagicMock(return_value={"inline_keyboard": []})
+    app.save_state = MagicMock()
+
+    try:
+        # 1. Stale telemetry ACK already queued in TelegramDelivery is dropped at send time
+        assert route_monitoring_callback(app, "telemetry_now", 123, 50, "cb-telem") is True
+        telem_cmd_id = next(iter(app.pending_telemetry_cmd_ids))
+        ui.call_raw.reset_mock()
+
+        blocked = threading.Event()
+        release = threading.Event()
+
+        def _nav_while_queued():
+            blocked.set()
+            assert release.wait(timeout=2.0)
+            navigate_card(app, "main", chat_id=123, message_id=50)
+
+        ui.delivery.submit(123, _nav_while_queued)
+        assert blocked.wait(timeout=2.0)
+
+        app.mqtt_dispatcher.on_mqtt_event_with_delivery(
+            "ack",
+            {"id": telem_cmd_id, "result": "executed", "data": {"cpu": {"load_percent": 41.0}}},
+        )
+        release.set()
+        done1 = threading.Event()
+        ui.delivery.submit(123, done1.set)
+        assert done1.wait(timeout=2.0)
+        ui.call_raw.assert_not_called()
+
+        # 2. Stale Antigravity ACK queued in TelegramDelivery is dropped at send time
+        assert route_antigravity_callback(app, "ag_refresh_live", 123, 50, "cb-ag") is True
+        ag_cmd_id = next(iter(app.pending_antigravity_cmd_ids))
+        ui.call_raw.reset_mock()
+
+        blocked2 = threading.Event()
+        release2 = threading.Event()
+
+        def _nav_ag_while_queued():
+            blocked2.set()
+            assert release2.wait(timeout=2.0)
+            navigate_card(app, "main", chat_id=123, message_id=50)
+
+        ui.delivery.submit(123, _nav_ag_while_queued)
+        assert blocked2.wait(timeout=2.0)
+
+        overview = {"schema_version": 2, "accounts": [{"id": "a1", "email": "a@example.com"}], "settings": {}}
+        app.mqtt_dispatcher.on_mqtt_event_with_delivery(
+            "ack",
+            {"id": ag_cmd_id, "result": "executed", "data": overview},
+        )
+        release2.set()
+        done2 = threading.Event()
+        ui.delivery.submit(123, done2.set)
+        assert done2.wait(timeout=2.0)
+        ui.call_raw.assert_not_called()
+
+        # 3. Queued update_dashboard_on_media on main card is dropped if view changes before delivery runs
+        blocked3 = threading.Event()
+        release3 = threading.Event()
+
+        def _nav_media_while_queued():
+            blocked3.set()
+            assert release3.wait(timeout=2.0)
+            navigate_card(app, "settings_menu", chat_id=123, message_id=50)
+
+        ui.delivery.submit(123, _nav_media_while_queued)
+        assert blocked3.wait(timeout=2.0)
+
+        media_done = threading.Event()
+
+        def _run_media_update():
+            try:
+                app.player.update_dashboard_on_media({"title": "Track"})
+            finally:
+                media_done.set()
+
+        t = threading.Thread(target=_run_media_update)
+        t.start()
+        time.sleep(0.05)
+        release3.set()
+        assert media_done.wait(timeout=2.0)
+        t.join(timeout=2.0)
+        ui.call_raw.assert_not_called()
+    finally:
+        ui.close_sessions()
