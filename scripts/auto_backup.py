@@ -31,6 +31,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
+try:
+    from scripts.vds_manifest import VDS_MANIFEST_FILES as _VDS_MANIFEST_FILES
+except ImportError:
+    from vds_manifest import VDS_MANIFEST_FILES as _VDS_MANIFEST_FILES
+
 # Ensure UTF-8 on Windows
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -71,52 +76,7 @@ EXCLUDE_FILES = {
     ".env", "*.env", "config.json", "secrets.h", "*secrets.h*"
 }
 
-VDS_MANIFEST_FILES = [
-    "vds_bot/__init__.py",
-    "vds_bot/action_helpers.py",
-    "vds_bot/antigravity_ui.py",
-    "vds_bot/bot.py",
-    "vds_bot/bot_state.py",
-    "vds_bot/console_service.py",
-    "vds_bot/health_engine.py",
-    "vds_bot/history.py",
-    "vds_bot/instance_lock.py",
-    "vds_bot/monitoring.py",
-    "vds_bot/mqtt_dispatcher.py",
-    "vds_bot/mqtt_gateway.py",
-    "vds_bot/physical_button.py",
-    "vds_bot/physical_ui.py",
-    "vds_bot/player_manager.py",
-    "vds_bot/power_flow.py",
-    "vds_bot/power_scheduler.py",
-    "vds_bot/power_state.py",
-    "vds_bot/power_transitions.py",
-    "vds_bot/power_ui.py",
-    "vds_bot/power_unlock.py",
-    "vds_bot/telegram_delivery.py",
-    "vds_bot/telegram_poller.py",
-    "vds_bot/telegram_ui.py",
-    "vds_bot/tz.py",
-    "vds_bot/ui_icons.py",
-    "vds_bot/ui_markups.py",
-    "vds_bot/ui_templates.py",
-    "vds_bot/workspace_runner.py",
-    "vds_bot/workspace_ui.py",
-    "requirements.txt",
-    "resources/icons.json",
-    "core/__init__.py",
-    "core/command_auth.py",
-    "core/premium_checker.py",
-    "vds_bot/routers/__init__.py",
-    "vds_bot/routers/command_router.py",
-    "vds_bot/routers/console_router.py",
-    "vds_bot/routers/monitoring_router.py",
-    "vds_bot/routers/physical_router.py",
-    "vds_bot/routers/player_router.py",
-    "vds_bot/routers/power_router.py",
-    "vds_bot/routers/workspace_router.py",
-    "vds_bot/routers/antigravity_router.py",
-]
+VDS_MANIFEST_FILES = list(_VDS_MANIFEST_FILES)
 
 VDS_OPTIONAL_FILES = [
     "pc-control-bot.env.example",
