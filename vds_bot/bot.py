@@ -126,14 +126,44 @@ def _clear_stale_physical_mode_on_callback(phys: Any, mqtt: Any, data: str) -> N
 class PcControlBotApp:
     """Main VDS Telegram bot controller composed of dedicated domain services."""
 
+    state_lock: Any
     offset: int
     running: bool
+    chosen_vpn: str
+    scheduled_shutdown_ts: Optional[float]
+    pending_shutdown_cmd_id: Optional[str]
+    pending_shutdown_started_at: Optional[float]
+    shutdown_acknowledged: bool
+    shutdown_offline_detected_at: Optional[float]
+    last_schedule_attempt_at: float
+    awaiting_shutdown_time_chat_id: Optional[int]
+    shutdown_candidate_ts: Optional[float]
+    last_dashboard_auto_refresh: float
+    last_esp_status: Optional[str]
+    last_auto_led_state: Optional[str]
     user_led_state: str
     user_led_color: str
     user_led_brightness: int
+    latest_media_state: dict[str, Any]
+    latest_antigravity_data: Optional[dict[str, Any]]
+    antigravity_id_hashes: dict[str, str]
+    console_active_chat_id: Optional[int]
+    console_target: str
+    console_shell: str
     current_menu_view: str
     active_main_menu_message_id: Optional[int]
     active_stealth_card: Any
+    pending_screenshots: dict[str, Any]
+    pending_console_cmds: dict[str, Any]
+    pending_telemetry_cmd_ids: dict[str, Any]
+    pending_telemetry_views: dict[str, Any]
+    pending_antigravity_cmd_ids: dict[str, Any]
+    pending_cmd_timestamps: dict[str, float]
+    pending_cmd_deadlines: dict[str, float]
+    pending_force_off: dict[str, Any]
+    pending_card_leases: dict[str, Any]
+    card_ownership: Any
+    pending_activity_store: Any
 
     @property
     def allowed_user_id(self):

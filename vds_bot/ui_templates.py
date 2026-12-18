@@ -113,6 +113,115 @@ def _summarize_model_quotas(quotas, limit=4):
     return [(item["label"], item["pct"]) for item in entries[:limit]]
 
 
+def _format_launch_mmss(sec):
+    if sec is None:
+        return "--:--"
+    s = max(0, int(sec))
+    return f"{s // 60:02d}:{s % 60:02d}"
+
+
+def _resolve_launch_mode_and_status(
+    stage: str,
+    sess_clean: str,
+    system_status: str,
+    target_mode: str | None,
+    target_detail: str | None,
+    unlock_attempts: int,
+) -> tuple[str, str, str]:
+    if target_mode == "workspace":
+        vpn_name = html.escape(str(target_detail or "INCY VPN"))
+        mode_label = f"Разблок + Сетап ({vpn_name})"
+        note_line = "\n<i>Запуск начнётся сразу после разблокировки.</i>\n"
+    elif target_mode == "game":
+        g_name = html.escape(str(target_detail or "Игра"))
+        mode_label = f"Разблок + Игра ({g_name})"
+        note_line = "\n<i>Запуск начнётся сразу после разблокировки.</i>\n"
+    elif target_mode == "unlock":
+        mode_label = "Только авторазблок"
+        note_line = ""
+    elif target_mode is None and stage == "POWERING_ON":
+        mode_label = "Ожидание выбора режима"
+        note_line = ""
+    else:
+        mode_label = "Без авторазблокировки"
+        note_line = ""
+
+    if sess_clean == "unlocked":
+        status_desc = "Windows разблокирована"
+    elif stage == "UNLOCK_FAILED":
+        status_desc = "Сбой ввода пароля"
+    elif stage == "UNLOCKING" and sess_clean in ("login_screen", "locked"):
+        status_desc = f"Ввод пароля (попытка {max(1, unlock_attempts)}/2)..."
+    elif system_status == "online":
+        status_desc = "Windows в сети, ожидание экрана входа..."
+    else:
+        status_desc = "Загрузка ядра и служб Windows..."
+    return mode_label, note_line, status_desc
+
+
+def _build_launch_log_lines(
+    stage: str,
+    elapsed_seconds: int,
+    sess_clean: str,
+    system_status: str,
+    target_mode: str | None,
+    target_detail: str | None,
+    win_online_elapsed: int | None,
+    logon_ready_elapsed: int | None,
+    unlocked_elapsed: int | None,
+    tags: dict[str, str],
+) -> list[str]:
+    check_tag = tags["check"]
+    spinner_tag = tags["spinner"]
+    clock_tag = tags["clock"]
+    lock_tag = tags["lock"]
+    cross_tag = tags["cross"]
+    log_lines = [f"{check_tag} 00:00 · Подача питания (ESP8266)"]
+
+    if system_status == "online" or win_online_elapsed is not None:
+        t_win = _format_launch_mmss(win_online_elapsed if win_online_elapsed is not None else elapsed_seconds)
+        log_lines.append(f"{check_tag} {t_win} · Windows в сети (System Agent)")
+    else:
+        log_lines.append(f"{spinner_tag} {_format_launch_mmss(elapsed_seconds)} · Загрузка Windows (⏱ {elapsed_seconds}с)")
+
+    if sess_clean in ("login_screen", "locked", "unlocked") or logon_ready_elapsed is not None:
+        t_logon = _format_launch_mmss(logon_ready_elapsed if logon_ready_elapsed is not None else elapsed_seconds)
+        log_lines.append(f"{check_tag} {t_logon} · Экран входа готов")
+    elif system_status == "online":
+        log_lines.append(f"{spinner_tag} {_format_launch_mmss(elapsed_seconds)} · Инициализация экрана входа...")
+    else:
+        log_lines.append(f"{clock_tag} --:-- · Экран входа Windows")
+
+    if sess_clean == "unlocked" or unlocked_elapsed is not None:
+        t_unl = _format_launch_mmss(unlocked_elapsed if unlocked_elapsed is not None else elapsed_seconds)
+        log_lines.append(f"{check_tag} {t_unl} · Сессия разблокирована")
+    elif stage == "UNLOCK_FAILED":
+        log_lines.append(f"{cross_tag} {_format_launch_mmss(elapsed_seconds)} · Ошибка ввода пароля")
+    elif stage == "UNLOCKING":
+        if sess_clean in ("login_screen", "locked"):
+            log_lines.append(f"{spinner_tag} {_format_launch_mmss(elapsed_seconds)} · Ввод пароля в Windows...")
+        else:
+            log_lines.append(f"{clock_tag} {_format_launch_mmss(elapsed_seconds)} · Авторазблок в очереди")
+    elif target_mode is None:
+        log_lines.append(f"{lock_tag} --:-- · Разблокировка (ожидание решения)")
+    else:
+        log_lines.append(f"{lock_tag} --:-- · Разблокировка пропущена")
+
+    if target_mode == "workspace":
+        safe_detail_ws = html.escape(str(target_detail or "INCY"))
+        if sess_clean == "unlocked":
+            log_lines.append(f"{spinner_tag} {_format_launch_mmss(elapsed_seconds)} · Запуск сетапа ({safe_detail_ws})...")
+        else:
+            log_lines.append(f"{tags['apps']} --:-- · Рабочий сетап ({safe_detail_ws})")
+    elif target_mode == "game":
+        safe_detail_game = html.escape(str(target_detail or "Игра"))
+        if sess_clean == "unlocked":
+            log_lines.append(f"{spinner_tag} {_format_launch_mmss(elapsed_seconds)} · Запуск игры ({safe_detail_game})...")
+        else:
+            log_lines.append(f"{tags['game']} --:-- · Игровой сетап ({safe_detail_game})")
+    return log_lines
+
+
 class UiTemplatesMixin(UiMarkupsMixin):
     def player_card_text(self, media_state):
         if not media_state or not media_state.get("active"):
@@ -406,118 +515,41 @@ class UiTemplatesMixin(UiMarkupsMixin):
     ) -> str:
         power_id = ICONS.get("power")
         pc_id = ICONS.get("pc")
-        check_id = ICONS.get("check")
-        spinner_id = ICONS.get("spinner")
-        clock_id = ICONS.get("clock")
-        lock_id = ICONS.get("lock")
-        apps_id = ICONS.get("apps")
-        game_id = ICONS.get("game")
-        cross_id = ICONS.get("cross")
-
         power_tag = f'<tg-emoji emoji-id="{power_id}">⚡</tg-emoji> ' if power_id else "⚡ "
         pc_tag = f'<tg-emoji emoji-id="{pc_id}">💻</tg-emoji> ' if pc_id else "💻 "
-        check_tag = f'<tg-emoji emoji-id="{check_id}">✅</tg-emoji>' if check_id else "✅"
-        spinner_tag = f'<tg-emoji emoji-id="{spinner_id}">⚪</tg-emoji>' if spinner_id else "🔄"
-        clock_tag = f'<tg-emoji emoji-id="{clock_id}">🕒</tg-emoji>' if clock_id else "⏳"
-        lock_tag = f'<tg-emoji emoji-id="{lock_id}">🔒</tg-emoji>' if lock_id else "🔒"
-        cross_tag = f'<tg-emoji emoji-id="{cross_id}">❌</tg-emoji>' if cross_id else "❌"
-
-        def _fmt(sec):
-            if sec is None:
-                return "--:--"
-            s = max(0, int(sec))
-            return f"{s // 60:02d}:{s % 60:02d}"
+        tags = {
+            "check": f'<tg-emoji emoji-id="{ICONS.get("check")}">✅</tg-emoji>' if ICONS.get("check") else "✅",
+            "spinner": f'<tg-emoji emoji-id="{ICONS.get("spinner")}">⚪</tg-emoji>' if ICONS.get("spinner") else "🔄",
+            "clock": f'<tg-emoji emoji-id="{ICONS.get("clock")}">🕒</tg-emoji>' if ICONS.get("clock") else "⏳",
+            "lock": f'<tg-emoji emoji-id="{ICONS.get("lock")}">🔒</tg-emoji>' if ICONS.get("lock") else "🔒",
+            "cross": f'<tg-emoji emoji-id="{ICONS.get("cross")}">❌</tg-emoji>' if ICONS.get("cross") else "❌",
+            "apps": f'<tg-emoji emoji-id="{ICONS.get("apps")}">🗂️</tg-emoji>' if ICONS.get("apps") else "📱",
+            "game": f'<tg-emoji emoji-id="{ICONS.get("game")}">🎮</tg-emoji>' if ICONS.get("game") else "🎮",
+        }
 
         elapsed_seconds = max(0, int(elapsed_seconds or 0))
-        if target_mode == "workspace":
-            vpn_name = html.escape(str(target_detail or "INCY VPN"))
-            mode_label = f"Разблок + Сетап ({vpn_name})"
-            note_line = "\n<i>Запуск начнётся сразу после разблокировки.</i>\n"
-        elif target_mode == "game":
-            g_name = html.escape(str(target_detail or "Игра"))
-            mode_label = f"Разблок + Игра ({g_name})"
-            note_line = "\n<i>Запуск начнётся сразу после разблокировки.</i>\n"
-        elif target_mode == "unlock":
-            mode_label = "Только авторазблок"
-            note_line = ""
-        elif target_mode is None and stage == "POWERING_ON":
-            mode_label = "Ожидание выбора режима"
-            note_line = ""
-        else:
-            mode_label = "Без авторазблокировки"
-            note_line = ""
-
         sess_clean = str(session_status or "").lower()
-        if sess_clean == "unlocked":
-            status_desc = "Windows разблокирована"
-        elif stage == "UNLOCK_FAILED":
-            status_desc = "Сбой ввода пароля"
-        elif stage == "UNLOCKING" and sess_clean in ("login_screen", "locked"):
-            status_desc = f"Ввод пароля (попытка {max(1, unlock_attempts)}/2)..."
-        elif system_status == "online":
-            status_desc = "Windows в сети, ожидание экрана входа..."
-        else:
-            status_desc = "Загрузка ядра и служб Windows..."
-
-        log_lines = []
-
-        # Step 1: ESP Relay Pulse
-        log_lines.append(f"{check_tag} 00:00 · Подача питания (ESP8266)")
-
-        # Step 2: Windows System Agent
-        if system_status == "online" or win_online_elapsed is not None:
-            t_win = _fmt(win_online_elapsed if win_online_elapsed is not None else elapsed_seconds)
-            log_lines.append(f"{check_tag} {t_win} · Windows в сети (System Agent)")
-        else:
-            log_lines.append(f"{spinner_tag} {_fmt(elapsed_seconds)} · Загрузка Windows (⏱ {elapsed_seconds}с)")
-
-        # Step 3: Logon Screen Ready
-        if sess_clean in ("login_screen", "locked", "unlocked") or logon_ready_elapsed is not None:
-            t_logon = _fmt(logon_ready_elapsed if logon_ready_elapsed is not None else elapsed_seconds)
-            log_lines.append(f"{check_tag} {t_logon} · Экран входа готов")
-        elif system_status == "online":
-            log_lines.append(f"{spinner_tag} {_fmt(elapsed_seconds)} · Инициализация экрана входа...")
-        else:
-            log_lines.append(f"{clock_tag} --:-- · Экран входа Windows")
-
-        # Step 4: Unlock
-        if sess_clean == "unlocked" or unlocked_elapsed is not None:
-            t_unl = _fmt(unlocked_elapsed if unlocked_elapsed is not None else elapsed_seconds)
-            log_lines.append(f"{check_tag} {t_unl} · Сессия разблокирована")
-        elif stage == "UNLOCK_FAILED":
-            log_lines.append(f"{cross_tag} {_fmt(elapsed_seconds)} · Ошибка ввода пароля")
-        elif stage == "UNLOCKING":
-            if sess_clean in ("login_screen", "locked"):
-                log_lines.append(f"{spinner_tag} {_fmt(elapsed_seconds)} · Ввод пароля в Windows...")
-            else:
-                log_lines.append(f"{clock_tag} {_fmt(elapsed_seconds)} · Авторазблок в очереди")
-        elif target_mode is None:
-            log_lines.append(f"{lock_tag} --:-- · Разблокировка (ожидание решения)")
-        else:
-            log_lines.append(f"{lock_tag} --:-- · Разблокировка пропущена")
-
-        # Step 5: Setup / Game (if targeted)
-        safe_detail_ws = html.escape(str(target_detail or "INCY"))
-        safe_detail_game = html.escape(str(target_detail or "Игра"))
-        if target_mode == "workspace":
-            app_tag = f'<tg-emoji emoji-id="{apps_id}">🗂️</tg-emoji>' if apps_id else "📱"
-            if sess_clean == "unlocked":
-                log_lines.append(f"{spinner_tag} {_fmt(elapsed_seconds)} · Запуск сетапа ({safe_detail_ws})...")
-            else:
-                log_lines.append(f"{app_tag} --:-- · Рабочий сетап ({safe_detail_ws})")
-        elif target_mode == "game":
-            g_tag = f'<tg-emoji emoji-id="{game_id}">🎮</tg-emoji>' if game_id else "🎮"
-            if sess_clean == "unlocked":
-                log_lines.append(f"{spinner_tag} {_fmt(elapsed_seconds)} · Запуск игры ({safe_detail_game})...")
-            else:
-                log_lines.append(f"{g_tag} --:-- · Игровой сетап ({safe_detail_game})")
-
+        mode_label, note_line, status_desc = _resolve_launch_mode_and_status(
+            stage, sess_clean, system_status, target_mode, target_detail, unlock_attempts
+        )
+        log_lines = _build_launch_log_lines(
+            stage,
+            elapsed_seconds,
+            sess_clean,
+            system_status,
+            target_mode,
+            target_detail,
+            win_online_elapsed,
+            logon_ready_elapsed,
+            unlocked_elapsed,
+            tags,
+        )
         log_quote = "<blockquote>\n" + "\n".join(log_lines) + "\n</blockquote>"
-
-        delay_warning = ""
-        if is_delayed or (elapsed_seconds >= 60 and system_status != "online"):
-            delay_warning = "\n\n⚠️ <i>Загрузка занимает больше минуты. Если ПК завис, доступно аварийное выключение.</i>"
-
+        delay_warning = (
+            "\n\n⚠️ <i>Загрузка занимает больше минуты. Если ПК завис, доступно аварийное выключение.</i>"
+            if is_delayed or (elapsed_seconds >= 60 and system_status != "online")
+            else ""
+        )
         return (
             f"{power_tag}<b>Запуск компьютера</b>\n\n"
             f"{pc_tag}<b>Инициализация</b>\n"

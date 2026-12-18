@@ -286,6 +286,52 @@ class ActivityTracker:
                 pass
         return fields
 
+    def _poll_process_changes(self, known):
+        current = self._processes(known)
+        for pid, info in current.items():
+            old = known.get(pid)
+            if old is None or old.create_time != info.create_time:
+                self.recorder.emit("process_start", **self._process_fields(info))
+        for pid, info in known.items():
+            cur = current.get(pid)
+            if cur is None or cur.create_time != info.create_time:
+                fields = self._process_fields(info)
+                if info.create_time:
+                    fields["lifetime_seconds"] = max(0, round(time.time() - info.create_time, 1))
+                self.recorder.emit("process_exit", **fields)
+        return current
+
+    def _poll_foreground(self, known, foreground_signature, last_foreground, last_heartbeat):
+        foreground = self._foreground(known)
+        signature = (
+            foreground.get("hwnd"),
+            foreground.get("pid"),
+            foreground.get("title"),
+        )
+        if signature == foreground_signature:
+            return foreground_signature, last_foreground, last_heartbeat
+
+        self.recorder.emit("foreground", **foreground)
+        foreground_signature = signature
+        last_foreground = foreground
+        last_heartbeat = time.monotonic()
+        if self.on_foreground_change and (foreground.get("exe") or foreground.get("process")):
+            try:
+                exe_val = foreground.get("exe") or foreground.get("process")
+                proc_val = foreground.get("process") or foreground.get("exe")
+                self.on_foreground_change(exe_val, proc_val, foreground.get("title"))
+            except Exception:
+                pass
+        return foreground_signature, last_foreground, last_heartbeat
+
+    def _poll_network_state(self, network_state):
+        current_network = self._network_state()
+        if network_state is None:
+            self.recorder.emit("network_snapshot", interfaces=current_network)
+        elif current_network != network_state:
+            self.recorder.emit("network_change", before=network_state, after=current_network)
+        return current_network
+
     def run(self):
         known = {}
         foreground_signature = None
@@ -309,96 +355,39 @@ class ActivityTracker:
             last_process_poll = time.monotonic()
             if self.record_existing_processes:
                 for info in sorted(known.values(), key=lambda item: item.pid):
-                    self.recorder.emit(
-                        "process_existing", **self._process_fields(info)
-                    )
+                    self.recorder.emit("process_existing", **self._process_fields(info))
 
             while not self.stop_event.is_set():
                 loop_started = time.monotonic()
                 if loop_started - last_process_poll >= self.process_poll_seconds:
-                    current = self._processes(known)
-                    for pid, info in current.items():
-                        old = known.get(pid)
-                        if old is None or old.create_time != info.create_time:
-                            self.recorder.emit(
-                                "process_start", **self._process_fields(info)
-                            )
-                    for pid, info in known.items():
-                        cur = current.get(pid)
-                        if cur is None or cur.create_time != info.create_time:
-                            fields = self._process_fields(info)
-                            if info.create_time:
-                                fields["lifetime_seconds"] = max(
-                                    0, round(time.time() - info.create_time, 1)
-                                )
-                            self.recorder.emit("process_exit", **fields)
-                    known = current
+                    known = self._poll_process_changes(known)
                     last_process_poll = loop_started
 
-                foreground = self._foreground(known)
-                signature = (
-                    foreground.get("hwnd"),
-                    foreground.get("pid"),
-                    foreground.get("title"),
+                foreground_signature, last_foreground, last_heartbeat = self._poll_foreground(
+                    known, foreground_signature, last_foreground, last_heartbeat
                 )
-                if signature != foreground_signature:
-                    self.recorder.emit("foreground", **foreground)
-                    foreground_signature = signature
-                    last_foreground = foreground
-                    last_heartbeat = time.monotonic()
-                    if self.on_foreground_change and (foreground.get("exe") or foreground.get("process")):
-                        try:
-                            exe_val = foreground.get("exe") or foreground.get("process")
-                            proc_val = foreground.get("process") or foreground.get("exe")
-                            self.on_foreground_change(exe_val, proc_val, foreground.get("title"))
-                        except Exception:
-                            pass
 
                 idle_seconds = self._idle_seconds()
-                is_idle = (
-                    idle_seconds is not None
-                    and idle_seconds >= self.idle_threshold_seconds
-                )
+                is_idle = idle_seconds is not None and idle_seconds >= self.idle_threshold_seconds
                 if is_idle and not was_idle:
-                    self.recorder.emit(
-                        "idle_start",
-                        idle_seconds=idle_seconds,
-                        foreground=last_foreground,
-                    )
+                    self.recorder.emit("idle_start", idle_seconds=idle_seconds, foreground=last_foreground)
                 elif was_idle and not is_idle:
                     self.recorder.emit("idle_end", idle_seconds=idle_seconds)
                 was_idle = is_idle
 
                 now_monotonic = time.monotonic()
                 if now_monotonic - last_heartbeat >= self.heartbeat_seconds:
-                    self.recorder.emit(
-                        "heartbeat",
-                        idle_seconds=idle_seconds,
-                        foreground=last_foreground,
-                    )
+                    self.recorder.emit("heartbeat", idle_seconds=idle_seconds, foreground=last_foreground)
                     last_heartbeat = now_monotonic
 
                 if now_monotonic - last_network_poll >= self.network_poll_seconds:
-                    current_network = self._network_state()
-                    if network_state is None:
-                        self.recorder.emit("network_snapshot", interfaces=current_network)
-                    elif current_network != network_state:
-                        self.recorder.emit(
-                            "network_change",
-                            before=network_state,
-                            after=current_network,
-                        )
-                    network_state = current_network
+                    network_state = self._poll_network_state(network_state)
                     last_network_poll = now_monotonic
 
                 elapsed = time.monotonic() - loop_started
                 self.stop_event.wait(max(0.05, self.poll_seconds - elapsed))
         except Exception as error:
-            self.recorder.emit(
-                "tracker_error",
-                error_type=type(error).__name__,
-                error=str(error),
-            )
+            self.recorder.emit("tracker_error", error_type=type(error).__name__, error=str(error))
         finally:
             self.recorder.emit("tracker_stop")
             if getattr(self, "_close_on_exit", False):

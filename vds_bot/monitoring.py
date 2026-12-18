@@ -27,8 +27,8 @@ def _load_icons():
             try:
                 with open(p, "r", encoding="utf-8") as f:
                     return json.load(f)
-            except Exception:
-                pass
+            except (OSError, json.JSONDecodeError, ValueError) as exc:
+                LOG.debug("Could not load emoji icons from %s: %s", p, exc)
     return {}
 
 ICONS = _load_icons()

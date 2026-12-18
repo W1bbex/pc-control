@@ -169,7 +169,7 @@ WORKSPACE_STEPS = get_workspace_steps("happ")
 class WorkspaceRunner:
     """Service executing asynchronous workspace and gaming setup flows."""
 
-    def __init__(self, app):
+    def __init__(self, app) -> None:
         self.app = app
         self._workspace_start_lock = threading.Lock()
         self._dispatch_lock = threading.Lock()
@@ -266,8 +266,8 @@ class WorkspaceRunner:
                 LOG.exception("%s runner crashed unexpectedly", log_label)
                 try:
                     self._reset_flow_for_workspace(op_token=self._active_token)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    LOG.debug("Failed resetting flow after runner crash: %s", exc)
             finally:
                 with self._workspace_start_lock:
                     self._workspace_running = False

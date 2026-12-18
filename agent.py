@@ -207,7 +207,7 @@ class PCControlAgent(
             sys.exit(1)
         return telegram_token, telegram_user_id
 
-    def _init_runtime_state(self):
+    def _init_runtime_state(self) -> None:
         self.stop_event = threading.Event()
         self.boot_id = AGENT_BOOT_ID
         self.fast_watcher_thread = None

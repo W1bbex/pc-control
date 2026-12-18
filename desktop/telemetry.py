@@ -69,8 +69,8 @@ class TelemetryMixin:
                     ct = p.info.get("create_time")
                     if ct:
                         return max(0, int(time.time() - ct))
-        except Exception:
-            pass
+        except (psutil.Error, OSError) as exc:
+            LOG.debug("Explorer uptime probe failed: %s", exc)
         return max(0, int(time.time() - AGENT_START_TIME))
 
     @staticmethod
@@ -193,8 +193,8 @@ class TelemetryMixin:
             try:
                 pythoncom.CoInitialize()
                 co_init = True
-            except Exception:
-                pass
+            except Exception as exc:
+                LOG.debug("COM initialization skipped: %s", exc)
             from pycaw.pycaw import AudioUtilities
 
             endpoint = AudioUtilities.GetSpeakers().EndpointVolume
@@ -209,8 +209,8 @@ class TelemetryMixin:
             if co_init:
                 try:
                     pythoncom.CoUninitialize()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    LOG.debug("COM uninitialization failed: %s", exc)
 
     def set_volume(self, percent=None, mute=None, toggle=False):
         import pythoncom
@@ -221,8 +221,8 @@ class TelemetryMixin:
             try:
                 pythoncom.CoInitialize()
                 co_init = True
-            except Exception:
-                pass
+            except Exception as exc:
+                LOG.debug("COM initialization skipped: %s", exc)
             from pycaw.pycaw import AudioUtilities
 
             endpoint = AudioUtilities.GetSpeakers().EndpointVolume
@@ -249,8 +249,8 @@ class TelemetryMixin:
             if co_init:
                 try:
                     pythoncom.CoUninitialize()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    LOG.debug("COM uninitialization failed: %s", exc)
 
     def network_rates(self):
         return compute_network_rates(self, self._get_state_lock())

@@ -152,14 +152,98 @@ class AppEmojiManager:
         except Exception as e:
             LOG.error("Failed to save icon cache: %s", e)
 
+    def _upload_sticker_and_fetch_emoji_id(self, key: str, exe_name: str, png_bytes: bytes) -> tuple[str | None, bool]:
+        with self._get_sticker_set_lock():
+            try:
+                pack_name = self._resolve_pack_name()
+                files = {"sticker": (f"{key}.png", png_bytes, "image/png")}
+                stickers_data = {
+                    "sticker": "attach://sticker",
+                    "emoji_list": ["🪟"],
+                    "format": "static",
+                }
+                res = requests.post(
+                    f"https://api.telegram.org/bot{self.token}/addStickerToSet",
+                    data={
+                        "user_id": self.user_id,
+                        "name": pack_name,
+                        "sticker": json.dumps(stickers_data),
+                    },
+                    files=files,
+                    timeout=5,
+                )
+                data = res.json()
+                if not data.get("ok"):
+                    desc = data.get("description", "")
+                    if "STICKERSET_INVALID" in desc.upper() or "invalid sticker set name" in desc.lower():
+                        LOG.info("Sticker set invalid/missing, recreating set via createNewStickerSet...")
+                        c_res = requests.post(
+                            f"https://api.telegram.org/bot{self.token}/createNewStickerSet",
+                            data={
+                                "user_id": self.user_id,
+                                "name": pack_name,
+                                "title": "PC Control App Icons",
+                                "sticker_type": "custom_emoji",
+                                "stickers": json.dumps([stickers_data]),
+                            },
+                            files={"sticker": (f"{key}.png", png_bytes, "image/png")},
+                            timeout=5,
+                        )
+                        data = c_res.json()
+
+                    if not data.get("ok"):
+                        LOG.error("Failed adding sticker for %s: %s", exe_name, data)
+                        return None, True
+
+                set_res = requests.get(
+                    f"https://api.telegram.org/bot{self.token}/getStickerSet",
+                    params={"name": pack_name},
+                    timeout=5,
+                ).json()
+                result_obj = set_res.get("result") if isinstance(set_res, dict) else None
+                stickers = result_obj.get("stickers", []) if isinstance(result_obj, dict) else []
+                emoji_id = stickers[-1].get("custom_emoji_id") if stickers else None
+                return (emoji_id, False) if emoji_id else (None, True)
+            except Exception as e:
+                err_msg = str(e)
+                if self.token and self.token in err_msg:
+                    err_msg = err_msg.replace(self.token, "[REDACTED]")
+                LOG.warning("Exception adding emoji for %s (will negative cache for 60s): %s", exe_name, err_msg)
+                return None, True
+
+    def _persist_emoji_result(
+        self,
+        key: str,
+        exe_path: str,
+        exe_name: str,
+        epoch: int,
+        emoji_id: str | None,
+        should_negative_cache: bool,
+    ) -> str | None:
+        if emoji_id:
+            with self.upload_lock:
+                if getattr(self, "_cache_epoch", 0) == epoch:
+                    self.cache[key] = {
+                        "emoji_id": emoji_id,
+                        "exe_path": exe_path,
+                        "created_at": time.time(),
+                    }
+                    self._save_cache()
+            LOG.info("Successfully added custom emoji for %s: %s", exe_name, emoji_id)
+            return emoji_id
+
+        if should_negative_cache:
+            with self.upload_lock:
+                if getattr(self, "_cache_epoch", 0) == epoch:
+                    self.cache[key] = {"emoji_id": None, "failed_at": time.time()}
+                    self._save_cache()
+        return None
+
     def get_or_create_emoji_id(self, exe_path, exe_name):
         token = getattr(self, "token", None)
         user_id = getattr(self, "user_id", None)
-        if not token or not user_id:
-            return None
-
         key = (exe_name or "").lower()
-        if not key:
+        if not token or not user_id or not key:
             return None
         wait_event = None
         my_event = None
@@ -172,7 +256,6 @@ class AppEmojiManager:
                     return entry["emoji_id"]
                 if entry.get("failed_at") and (time.time() - entry["failed_at"] < 60.0):
                     return None
-
             if not exe_path:
                 return None
 
@@ -190,8 +273,6 @@ class AppEmojiManager:
                 entry = self.cache.get(key)
                 return entry.get("emoji_id") if isinstance(entry, dict) else None
 
-        emoji_id = None
-        should_negative_cache = False
         try:
             if not os.path.exists(exe_path):
                 return None
@@ -200,93 +281,11 @@ class AppEmojiManager:
             png_bytes = extract_app_icon_png(exe_path) if extract_app_icon_png is not None else None
             if not png_bytes:
                 LOG.warning("Could not extract icon for %s (%s)", exe_name, exe_path)
-                should_negative_cache = True
+                emoji_id, should_negative_cache = None, True
             else:
-                with self._get_sticker_set_lock():
-                    try:
-                        pack_name = self._resolve_pack_name()
-                        # Upload to Telegram Sticker Pack outside upload_lock
-                        files = {"sticker": (f"{key}.png", png_bytes, "image/png")}
-                        stickers_data = {
-                            "sticker": "attach://sticker",
-                            "emoji_list": ["🪟"],
-                            "format": "static"
-                        }
-                        res = requests.post(
-                            f"https://api.telegram.org/bot{self.token}/addStickerToSet",
-                            data={
-                                "user_id": self.user_id,
-                                "name": pack_name,
-                                "sticker": json.dumps(stickers_data)
-                            },
-                            files=files,
-                            timeout=5
-                        )
-                        data = res.json()
-                        if not data.get("ok"):
-                            desc = data.get("description", "")
-                            if ("STICKERSET_INVALID" in desc.upper()
-                                    or "invalid sticker set name" in desc.lower()):
-                                LOG.info("Sticker set invalid/missing, recreating set via createNewStickerSet...")
-                                c_res = requests.post(
-                                    f"https://api.telegram.org/bot{self.token}/createNewStickerSet",
-                                    data={
-                                        "user_id": self.user_id,
-                                        "name": pack_name,
-                                        "title": "PC Control App Icons",
-                                        "sticker_type": "custom_emoji",
-                                        "stickers": json.dumps([stickers_data])
-                                    },
-                                    files={"sticker": (f"{key}.png", png_bytes, "image/png")},
-                                    timeout=5
-                                )
-                                data = c_res.json()
+                emoji_id, should_negative_cache = self._upload_sticker_and_fetch_emoji_id(key, exe_name, png_bytes)
 
-                            if not data.get("ok"):
-                                LOG.error("Failed adding sticker for %s: %s", exe_name, data)
-                                should_negative_cache = True
-
-                        if not should_negative_cache:
-                            # Get sticker set to find newest custom_emoji_id
-                            set_res = requests.get(
-                                f"https://api.telegram.org/bot{self.token}/getStickerSet",
-                                params={"name": pack_name},
-                                timeout=5
-                            ).json()
-
-                            result_obj = set_res.get("result") if isinstance(set_res, dict) else None
-                            stickers = result_obj.get("stickers", []) if isinstance(result_obj, dict) else []
-                            if not stickers:
-                                should_negative_cache = True
-                            else:
-                                emoji_id = stickers[-1].get("custom_emoji_id")
-                                if not emoji_id:
-                                    should_negative_cache = True
-                    except Exception as e:
-                        err_msg = str(e)
-                        if self.token and self.token in err_msg:
-                            err_msg = err_msg.replace(self.token, "[REDACTED]")
-                        LOG.warning("Exception adding emoji for %s (will negative cache for 60s): %s", exe_name, err_msg)
-                        should_negative_cache = True
-
-            if emoji_id:
-                with self.upload_lock:
-                    if getattr(self, "_cache_epoch", 0) == epoch:
-                        self.cache[key] = {
-                            "emoji_id": emoji_id,
-                            "exe_path": exe_path,
-                            "created_at": time.time()
-                        }
-                        self._save_cache()
-                LOG.info("Successfully added custom emoji for %s: %s", exe_name, emoji_id)
-                return emoji_id
-
-            if should_negative_cache:
-                with self.upload_lock:
-                    if getattr(self, "_cache_epoch", 0) == epoch:
-                        self.cache[key] = {"emoji_id": None, "failed_at": time.time()}
-                        self._save_cache()
-            return None
+            return self._persist_emoji_result(key, exe_path, exe_name, epoch, emoji_id, should_negative_cache)
         finally:
             with self.upload_lock:
                 inflight = self._get_inflight()

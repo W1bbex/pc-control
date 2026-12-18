@@ -135,8 +135,8 @@ class VpnManagerMixin:
                     s.settimeout(min(1.5, timeout))
                     s.connect((host, port))
                     return True
-            except Exception:
-                pass
+            except OSError as exc:
+                LOG.debug("TCP probe to %s:%s failed: %s", host, port, exc)
         try:
             req = urllib.request.Request(
                 "http://www.google.com/generate_204",
@@ -145,8 +145,8 @@ class VpnManagerMixin:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 if resp.getcode() in (200, 204):
                     return True
-        except Exception:
-            pass
+        except Exception as exc:
+            LOG.debug("HTTP probe failed: %s", exc)
         return False
 
     @staticmethod
@@ -173,8 +173,8 @@ class VpnManagerMixin:
                 # Reaching Google server with status code proves TLS handshake completed
                 if e.code in (200, 204, 400, 401, 403, 404):
                     return True
-            except Exception:
-                pass
+            except Exception as exc:
+                LOG.debug("Google HTTPS probe to %s failed: %s", url, exc)
         return False
 
     @classmethod
@@ -394,8 +394,8 @@ class VpnManagerMixin:
             if conn is not None:
                 try:
                     conn.close()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    LOG.debug("Error closing SQLite connection: %s", exc)
 
     @staticmethod
     def _select_target_incy_server(servers, current_id, target_server_id):
@@ -530,8 +530,8 @@ class VpnManagerMixin:
                 if "antigravity" in (p.info["name"] or "").lower():
                     try:
                         p.kill()
-                    except Exception:
-                        pass
+                    except (psutil.Error, OSError) as exc:
+                        LOG.debug("Failed killing Antigravity pid %s: %s", p.info.get("pid"), exc)
 
     def _relaunch_antigravity_after_heal(self):
         restarted = False
