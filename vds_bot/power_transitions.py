@@ -1,12 +1,147 @@
-"""Timing and readiness rules for reboot and unlock transitions."""
+"""Timing, transition tables, and pure FSM decision rules for power/reboot/unlock flows."""
 
 import math
-from typing import Any, Optional, Tuple
+from typing import Any, Literal, Optional, Tuple
+
+from .power_state import PowerFlowStage, parse_flow_stage
 
 UNLOCK_ACK_TIMEOUT_SECONDS = 45.0
 MAX_UNLOCK_ATTEMPTS = 2
 GRACEFUL_SHUTDOWN_CLOCK_SKEW_SECONDS = 5.0
 LOGIN_READY_SESSIONS = {"login_screen", "locked"}
+
+ACTIVE_POWER_ON_BLOCKING_STAGES = frozenset(
+    {
+        PowerFlowStage.POWERING_ON,
+        PowerFlowStage.REBOOTING,
+        PowerFlowStage.UNLOCKING,
+        PowerFlowStage.WORKSPACE_RUNNING,
+        PowerFlowStage.WAITING_WORKSPACE_DECISION,
+    }
+)
+
+ALLOWED_STAGE_TRANSITIONS: dict[PowerFlowStage, frozenset[PowerFlowStage]] = {
+    PowerFlowStage.IDLE: frozenset(
+        {
+            PowerFlowStage.IDLE,
+            PowerFlowStage.POWERING_ON,
+            PowerFlowStage.REBOOTING,
+            PowerFlowStage.UNLOCKING,
+            PowerFlowStage.WORKSPACE_RUNNING,
+        }
+    ),
+    PowerFlowStage.POWERING_ON: frozenset(
+        {
+            PowerFlowStage.POWERING_ON,
+            PowerFlowStage.UNLOCKING,
+            PowerFlowStage.WAITING_WORKSPACE_DECISION,
+            PowerFlowStage.WORKSPACE_RUNNING,
+            PowerFlowStage.IDLE,
+        }
+    ),
+    PowerFlowStage.REBOOTING: frozenset(
+        {
+            PowerFlowStage.REBOOTING,
+            PowerFlowStage.UNLOCKING,
+            PowerFlowStage.IDLE,
+        }
+    ),
+    PowerFlowStage.UNLOCKING: frozenset(
+        {
+            PowerFlowStage.UNLOCKING,
+            PowerFlowStage.UNLOCK_FAILED,
+            PowerFlowStage.WAITING_WORKSPACE_DECISION,
+            PowerFlowStage.WORKSPACE_RUNNING,
+            PowerFlowStage.IDLE,
+        }
+    ),
+    PowerFlowStage.UNLOCK_FAILED: frozenset(
+        {
+            PowerFlowStage.UNLOCK_FAILED,
+            PowerFlowStage.UNLOCKING,
+            PowerFlowStage.WAITING_WORKSPACE_DECISION,
+            PowerFlowStage.WORKSPACE_RUNNING,
+            PowerFlowStage.IDLE,
+        }
+    ),
+    PowerFlowStage.WAITING_WORKSPACE_DECISION: frozenset(
+        {
+            PowerFlowStage.WAITING_WORKSPACE_DECISION,
+            PowerFlowStage.WORKSPACE_RUNNING,
+            PowerFlowStage.POWERING_ON,
+            PowerFlowStage.UNLOCKING,
+            PowerFlowStage.REBOOTING,
+            PowerFlowStage.IDLE,
+        }
+    ),
+    PowerFlowStage.WORKSPACE_RUNNING: frozenset(
+        {
+            PowerFlowStage.WORKSPACE_RUNNING,
+            PowerFlowStage.IDLE,
+        }
+    ),
+}
+
+
+def is_valid_stage_transition(from_stage: str, to_stage: str) -> bool:
+    """Return True when transitioning from from_stage to to_stage is permitted by the FSM."""
+    try:
+        src = parse_flow_stage(from_stage)
+        dst = parse_flow_stage(to_stage)
+    except ValueError:
+        return False
+    return dst in ALLOWED_STAGE_TRANSITIONS.get(src, frozenset())
+
+
+def can_start_power_on(
+    stage: str,
+    expires_at: float,
+    now: float,
+    *,
+    starting_power_on: bool,
+) -> Tuple[bool, bool]:
+    """Return (allowed, expired_waiting_reset) for starting a power-on flow."""
+    expired_waiting_reset = (
+        stage == PowerFlowStage.WAITING_WORKSPACE_DECISION
+        and expires_at > 0
+        and now > expires_at
+    )
+    effective_stage = PowerFlowStage.IDLE if expired_waiting_reset else stage
+    if starting_power_on or effective_stage in ACTIVE_POWER_ON_BLOCKING_STAGES:
+        return False, expired_waiting_reset
+    return True, expired_waiting_reset
+
+
+def decide_reboot_ack(result: Any, data: dict) -> Tuple[Literal["clear_cmd", "ignore", "fail"], Optional[str]]:
+    """Classify reboot ACK result into a pure FSM decision and optional failure reason."""
+    if result == "executed":
+        return "clear_cmd", None
+    if result in ("progress", "duplicate_ignored"):
+        return "ignore", None
+    err = data.get("error")
+    return "fail", str(err) if err else f"Ответ агента: {result}"
+
+
+def decide_graceful_shutdown(
+    stage: str,
+    created_at: float,
+    reboot_started_at: float,
+    parsed_ts: Optional[float],
+) -> Literal["noop", "ignore_stale", "mark_reboot_offline", "reset_flow"]:
+    """Decide how a live graceful_shutdown signal affects the current flow stage."""
+    if stage == PowerFlowStage.IDLE:
+        return "noop"
+    flow_started_at = max(float(created_at or 0.0), float(reboot_started_at or 0.0))
+    if is_stale_graceful_shutdown(parsed_ts, flow_started_at):
+        return "ignore_stale"
+    if stage == PowerFlowStage.REBOOTING:
+        return "mark_reboot_offline"
+    return "reset_flow"
+
+
+def is_flow_expired(stage: str, expires_at: float, now: float) -> bool:
+    """Return True when an active (non-IDLE) flow has exceeded its expiration timestamp."""
+    return stage != PowerFlowStage.IDLE and expires_at > 0 and now > expires_at
 
 
 def has_reboot_offline_signal(system_status, session, *, mqtt_online: bool = True):
@@ -33,6 +168,37 @@ def can_confirm_reboot(
     if was_offline or boot_id_changed:
         return session in LOGIN_READY_SESSIONS or session == "unlocked"
     return False
+
+
+def decide_reboot_session(
+    sys_status: str,
+    session: str,
+    *,
+    mqtt_online: bool,
+    was_offline: bool,
+    elapsed: float,
+    boot_id_changed: bool,
+    same_boot_id: bool,
+    reboot_with_unlock: bool,
+) -> Tuple[str, bool]:
+    """Return (decision, mark_offline) for session update while REBOOTING."""
+    offline_signal = has_reboot_offline_signal(sys_status, session, mqtt_online=mqtt_online)
+    effective_offline = was_offline or offline_signal
+    mark_offline = bool(offline_signal and not was_offline)
+    if offline_signal and sys_status == "offline":
+        return "wait", mark_offline
+    if not can_confirm_reboot(
+        sys_status,
+        session,
+        effective_offline,
+        elapsed,
+        boot_id_changed=boot_id_changed,
+        same_boot_id=same_boot_id,
+    ):
+        return "wait", mark_offline
+    if reboot_with_unlock:
+        return ("unlock_success" if session == "unlocked" else "reboot_unlock_wait"), mark_offline
+    return "reboot_done", mark_offline
 
 
 def unlock_ack_expired(sent_at, now):

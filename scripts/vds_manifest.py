@@ -24,6 +24,7 @@ VDS_MANIFEST_FILES: tuple[str, ...] = (
     "vds_bot/physical_button.py",
     "vds_bot/physical_ui.py",
     "vds_bot/player_manager.py",
+    "vds_bot/power_effects.py",
     "vds_bot/power_flow.py",
     "vds_bot/power_scheduler.py",
     "vds_bot/power_state.py",

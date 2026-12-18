@@ -305,3 +305,25 @@ def clear_persisted_flow_state(path: Path = FLOW_STATE_PATH) -> None:
             path.unlink(missing_ok=True)
     except OSError:
         LOG.warning("Failed to delete flow state at %s", path)
+
+
+@dataclass(frozen=True)
+class StartupRecoveryPlan:
+    """Pure decision describing how a persisted PowerFlowState should recover on startup."""
+
+    action: Literal["apply", "reset_expired", "reset_workspace_lost", "pause_unlock_failed"]
+    notify_unlock_interrupted: bool = False
+
+
+def plan_startup_recovery(state: PowerFlowState, now: float) -> StartupRecoveryPlan:
+    """Determine startup recovery action for a validated persisted PowerFlowState."""
+    if now > state.expires_at:
+        return StartupRecoveryPlan(action="reset_expired")
+    if state.stage == PowerFlowStage.WORKSPACE_RUNNING:
+        return StartupRecoveryPlan(action="reset_workspace_lost")
+    if state.stage == PowerFlowStage.UNLOCKING:
+        return StartupRecoveryPlan(
+            action="pause_unlock_failed",
+            notify_unlock_interrupted=bool(state.chat_id and state.message_id),
+        )
+    return StartupRecoveryPlan(action="apply")

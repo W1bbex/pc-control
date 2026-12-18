@@ -264,6 +264,24 @@ def get_shutdown_dispatched_text(source: str) -> str:
     return f"<b>🛑 Команда выключения отправлена {label}.</b>\n\nЖду ответ Windows…"
 
 
+def get_manual_unlock_in_flight_text() -> str:
+    return "<b>🔐 Разблокировка уже выполняется...</b>\n\nОжидаю подтверждения от Windows."
+
+
+def get_manual_unlock_waiting_text() -> str:
+    return (
+        "<b>🔐 Ожидаю экран входа Windows...</b>\n\n"
+        "Как только система сообщит о готовности к вводу, будет передан пароль."
+    )
+
+
+def get_reboot_unlock_waiting_text() -> str:
+    return (
+        "<b>ПК перезагрузился!</b>\n\n"
+        "Ожидаю готовность экрана входа Windows для ввода пароля..."
+    )
+
+
 def render_launch_card(
     ui: Any,
     *,
