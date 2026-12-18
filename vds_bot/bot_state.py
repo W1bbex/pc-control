@@ -95,6 +95,17 @@ def resolve_menu_view(data: str) -> Optional[str]:
     return None
 
 
+def get_app_state_lock(app: Any) -> threading.RLock:
+    """Return the app's state_lock, creating a reusable fallback lock if omitted in mocks."""
+    lock = getattr(app, "state_lock", None)
+    if lock is None:
+        lock = getattr(app, "_fallback_state_lock", None)
+        if lock is None:
+            lock = threading.RLock()
+            app._fallback_state_lock = lock
+    return lock
+
+
 @dataclass(frozen=True)
 class PendingActivityEntry:
     """Single in-flight desktop activity query tracked by the bot."""

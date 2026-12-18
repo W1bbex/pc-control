@@ -235,6 +235,35 @@ def get_activity_timeout_card(back_button_fn) -> Tuple[str, Dict[str, Any]]:
     return text, back_markup(back_button_fn, "menu")
 
 
+def get_console_timeout_text(command: Any) -> str:
+    cmd_short = html.escape(str(command)[:40])
+    return f"⏱ <b>Таймаут выполнения команды:</b>\n<code>{cmd_short}</code>\n\nАгент не прислал ответ за 60 секунд."
+
+
+def get_shutdown_confirmed_text() -> str:
+    return "<b>✅ ПК перестал отвечать после принятой команды выключения.</b>"
+
+
+def get_shutdown_schedule_save_error_text() -> str:
+    return (
+        "<b>❌ Не удалось сохранить таймер выключения.</b>\n\n"
+        "Ошибка записи <code>state.json</code> на диск — таймер не установлен."
+    )
+
+
+def get_shutdown_schedule_set_text(target_text: str) -> str:
+    safe_target = html.escape(target_text)
+    return (
+        f"<b>✅ Таймер установлен.</b>\n\n"
+        f"ПК выключится <b>{safe_target}</b>. Таймер сохранится после перезапуска бота."
+    )
+
+
+def get_shutdown_dispatched_text(source: str) -> str:
+    label = "по таймеру" if source == "schedule" else "вручную"
+    return f"<b>🛑 Команда выключения отправлена {label}.</b>\n\nЖду ответ Windows…"
+
+
 def render_launch_card(
     ui: Any,
     *,

@@ -1,113 +1,97 @@
 #!/usr/bin/env python3
-"""
-Power Scheduling and Lifecycle Watchdog Service for PC Control Bot.
-Handles delayed power-off countdowns, SHUTDOWN_OBSERVED confirmation loops, auto-LED cooling watchdog, and dashboard auto-refresh.
-"""
+"""Power Scheduling and Lifecycle Watchdog Service for PC Control Bot."""
 
-import html
 import logging
 import math
 import os
-import threading
 import time
 from datetime import datetime
 
-from .bot_state import (
-    CardLease,
-    capture_card_lease,
-    expire_pending_activity_with_leases,
-    is_card_owner,
-    pop_card_lease,
-    replace_card_message_id,
-    send_card_guarded,
+from .auto_led import _AUTO_LED_SEND_LOCK, is_pc_online_for_auto_led, sync_auto_led
+from .bot_state import get_app_state_lock
+from .dashboard_refresher import (
+    check_dashboard_auto_refresh as _check_dashboard_auto_refresh,
+)
+from .dashboard_refresher import (
+    is_user_in_telegram_on_pc as _is_user_in_telegram_on_pc,
+)
+from .pending_timeouts import (
+    SCREENSHOT_TIMEOUT_SECONDS,
+    collect_expired_pending_locked,
+    notify_timed_out_items,
 )
 from .power_ui import (
-    get_activity_timeout_card,
-    get_ag_timeout_card,
+    get_shutdown_confirmed_text,
+    get_shutdown_dispatched_text,
     get_shutdown_schedule_confirm_card,
+    get_shutdown_schedule_save_error_text,
+    get_shutdown_schedule_set_text,
     get_shutdown_timeout_card,
 )
 from .tz import MOSCOW
 
 LOG = logging.getLogger("pc-control-bot.scheduler")
 ALLOWED_USER_ID = int(os.environ.get("TELEGRAM_ALLOWED_USER_ID") or 0)
-SCREENSHOT_TIMEOUT_SECONDS = 35
 SHUTDOWN_CONFIRM_TIMEOUT_SECONDS = 120
 
-
-def get_app_state_lock(app):
-    """Return the app's state_lock, creating a reusable fallback lock if omitted in mocks."""
-    lock = getattr(app, "state_lock", None)
-    if lock is None:
-        lock = getattr(app, "_fallback_state_lock", None)
-        if lock is None:
-            lock = threading.RLock()
-            app._fallback_state_lock = lock
-    return lock
-
-
-def is_pc_online_for_auto_led(app, sys_status, desk_status, session):
-    """Single source of truth for whether the cooler Auto-LED should stay powered."""
-    pc_online = (
-        sys_status == "online"
-        or desk_status == "online"
-        or session in ("unlocked", "locked", "login_screen")
-    )
-    telem_age = None
-    monitoring = getattr(app, "monitoring", None)
-    if monitoring is not None and hasattr(monitoring, "telemetry_age"):
-        telem_age = monitoring.telemetry_age()
-        if isinstance(telem_age, (int, float)) and not isinstance(telem_age, bool) and telem_age > 45.0:
-            if not (sys_status == "online" and session in ("login_screen", "locked")):
-                pc_online = False
-    return pc_online, telem_age
-
-
-_AUTO_LED_SEND_LOCK = threading.Lock()
-
-
-def sync_auto_led(app, pc_online, esp_just_reconnected=False, force_off=False, source="Auto-LED", detail=""):
-    """Compute target Auto-LED state and publish MQTT command sequentially under _AUTO_LED_SEND_LOCK."""
-    mqtt_gw = getattr(app, "mqtt", None)
-    if not mqtt_gw or not hasattr(mqtt_gw, "publish_esp_action"):
-        return
-
-    with _AUTO_LED_SEND_LOCK:
-        with get_app_state_lock(app):
-            user_led_pref = getattr(app, "user_led_state", "on")
-            color = getattr(app, "user_led_color", None)
-            current_state = getattr(app, "last_auto_led_state", None)
-            desired_state = "off" if (force_off or user_led_pref == "off" or not pc_online) else "on"
-
-            if not esp_just_reconnected and not force_off and current_state == desired_state:
-                return
-
-            epoch = getattr(app, "_auto_led_seq", 0) + 1
-            app._auto_led_seq = epoch
-            if desired_state == "off":
-                action, value = "LED_OFF", None
-            elif color:
-                action, value = "LED_COLOR", color
-            else:
-                action, value = "LED_ON", None
-
-        published = mqtt_gw.publish_esp_action("LED_COLOR", value=value) if action == "LED_COLOR" else mqtt_gw.publish_esp_action(action)
-        if not published:
-            return
-
-        with get_app_state_lock(app):
-            if getattr(app, "_auto_led_seq", epoch) == epoch:
-                app.last_auto_led_state = desired_state
-
-        suffix = f" ({detail})" if detail else ""
-        LOG.info("%s: -> %s%s", source, action, suffix)
+__all__ = [
+    "ALLOWED_USER_ID",
+    "SCREENSHOT_TIMEOUT_SECONDS",
+    "SHUTDOWN_CONFIRM_TIMEOUT_SECONDS",
+    "_AUTO_LED_SEND_LOCK",
+    "PowerScheduler",
+    "get_app_state_lock",
+    "is_pc_online_for_auto_led",
+    "sync_auto_led",
+]
 
 
 class PowerScheduler:
-    """Service managing shutdown scheduling, timeouts, auto-refresh, and periodic watchdog ticks."""
+    """Service managing shutdown scheduling, confirmation loops, and periodic watchdog ticks."""
 
     def __init__(self, app):
         self.app = app
+
+    def _is_shutdown_criteria_met(self, p_started, telem_age, ack: bool) -> bool:
+        app = self.app
+        telem_absent = (
+            telem_age is None
+            or telem_age >= 20.0
+            or (p_started is not None and app.monitoring.latest_received_at < p_started)
+        )
+        both_offline = (
+            app.mqtt.system_status in ("offline", "stale", "unknown")
+            and app.mqtt.desktop_status in ("offline", "stale", "unknown")
+        )
+        return bool(ack and getattr(app.mqtt, "mqtt_online", False) and both_offline and telem_absent)
+
+    def _reset_shutdown_sustain_window(self, pending_id, s_offline) -> None:
+        app = self.app
+        with get_app_state_lock(app):
+            if (
+                pending_id
+                and app.pending_shutdown_cmd_id == pending_id
+                and app.shutdown_offline_detected_at == s_offline
+                and s_offline is not None
+            ):
+                LOG.info("Shutdown criteria broken, resetting sustain window")
+                app.shutdown_offline_detected_at = None
+
+    def _confirm_shutdown_observed_locked(self, pending_id, p_started, s_offline, now: float) -> bool:
+        app = self.app
+        with get_app_state_lock(app):
+            if (
+                not pending_id
+                or getattr(app, "pending_shutdown_cmd_id", None) != pending_id
+                or app.pending_shutdown_started_at != p_started
+                or not app.shutdown_acknowledged
+                or app.shutdown_offline_detected_at != s_offline
+            ):
+                return False
+            LOG.info("Shutdown criteria sustained for >= 20s. Confirming SHUTDOWN_OBSERVED.")
+            app.mqtt.health.set_shutdown_observed(ttl=3600.0, now=now)
+            self._clear_pending_shutdown_locked()
+        return True
 
     def check_shutdown_confirmation(self, now=None):
         app = self.app
@@ -123,26 +107,8 @@ class PowerScheduler:
             s_offline = getattr(app, "shutdown_offline_detected_at", None)
             ack = getattr(app, "shutdown_acknowledged", False)
 
-        telem_absent = (
-            telem_age is None
-            or telem_age >= 20.0
-            or (p_started is not None and app.monitoring.latest_received_at < p_started)
-        )
-        both_offline = (
-            app.mqtt.system_status in ("offline", "stale", "unknown")
-            and app.mqtt.desktop_status in ("offline", "stale", "unknown")
-        )
-
-        if not (ack and getattr(app.mqtt, "mqtt_online", False) and both_offline and telem_absent):
-            with app_lock:
-                if (
-                    pending_id
-                    and app.pending_shutdown_cmd_id == pending_id
-                    and app.shutdown_offline_detected_at == s_offline
-                    and s_offline is not None
-                ):
-                    LOG.info("Shutdown criteria broken, resetting sustain window")
-                    app.shutdown_offline_detected_at = None
+        if not self._is_shutdown_criteria_met(p_started, telem_age, ack):
+            self._reset_shutdown_sustain_window(pending_id, s_offline)
             return False
 
         if s_offline is None:
@@ -160,16 +126,8 @@ class PowerScheduler:
         if (now - float(s_offline)) < 20.0:
             return False
 
-        with app_lock:
-            if not pending_id or getattr(app, "pending_shutdown_cmd_id", None) != pending_id:
-                return False
-            if app.pending_shutdown_started_at != p_started or not app.shutdown_acknowledged:
-                return False
-            if app.shutdown_offline_detected_at != s_offline:
-                return False
-            LOG.info("Shutdown criteria sustained for >= 20s. Confirming SHUTDOWN_OBSERVED.")
-            app.mqtt.health.set_shutdown_observed(ttl=3600.0, now=now)
-            self._clear_pending_shutdown_locked()
+        if not self._confirm_shutdown_observed_locked(pending_id, p_started, s_offline, now):
+            return False
         app.save_state()
         return True
 
@@ -177,13 +135,9 @@ class PowerScheduler:
         app = self.app
         target_user = chat_id or getattr(app, "allowed_user_id", ALLOWED_USER_ID)
         try:
-            app.ui.send_message(
-                target_user,
-                "<b>✅ ПК перестал отвечать после принятой команды выключения.</b>",
-                reply_markup=app._main_menu_markup(),
-            )
-        except Exception as e:
-            LOG.warning("Failed to send shutdown confirmation message: %s", e)
+            app.ui.send_message(target_user, get_shutdown_confirmed_text(), reply_markup=app._main_menu_markup())
+        except Exception as exc:
+            LOG.warning("Failed to send shutdown confirmation message: %s", exc)
 
     def show_shutdown_schedule_confirmation(self, chat_id, target, message_id=None):
         app = self.app
@@ -204,6 +158,7 @@ class PowerScheduler:
         if target_ts <= time.time():
             app.ui.send_message(chat_id, "❌ Это время уже прошло. Выбери новое.", reply_markup=app.ui.shutdown_menu_markup(), message_id=message_id)
             return False
+
         app_lock = get_app_state_lock(app)
         with app_lock:
             prev_ts = getattr(app, "scheduled_shutdown_ts", None)
@@ -214,8 +169,8 @@ class PowerScheduler:
             app.shutdown_candidate_ts = None
             app.last_schedule_attempt_at = 0.0
             app._scheduled_shutdown_seq = new_seq
-        saved = app.save_state()
-        if saved is False:
+
+        if app.save_state() is False:
             with app_lock:
                 if getattr(app, "_scheduled_shutdown_seq", 0) == new_seq:
                     app.scheduled_shutdown_ts = prev_ts
@@ -225,16 +180,16 @@ class PowerScheduler:
                 current_ts = getattr(app, "scheduled_shutdown_ts", None)
             app.ui.send_message(
                 chat_id,
-                "<b>❌ Не удалось сохранить таймер выключения.</b>\n\n"
-                "Ошибка записи <code>state.json</code> на диск — таймер не установлен.",
+                get_shutdown_schedule_save_error_text(),
                 reply_markup=app.ui.shutdown_menu_markup(current_ts),
                 message_id=message_id,
             )
             return False
+
         target_text = datetime.fromtimestamp(target_ts, MOSCOW).strftime("%d.%m.%Y в %H:%M МСК")
         app.ui.send_message(
             chat_id,
-            f"<b>✅ Таймер установлен.</b>\n\nПК выключится <b>{target_text}</b>. Таймер сохранится после перезапуска бота.",
+            get_shutdown_schedule_set_text(target_text),
             reply_markup=app.ui.shutdown_menu_markup(app.scheduled_shutdown_ts),
             message_id=message_id,
         )
@@ -275,8 +230,7 @@ class PowerScheduler:
         app = self.app
         now = time.time() if now is None else float(now)
         back_markup = {"inline_keyboard": [app.ui.back_button("power_menu")]}
-        app_lock = get_app_state_lock(app)
-        with app_lock:
+        with get_app_state_lock(app):
             if not self._matches_expected_schedule(source, expected_schedule):
                 return False
             already_pending = bool(getattr(app, "pending_shutdown_cmd_id", None))
@@ -291,90 +245,94 @@ class PowerScheduler:
         if not self._dispatch_shutdown_command(publish_target, chat_id, source, now, message_id, expected_schedule, back_markup):
             return False
 
-        label = "по таймеру" if source == "schedule" else "вручную"
-        app.ui.send_message(
-            chat_id,
-            f"<b>🛑 Команда выключения отправлена {label}.</b>\n\nЖду ответ Windows…",
-            reply_markup=back_markup,
-            message_id=message_id,
-        )
+        app.ui.send_message(chat_id, get_shutdown_dispatched_text(source), reply_markup=back_markup, message_id=message_id)
         return True
 
-    def _dispatch_shutdown_command(self, publish_target, chat_id, source, now, message_id, expected_schedule, back_markup):
+    def _set_pending_shutdown_locked(self, cmd_id: str, now: float, source: str, expected_schedule) -> None:
+        app = self.app
+        app.pending_shutdown_cmd_id = cmd_id
+        app.pending_shutdown_started_at = now
+        app.shutdown_acknowledged = False
+        app.shutdown_offline_detected_at = None
+        if source == "schedule" and expected_schedule is not None:
+            app.scheduled_shutdown_ts = None
+            app._scheduled_shutdown_seq = int(expected_schedule[1]) + 1
+
+    def _notify_shutdown_publish_failure(self, chat_id, message_id, back_markup, *, queued_text: str) -> None:
+        app = self.app
+        uncertain = getattr(app.mqtt, "last_publish_outcome", "rejected") == "queued_uncertain"
+        msg = queued_text if uncertain else "❌ MQTT недоступен. Выключение не отправлено."
+        app.ui.send_message(chat_id, msg, reply_markup=back_markup, message_id=message_id)
+
+    def _dispatch_shutdown_with_id(self, publish_target, chat_id, source, now, message_id, expected_schedule, back_markup) -> bool:
         app = self.app
         app_lock = get_app_state_lock(app)
-        gen_id = getattr(type(app.mqtt), "generate_command_id", None)
-        if callable(gen_id):
-            cmd_id = app.mqtt.generate_command_id("sys" if publish_target == "system" else "desk")
-            with app_lock:
-                if not self._matches_expected_schedule(source, expected_schedule):
-                    return False
-                if getattr(app, "pending_shutdown_cmd_id", None):
-                    already_pending = True
-                else:
-                    already_pending = False
-                    app.pending_shutdown_cmd_id = cmd_id
-                    app.pending_shutdown_started_at = now
-                    app.shutdown_acknowledged = False
-                    app.shutdown_offline_detected_at = None
-                    if source == "schedule" and expected_schedule is not None:
-                        app.scheduled_shutdown_ts = None
-                        app._scheduled_shutdown_seq = int(expected_schedule[1]) + 1
-            if already_pending:
-                app.ui.send_message(chat_id, "⏳ Команда выключения уже отправлена. Ожидаю подтверждение.", reply_markup=back_markup, message_id=message_id)
+        cmd_id = app.mqtt.generate_command_id("sys" if publish_target == "system" else "desk")
+        with app_lock:
+            if not self._matches_expected_schedule(source, expected_schedule):
                 return False
-            if not self._publish_shutdown(publish_target, command_id=cmd_id):
-                uncertain = getattr(app.mqtt, "last_publish_outcome", "rejected") == "queued_uncertain"
-                if uncertain:
-                    app.save_state()
-                    app.ui.send_message(
-                        chat_id,
-                        "⚠️ Связь с MQTT нестабильна — команда выключения поставлена в очередь и может дойти до истечения срока. Ожидаю подтверждение.",
-                        reply_markup=back_markup,
-                        message_id=message_id,
-                    )
-                    return False
+            already_pending = bool(getattr(app, "pending_shutdown_cmd_id", None))
+            if not already_pending:
+                self._set_pending_shutdown_locked(cmd_id, now, source, expected_schedule)
+        if already_pending:
+            app.ui.send_message(chat_id, "⏳ Команда выключения уже отправлена. Ожидаю подтверждение.", reply_markup=back_markup, message_id=message_id)
+            return False
+
+        if not self._publish_shutdown(publish_target, command_id=cmd_id):
+            uncertain = getattr(app.mqtt, "last_publish_outcome", "rejected") == "queued_uncertain"
+            if not uncertain:
                 with app_lock:
                     if getattr(app, "pending_shutdown_cmd_id", None) == cmd_id:
                         self._clear_pending_shutdown_locked()
-                app.save_state()
-                app.ui.send_message(chat_id, "❌ MQTT недоступен. Выключение не отправлено.", reply_markup=back_markup, message_id=message_id)
-                return False
-            if hasattr(app.mqtt, "publish_esp_action"):
-                app.mqtt.publish_esp_action("LED_OFF")
-            with app_lock:
-                should_save = getattr(app, "pending_shutdown_cmd_id", None) == cmd_id
-            if should_save:
-                app.save_state()
-            return True
+            app.save_state()
+            self._notify_shutdown_publish_failure(
+                chat_id,
+                message_id,
+                back_markup,
+                queued_text="⚠️ Связь с MQTT нестабильна — команда выключения поставлена в очередь и может дойти до истечения срока. Ожидаю подтверждение.",
+            )
+            return False
 
+        if hasattr(app.mqtt, "publish_esp_action"):
+            app.mqtt.publish_esp_action("LED_OFF")
+        with app_lock:
+            should_save = getattr(app, "pending_shutdown_cmd_id", None) == cmd_id
+        if should_save:
+            app.save_state()
+        return True
+
+    def _dispatch_shutdown_legacy(self, publish_target, chat_id, source, now, message_id, expected_schedule, back_markup) -> bool:
+        app = self.app
+        app_lock = get_app_state_lock(app)
         with app_lock:
             if not self._matches_expected_schedule(source, expected_schedule):
                 return False
             if source == "schedule" and expected_schedule is not None:
                 app.scheduled_shutdown_ts = None
                 app._scheduled_shutdown_seq = int(expected_schedule[1]) + 1
+
         cmd_id = self._publish_shutdown(publish_target)
         if not cmd_id:
-            if getattr(app.mqtt, "last_publish_outcome", "rejected") == "queued_uncertain":
-                app.ui.send_message(
-                    chat_id,
-                    "⚠️ Связь с MQTT нестабильна — команда выключения поставлена в очередь.",
-                    reply_markup=back_markup,
-                    message_id=message_id,
-                )
-                return False
-            app.ui.send_message(chat_id, "❌ MQTT недоступен. Выключение не отправлено.", reply_markup=back_markup, message_id=message_id)
+            self._notify_shutdown_publish_failure(
+                chat_id,
+                message_id,
+                back_markup,
+                queued_text="⚠️ Связь с MQTT нестабильна — команда выключения поставлена в очередь.",
+            )
             return False
+
         if hasattr(app.mqtt, "publish_esp_action"):
             app.mqtt.publish_esp_action("LED_OFF")
         with app_lock:
-            app.pending_shutdown_cmd_id = cmd_id
-            app.pending_shutdown_started_at = now
-            app.shutdown_acknowledged = False
-            app.shutdown_offline_detected_at = None
+            self._set_pending_shutdown_locked(cmd_id, now, source="manual", expected_schedule=None)
         app.save_state()
         return True
+
+    def _dispatch_shutdown_command(self, publish_target, chat_id, source, now, message_id, expected_schedule, back_markup):
+        gen_id = getattr(type(self.app.mqtt), "generate_command_id", None)
+        if callable(gen_id):
+            return self._dispatch_shutdown_with_id(publish_target, chat_id, source, now, message_id, expected_schedule, back_markup)
+        return self._dispatch_shutdown_legacy(publish_target, chat_id, source, now, message_id, expected_schedule, back_markup)
 
     def _publish_shutdown(self, target, **kwargs):
         try:
@@ -398,196 +356,21 @@ class PowerScheduler:
         app.save_state()
 
     def is_user_in_telegram_on_pc(self):
-        app = self.app
-        session = getattr(app.mqtt, "system_session", "")
-        if session in ("locked", "login_screen"):
-            return False
-        desk_status = getattr(app.mqtt, "desktop_status", None)
-        if session != "unlocked" and desk_status != "online":
-            return False
-        age = app.monitoring.telemetry_age()
-        if age is None or age > 30.0:
-            return False
-        telemetry = app.monitoring.latest_telemetry or {}
-        active_app = (telemetry.get("active_application") or "").lower()
-        telegram_clients = ("telegram", "ayugram", "kotatogram", "64gram", "unigram")
-        if not any(client in active_app for client in telegram_clients):
-            return False
-        idle = telemetry.get("idle_seconds")
-        return not (idle is not None and idle > 300)
+        return _is_user_in_telegram_on_pc(self.app)
 
     def check_dashboard_auto_refresh(self, now):
-        app = self.app
-        app_lock = get_app_state_lock(app)
-        with app_lock:
-            initial_lease = capture_card_lease(app, view="main")
-            if not initial_lease.message_id or not is_card_owner(app, initial_lease):
-                return
-        if not self.is_user_in_telegram_on_pc():
-            return
-
-        telemetry = app.monitoring.latest_telemetry
-        if not isinstance(telemetry, dict):
-            telemetry = {}
-        in_pc_control = bool(telemetry.get("in_pc_control_chat") is True)
-        if not in_pc_control:
-            active_title = str(telemetry.get("active_window_title") or "").lower()
-            bot_username = os.getenv("TELEGRAM_BOT_USERNAME", "").strip().lstrip("@").lower()
-            in_pc_control = "pc control" in active_title or (bool(bot_username) and bot_username in active_title)
-
-        refresh_interval = 5.0 if in_pc_control else 10.0
-        with app_lock:
-            if now - getattr(app, "last_dashboard_auto_refresh", 0.0) < refresh_interval:
-                return
-            if getattr(app, "_dashboard_refresh_in_flight", False):
-                return
-            app.last_dashboard_auto_refresh = now
-            app._dashboard_refresh_in_flight = True
-
-        def _send_refresh():
-            try:
-                with app_lock:
-                    lease = capture_card_lease(app, view="main")
-                    expected_mid = lease.message_id
-                    if not expected_mid or not is_card_owner(app, lease):
-                        return
-
-                target_user = getattr(app, "allowed_user_id", ALLOWED_USER_ID)
-                text = app.monitoring.dashboard_text(getattr(app, "latest_media_state", None) or getattr(app.mqtt, "last_media_state", {}))
-                markup = app._main_menu_markup()
-                res = send_card_guarded(
-                    app,
-                    target_user,
-                    text,
-                    lease=lease,
-                    lock=app_lock,
-                    reply_markup=markup,
-                    message_id=expected_mid,
-                )
-                if isinstance(res, dict) and res.get("message_id") and not res.get("not_modified"):
-                    new_mid = res["message_id"]
-                    if new_mid != expected_mid:
-                        with app_lock:
-                            updated = replace_card_message_id(app, lease, new_mid)
-                        if updated:
-                            app.save_state()
-                elif not res:
-                    LOG.debug("Auto-refresh of main menu message %s returned None", expected_mid)
-            except Exception:
-                LOG.exception("Failed to auto-refresh main menu")
-            finally:
-                with app_lock:
-                    app._dashboard_refresh_in_flight = False
-
-        executor = getattr(app, "_executor", None)
-        if executor is not None and getattr(app, "async_dispatch", False):
-            try:
-                executor.submit(_send_refresh)
-            except Exception:
-                with app_lock:
-                    app._dashboard_refresh_in_flight = False
-        else:
-            _send_refresh()
+        _check_dashboard_auto_refresh(
+            self.app,
+            now,
+            allowed_user_id=ALLOWED_USER_ID,
+            is_in_telegram_fn=self.is_user_in_telegram_on_pc,
+        )
 
     def _collect_expired_pending_locked(self, now):
-        app = self.app
-        timed_out_screenshots = []
-        for cmd_id, pending in list(getattr(app, "pending_screenshots", {}).items()):
-            if now - pending.get("requested_at", 0) >= SCREENSHOT_TIMEOUT_SECONDS:
-                app.pending_screenshots.pop(cmd_id, None)
-                timed_out_screenshots.append(pending)
-
-        timed_out_console = []
-        for cmd_id, pending in list(getattr(app, "pending_console_cmds", {}).items()):
-            started_at = pending.get("started_at", now) if isinstance(pending, dict) else now
-            if now - started_at >= 60.0:
-                app.pending_console_cmds.pop(cmd_id, None)
-                timed_out_console.append(pending)
-
-        pending_telem = getattr(app, "pending_telemetry_cmd_ids", {})
-        pending_ag = getattr(app, "pending_antigravity_cmd_ids", {})
-        cmd_timestamps = getattr(app, "pending_cmd_timestamps", {})
-        cmd_deadlines = getattr(app, "pending_cmd_deadlines", {})
-        pending_telem.pop(None, None)
-        pending_ag.pop(None, None)
-
-        timed_out_ag = []
-        for cmd_id, ts in list(cmd_timestamps.items()):
-            custom_deadline = cmd_deadlines.get(cmd_id)
-            is_expired = now >= float(custom_deadline) if custom_deadline is not None else (now - float(ts) >= 60.0)
-            if is_expired:
-                cmd_timestamps.pop(cmd_id, None)
-                cmd_deadlines.pop(cmd_id, None)
-                pending_telem.pop(cmd_id, None)
-                getattr(app, "pending_telemetry_views", {}).pop(cmd_id, None)
-                lease = pop_card_lease(app, cmd_id)
-                ag_pending = pending_ag.pop(cmd_id, None)
-                if ag_pending and (lease is None or is_card_owner(app, lease)):
-                    if isinstance(ag_pending, tuple) and len(ag_pending) == 3:
-                        timed_out_ag.append((*ag_pending, lease))
-                    else:
-                        timed_out_ag.append(ag_pending)
-
-        timed_out_activity = expire_pending_activity_with_leases(app, now, ttl=15.0)
-
-        return timed_out_screenshots, timed_out_console, timed_out_ag, timed_out_activity
+        return collect_expired_pending_locked(self.app, now)
 
     def _notify_timed_out_items(self, timed_out_screenshots, timed_out_console, timed_out_ag, timed_out_activity):
-        app = self.app
-        for pending in timed_out_screenshots:
-            chat_id = pending.get("chat_id") if isinstance(pending, dict) else None
-            if chat_id:
-                try:
-                    app.ui.send_message(chat_id, "❌ Скриншот не получен за 35 секунд. Попробуй ещё раз.")
-                except Exception as exc:
-                    LOG.debug("Screenshot timeout notify failed: %s", exc)
-
-        for pending in timed_out_console:
-            if isinstance(pending, dict) and pending.get("chat_id"):
-                cmd_short = html.escape(str(pending.get("command", ""))[:40])
-                fail_text = f"⏱ <b>Таймаут выполнения команды:</b>\n<code>{cmd_short}</code>\n\nАгент не прислал ответ за 60 секунд."
-                try:
-                    app.ui.send_message(pending["chat_id"], fail_text, message_id=pending.get("message_id"))
-                except Exception as exc:
-                    LOG.debug("Console timeout notify failed: %s", exc)
-
-        app_lock = get_app_state_lock(app)
-        for ag_item in timed_out_ag:
-            if isinstance(ag_item, tuple) and len(ag_item) >= 3:
-                c_id, m_id, act = ag_item[:3]
-                ag_lease = ag_item[3] if len(ag_item) >= 4 and isinstance(ag_item[3], CardLease) else None
-                try:
-                    text, markup = get_ag_timeout_card(act, bool(m_id), app.ui.back_button)
-                    send_card_guarded(
-                        app,
-                        c_id,
-                        text,
-                        lease=ag_lease,
-                        lock=app_lock,
-                        reply_markup=markup,
-                        message_id=m_id,
-                    )
-                except Exception as exc:
-                    LOG.debug("Antigravity timeout notify failed: %s", exc)
-
-        for act_item in (timed_out_activity or []):
-            if isinstance(act_item, tuple) and len(act_item) >= 3:
-                act_chat, act_msg, act_lease = act_item[0], act_item[1], act_item[2]
-            else:
-                act_chat, act_msg, act_lease = act_item[0], act_item[1], None
-            try:
-                text, markup = get_activity_timeout_card(app.ui.back_button)
-                send_card_guarded(
-                    app,
-                    act_chat,
-                    text,
-                    lease=act_lease,
-                    lock=app_lock,
-                    reply_markup=markup,
-                    message_id=act_msg,
-                )
-            except Exception:
-                LOG.exception("Failed to send activity timeout notification")
+        notify_timed_out_items(self.app, timed_out_screenshots, timed_out_console, timed_out_ag, timed_out_activity)
 
     def _evaluate_scheduled_shutdown(self, now, target_user, sched_ts, sched_seq):
         app = self.app
@@ -617,21 +400,65 @@ class PowerScheduler:
                     app._scheduled_shutdown_seq = sched_seq + 1
             app.save_state()
 
+    def _tick_power_flow(self, now: float) -> None:
+        app = self.app
+        if not hasattr(app, "power_flow"):
+            return
+        try:
+            if hasattr(app.power_flow, "tick"):
+                app.power_flow.tick(now)
+            elif hasattr(app.power_flow, "check_timeout"):
+                app.power_flow.check_timeout(now)
+        except Exception:
+            LOG.exception("power_flow.tick failed in scheduler_tick")
+
+    def _collect_tick_snapshot_locked(self, now: float):
+        app = self.app
+        expired_items = self._collect_expired_pending_locked(now)
+        p_cmd = getattr(app, "pending_shutdown_cmd_id", None)
+        p_started = getattr(app, "pending_shutdown_started_at", None)
+        sched_ts = getattr(app, "scheduled_shutdown_ts", None)
+        sched_seq = getattr(app, "_scheduled_shutdown_seq", 0)
+        last_attempt = getattr(app, "last_schedule_attempt_at", 0.0)
+        schedule_action = None
+        if sched_ts and now >= sched_ts:
+            if now - sched_ts > 600.0:
+                LOG.info("Discarding stale scheduled shutdown (scheduled_at=%s, now=%s)", sched_ts, now)
+                app.scheduled_shutdown_ts = None
+                app._scheduled_shutdown_seq = sched_seq + 1
+                schedule_action = "save_stale"
+            elif now - last_attempt >= 15:
+                app.last_schedule_attempt_at = now
+                schedule_action = "evaluate"
+        return expired_items, p_cmd, p_started, sched_ts, sched_seq, schedule_action
+
+    def _tick_pending_shutdown(self, now: float, p_cmd, p_started) -> tuple[bool, bool | None]:
+        if not (p_cmd and p_started):
+            return False, None
+        if self.check_shutdown_confirmation(now):
+            return True, None
+        if now - float(p_started) < SHUTDOWN_CONFIRM_TIMEOUT_SECONDS:
+            return False, None
+
+        app = self.app
+        timeout_acknowledged = None
+        cleared_timeout = False
+        with get_app_state_lock(app):
+            if getattr(app, "pending_shutdown_cmd_id", None) == p_cmd:
+                timeout_acknowledged = getattr(app, "shutdown_acknowledged", False)
+                self._clear_pending_shutdown_locked()
+                cleared_timeout = True
+        if cleared_timeout:
+            app.save_state()
+        return False, timeout_acknowledged
+
     def scheduler_tick(self, now=None):
         app = self.app
         now = time.time() if now is None else float(now)
         target_user = getattr(app, "allowed_user_id", ALLOWED_USER_ID)
 
         self.check_dashboard_auto_refresh(now)
-
-        if hasattr(app, "power_flow"):
-            try:
-                if hasattr(app.power_flow, "tick"):
-                    app.power_flow.tick(now)
-                elif hasattr(app.power_flow, "check_timeout"):
-                    app.power_flow.check_timeout(now)
-            except Exception:
-                LOG.exception("power_flow.tick failed in scheduler_tick")
+        self._tick_power_flow(now)
 
         sys_status = getattr(app.mqtt, "system_status", "unknown")
         desk_status = getattr(app.mqtt, "desktop_status", "unknown")
@@ -639,40 +466,10 @@ class PowerScheduler:
         watchdog_pc_online, telem_age = is_pc_online_for_auto_led(app, sys_status, desk_status, sys_session)
         sync_auto_led(app, watchdog_pc_online, source="Auto-LED Watchdog", detail=f"telem_age={telem_age}")
 
-        app_lock = get_app_state_lock(app)
-        with app_lock:
-            expired_items = self._collect_expired_pending_locked(now)
-            p_cmd = getattr(app, "pending_shutdown_cmd_id", None)
-            p_started = getattr(app, "pending_shutdown_started_at", None)
-            sched_ts = getattr(app, "scheduled_shutdown_ts", None)
-            sched_seq = getattr(app, "_scheduled_shutdown_seq", 0)
-            last_attempt = getattr(app, "last_schedule_attempt_at", 0.0)
-            schedule_action = None
-            if sched_ts and now >= sched_ts:
-                if now - sched_ts > 600.0:
-                    LOG.info("Discarding stale scheduled shutdown (scheduled_at=%s, now=%s)", sched_ts, now)
-                    app.scheduled_shutdown_ts = None
-                    app._scheduled_shutdown_seq = sched_seq + 1
-                    schedule_action = "save_stale"
-                elif now - last_attempt >= 15:
-                    app.last_schedule_attempt_at = now
-                    schedule_action = "evaluate"
+        with get_app_state_lock(app):
+            expired_items, p_cmd, p_started, sched_ts, sched_seq, schedule_action = self._collect_tick_snapshot_locked(now)
 
-        shutdown_confirmed_notify = False
-        shutdown_timeout_acknowledged = None
-        if p_cmd and p_started:
-            if self.check_shutdown_confirmation(now):
-                shutdown_confirmed_notify = True
-            elif now - float(p_started) >= SHUTDOWN_CONFIRM_TIMEOUT_SECONDS:
-                cleared_timeout = False
-                with app_lock:
-                    if getattr(app, "pending_shutdown_cmd_id", None) == p_cmd:
-                        shutdown_timeout_acknowledged = getattr(app, "shutdown_acknowledged", False)
-                        self._clear_pending_shutdown_locked()
-                        cleared_timeout = True
-                if cleared_timeout:
-                    app.save_state()
-
+        shutdown_confirmed_notify, shutdown_timeout_acknowledged = self._tick_pending_shutdown(now, p_cmd, p_started)
         self._notify_timed_out_items(*expired_items)
 
         if shutdown_confirmed_notify:
