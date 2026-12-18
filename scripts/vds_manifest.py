@@ -6,6 +6,7 @@ from __future__ import annotations
 VDS_MANIFEST_FILES: tuple[str, ...] = (
     "vds_bot/__init__.py",
     "vds_bot/action_helpers.py",
+    "vds_bot/antigravity_ack.py",
     "vds_bot/antigravity_ui.py",
     "vds_bot/auto_led.py",
     "vds_bot/bot.py",
@@ -18,6 +19,7 @@ VDS_MANIFEST_FILES: tuple[str, ...] = (
     "vds_bot/monitoring.py",
     "vds_bot/mqtt_dispatcher.py",
     "vds_bot/mqtt_gateway.py",
+    "vds_bot/mqtt_notifications.py",
     "vds_bot/pending_timeouts.py",
     "vds_bot/physical_button.py",
     "vds_bot/physical_ui.py",
