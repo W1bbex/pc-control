@@ -439,3 +439,35 @@ def test_deploy_vds_unique_stage_dir_and_rollback_on_post_check_ssh_timeout(caps
         with pytest.raises(RuntimeError, match="post-check"):
             deploy_vds.deploy_and_verify("20261207-040000", "/opt/pc-control-bot/releases/20261207-040000")
     mock_rb.assert_called_once_with(target_release="20261206-050000")
+
+
+def test_deploy_and_verify_confirms_mqtt_subscribed_log(capsys):
+    def run_with_journal(journal_text):
+        def fake_ssh(cmd, **_kwargs):
+            if "current_release" in cmd and "set -e" not in cmd:
+                return MagicMock(stdout="20261206-050000\n", stderr="")
+            if "DEPLOY_START_TS=" in cmd:
+                return MagicMock(stdout="DEPLOY_START_TS=1700000000\n", stderr="")
+            if "systemctl is-active" in cmd:
+                return MagicMock(stdout="active\n", stderr="")
+            if "journalctl" in cmd:
+                return MagicMock(stdout=journal_text, stderr="")
+            return MagicMock(stdout="", stderr="")
+
+        with patch.object(deploy_vds, "run_ssh", side_effect=fake_ssh), \
+             patch.object(deploy_vds.time, "sleep"):
+            deploy_vds.deploy_and_verify("20261218-050457", "/opt/pc-control-bot/releases/20261218-050457")
+        return capsys.readouterr().out
+
+    out_subscribed = run_with_journal(
+        "INFO pc-control-bot.mqtt_gateway MQTT connected, awaiting SUBACK (mid=1)\n"
+        "INFO pc-control-bot.mqtt_gateway MQTT connected and subscribed successfully\n"
+    )
+    assert "[SUCCESS] Release 20261218-050457 successfully deployed and verified!" in out_subscribed
+    assert "[WARN]" not in out_subscribed
+
+    out_pending = run_with_journal(
+        "INFO pc-control-bot.mqtt_gateway MQTT connected, awaiting SUBACK (mid=1)\n"
+    )
+    assert "[WARN] Release 20261218-050457" in out_pending
+    assert "[SUCCESS]" not in out_pending

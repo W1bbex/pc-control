@@ -475,7 +475,13 @@ def deploy_and_verify(release_tag, remote_release_dir, expected_manifest=None):
                 rollback_to_previous(target_release=prev_tag or None)
                 raise RuntimeError("Deployment failed post-check: Traceback detected in service logs")
 
-            if "MQTT connected successfully" in recent_logs:
+            if any(
+                marker in recent_logs
+                for marker in (
+                    "MQTT connected and subscribed successfully",
+                    "MQTT connected successfully",
+                )
+            ):
                 mqtt_ready = True
     except Exception as check_err:
         if rolled_back:
