@@ -78,8 +78,8 @@ class AgentEmulator:
         if hasattr(self.client, "_sock") and self.client._sock:
             try:
                 self.client._sock.close()
-            except Exception:
-                pass
+            except OSError as exc:
+                LOG.debug("Smoke client socket close failed: %s", exc)
         self.client.loop_stop()
 
     def publish_status(self, payload):

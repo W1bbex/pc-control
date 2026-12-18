@@ -54,12 +54,12 @@ class ActivityDB:
             if self._conn is not None:
                 try:
                     self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
-                except Exception:
-                    pass
+                except sqlite3.Error as exc:
+                    LOG.debug("WAL checkpoint on close skipped: %s", exc)
                 try:
                     self._conn.close()
-                except Exception:
-                    pass
+                except sqlite3.Error as exc:
+                    LOG.debug("SQLite close failed: %s", exc)
                 self._conn = None
 
     def __del__(self) -> None:
@@ -68,7 +68,8 @@ class ActivityDB:
         if conn is not None:
             try:
                 conn.close()
-            except Exception:
+            except sqlite3.Error:
+                # Interpreter teardown may already have closed logging handlers.
                 pass
 
     def _init_db(self) -> None:

@@ -185,8 +185,8 @@ def _hicon_to_image(hicon, size=None):
         if extrema[1] == 0:
             r, g, b, _ = img.split()
             img = Image.merge('RGBA', (r, g, b, Image.new('L', (width, height), 255)))
-    except Exception:
-        pass
+    except (IndexError, ValueError, TypeError, OSError) as exc:
+        LOG.debug("Icon alpha normalization skipped: %s", exc)
 
     return img
 

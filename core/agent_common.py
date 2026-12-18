@@ -25,12 +25,12 @@ def stop_mqtt_client_safely(client) -> None:
         return
     try:
         client.loop_stop()
-    except Exception:
-        pass
+    except Exception as exc:
+        LOG.debug("MQTT loop_stop failed during cleanup: %s", exc)
     try:
         client.disconnect()
-    except Exception:
-        pass
+    except Exception as exc:
+        LOG.debug("MQTT disconnect failed during cleanup: %s", exc)
 
 
 def build_paho_mqtt_client(
@@ -344,8 +344,8 @@ def _execute_windows_shutdown_command(
         if callable(reap_fn):
             try:
                 reap_fn(timeout=1.0)
-            except Exception:
-                pass
+            except (OSError, subprocess.SubprocessError) as exc:
+                LOG.debug("shutdown.exe reap failed after timeout: %s", exc)
         LOG.warning("shutdown.exe %s timed out after %.1fs for command %s", flag, timeout, command_id)
         acknowledge(
             command_id,

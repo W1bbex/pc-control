@@ -1,6 +1,7 @@
 """Shared constants and environment configuration for desktop agent modules."""
 
 import json
+import logging
 import sys
 import time
 import uuid
@@ -45,8 +46,10 @@ def _load_canonical_icons():
         try:
             with open(candidate, "r", encoding="utf-8") as f:
                 return json.load(f)
-        except Exception:
-            pass
+        except (OSError, json.JSONDecodeError) as exc:
+            logging.getLogger("pc-control-agent.constants").warning(
+                "Failed to load canonical icons from %s: %s", candidate, exc
+            )
     return {}
 
 

@@ -418,8 +418,8 @@ def deploy_and_verify(release_tag, remote_release_dir, expected_manifest=None):
         print(f"[!] Deployment failed during symlink swap/restart: {deploy_err}")
         try:
             run_ssh(f"rm -f {shlex.quote(REMOTE_BASE)}/.current.tmp.*", check=False)
-        except Exception:
-            pass
+        except Exception as cleanup_err:
+            print(f"[!] Could not remove temporary deploy symlink: {cleanup_err}")
         if prev_tag:
             try:
                 rollback_to_previous(target_release=prev_tag)

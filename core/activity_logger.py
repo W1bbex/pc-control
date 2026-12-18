@@ -320,8 +320,8 @@ class ActivityTracker:
                 exe_val = foreground.get("exe") or foreground.get("process")
                 proc_val = foreground.get("process") or foreground.get("exe")
                 self.on_foreground_change(exe_val, proc_val, foreground.get("title"))
-            except Exception:
-                pass
+            except Exception as exc:
+                self.logger.debug("Foreground change callback failed: %s", exc)
         return foreground_signature, last_foreground, last_heartbeat
 
     def _poll_network_state(self, network_state):

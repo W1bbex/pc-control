@@ -177,15 +177,15 @@ def get_real_boot_time() -> float:
                 finally:
                     try:
                         win32evtlog.EvtClose(events[0])
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        LOG.debug("EvtClose(event) failed: %s", exc)
         finally:
             try:
                 win32evtlog.EvtClose(query)
-            except Exception:
-                pass
-    except Exception:
-        pass
+            except Exception as exc:
+                LOG.debug("EvtClose(query) failed: %s", exc)
+    except Exception as exc:
+        LOG.debug("EventLog boot time lookup failed, falling back to psutil: %s", exc)
     try:
         return psutil.boot_time()
     except Exception:

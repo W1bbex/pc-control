@@ -54,14 +54,14 @@ def release_single_instance(mutex):
         kernel32 = _configure_kernel32()
         try:
             kernel32.ReleaseMutex(mutex)
-        except Exception:
-            pass
+        except OSError as exc:
+            LOG.debug("ReleaseMutex failed: %s", exc)
         try:
             kernel32.CloseHandle(mutex)
-        except Exception:
-            pass
-    except Exception:
-        pass
+        except OSError as exc:
+            LOG.debug("CloseHandle failed for mutex: %s", exc)
+    except OSError as exc:
+        LOG.debug("Single-instance mutex cleanup failed: %s", exc)
 
 
 _console_session_cache = None
@@ -422,8 +422,8 @@ def find_active_interactive_session_id():
         sid = info.get("session_id")
         if sid and sid not in (0xFFFFFFFF, 0, -1):
             return int(sid)
-    except Exception:
-        pass
+    except Exception as exc:
+        LOG.debug("Fallback active_console_session lookup failed: %s", exc)
 
     if fallback_sid is not None:
         return fallback_sid

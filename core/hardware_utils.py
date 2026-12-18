@@ -20,7 +20,8 @@ def get_cpu_name() -> str:
                 r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
             ) as key:
                 return winreg.QueryValueEx(key, "ProcessorNameString")[0].strip()
-        except Exception:
+        except OSError:
+            # Registry key may be absent or unreadable; fall back to platform.processor().
             pass
     return platform.processor() or "Unknown CPU"
 

@@ -1,5 +1,6 @@
 """Shared process inspection utilities for Windows agents."""
 
+import logging
 import os
 import subprocess
 import sys
@@ -8,6 +9,8 @@ import time
 from collections.abc import Collection
 
 import psutil
+
+LOG = logging.getLogger("pc-control.process_utils")
 
 MAX_SHELL_STDOUT_CHARS = 8000
 MAX_SHELL_STDERR_CHARS = 4000
@@ -35,8 +38,8 @@ def _drain_pipe_bounded(pipe, max_bytes: int) -> tuple[bytes, int]:
                     dropped += len(chunk) - remaining
             else:
                 dropped += len(chunk)
-    except Exception:
-        pass
+    except (OSError, ValueError) as exc:
+        LOG.debug("Pipe drain interrupted: %s", exc)
     return bytes(kept), dropped
 
 
@@ -92,8 +95,8 @@ def _close_quietly(stream) -> None:
     if stream is not None:
         try:
             stream.close()
-        except Exception:
-            pass
+        except OSError as exc:
+            LOG.debug("Stream close failed: %s", exc)
 
 
 def run_shell_command(
@@ -141,25 +144,26 @@ def run_shell_command(
         try:
             proc.wait(timeout=timeout_s)
         except subprocess.TimeoutExpired:
-            if os.name == "nt" and getattr(proc, "pid", None):
+            pid = getattr(proc, "pid", None)
+            if os.name == "nt" and type(pid) is int and pid > 0:
                 try:
                     subprocess.run(
-                        ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                        ["taskkill", "/F", "/T", "/PID", str(pid)],
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                         timeout=3,
                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                     )
-                except Exception:
-                    pass
+                except (OSError, subprocess.SubprocessError) as exc:
+                    LOG.debug("taskkill failed for pid %s: %s", proc.pid, exc)
             try:
                 proc.kill()
-            except Exception:
-                pass
+            except OSError as exc:
+                LOG.debug("Process kill failed after timeout: %s", exc)
             try:
                 proc.wait(timeout=5)
-            except Exception:
-                pass
+            except (OSError, subprocess.SubprocessError) as exc:
+                LOG.debug("Process wait failed after timeout kill: %s", exc)
             t_out.join(timeout=2.0)
             t_err.join(timeout=2.0)
             if not t_out.is_alive():
@@ -181,12 +185,12 @@ def run_shell_command(
         if proc is not None:
             try:
                 proc.kill()
-            except Exception:
-                pass
+            except OSError as exc:
+                LOG.debug("Process kill failed during error cleanup: %s", exc)
             try:
                 proc.wait(timeout=1)
-            except Exception:
-                pass
+            except (OSError, subprocess.SubprocessError) as exc:
+                LOG.debug("Process wait failed during error cleanup: %s", exc)
             _close_quietly(proc.stdout)
             _close_quietly(proc.stderr)
         return -1, "", f"Execution error: {e}"

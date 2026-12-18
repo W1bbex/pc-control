@@ -34,8 +34,8 @@ def patch_paho_sockpair(logger=None):
                     self._reset_sockets()
                 elif hasattr(self, "_sock_close"):
                     self._sock_close()
-            except Exception:
-                pass
+            except Exception as cleanup_err:
+                active_log.debug("MQTT socket cleanup after _loop error failed: %s", cleanup_err)
             return mqtt.MQTT_ERR_CONN_LOST
 
     mqtt.Client._loop = safe_loop
@@ -58,8 +58,8 @@ def patch_paho_sockpair(logger=None):
             try:
                 if hasattr(self, "_reset_sockets"):
                     self._reset_sockets(sockpair_only=True)
-            except Exception:
-                pass
+            except Exception as cleanup_err:
+                active_log.debug("MQTT sockpair reset after _packet_queue error failed: %s", cleanup_err)
             return mqtt.MQTT_ERR_NO_CONN
 
     mqtt.Client._packet_queue = safe_packet_queue

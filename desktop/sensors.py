@@ -141,12 +141,12 @@ class SensorHelper:
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait(timeout=2)
-        except Exception:
-            pass
+        except (OSError, subprocess.SubprocessError) as exc:
+            LOG.debug("Sensor process stop failed: %s", exc)
         finally:
             for stream in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
                 if stream is not None:
                     try:
                         stream.close()
-                    except Exception:
-                        pass
+                    except OSError as exc:
+                        LOG.debug("Sensor stream close failed: %s", exc)

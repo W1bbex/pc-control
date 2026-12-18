@@ -155,21 +155,21 @@ def test_check_stealth_process_exit_ignored_during_activation():
 
 def test_telegram_ui_stealth_markups():
     ui = TelegramBotApi("token")
-    pm_off = ui.power_menu_markup(pc_state="READY", session="unlocked", stealth_active=False)
+    pm_off = ui.templates.power_menu_markup(pc_state="READY", session="unlocked", stealth_active=False)
     buttons_off = [btn for row in pm_off["inline_keyboard"] for btn in row]
     assert any(b.get("callback_data") == "stealth_on" for b in buttons_off)
 
-    pm_on = ui.power_menu_markup(pc_state="READY", session="unlocked", stealth_active=True)
+    pm_on = ui.templates.power_menu_markup(pc_state="READY", session="unlocked", stealth_active=True)
     buttons_on = [btn for row in pm_on["inline_keyboard"] for btn in row]
     assert any(b.get("callback_data") == "stealth_off" for b in buttons_on)
 
-    sm_off = ui.stealth_menu_markup(active=False)
+    sm_off = ui.templates.stealth_menu_markup(active=False)
     assert any(b.get("callback_data") == "stealth_on" for row in sm_off["inline_keyboard"] for b in row)
 
-    sm_on = ui.stealth_menu_markup(active=True)
+    sm_on = ui.templates.stealth_menu_markup(active=True)
     assert any(b.get("callback_data") == "stealth_off" for row in sm_on["inline_keyboard"] for b in row)
 
-    mon_markup = ui.monitoring_menu_markup()
+    mon_markup = ui.templates.monitoring_menu_markup()
     mon_btns = [btn for row in mon_markup["inline_keyboard"] for btn in row]
     assert any(b.get("callback_data") == "menu_activity" for b in mon_btns)
 

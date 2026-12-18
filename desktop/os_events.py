@@ -189,8 +189,8 @@ def resolve_hwnd_app_info(hwnd: int) -> Tuple[Optional[str], Optional[str], Opti
                 proc = psutil.Process(pid.value)
                 exe_name = proc.name()
                 exe_path = proc.exe()
-            except Exception:
-                pass
+            except (psutil.Error, OSError) as exc:
+                LOG.debug("psutil lookup failed for foreground pid %s: %s", pid.value, exc)
 
     if not exe_name or exe_name.lower() == "explorer.exe":
         cls_buf = ctypes.create_unicode_buffer(256)

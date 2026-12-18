@@ -239,8 +239,8 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
         try:
             now = int(time.time())
             self.mqtt.publish("pc/main/command", f"LED_OFF|sys-led-off-{now}|{now+30}", qos=1)
-        except Exception:
-            pass
+        except Exception as exc:
+            LOG.debug("Failed to publish LED_OFF during shutdown: %s", exc)
 
     def publish_status(self, force=False, allow_boot_subprocess=True):
         if not self.mqtt_online:
@@ -426,11 +426,11 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
                 )
                 try:
                     pub_info.wait_for_publish(timeout=1.5)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    LOG.debug("Shutdown status wait_for_publish failed: %s", exc)
                 time.sleep(0.3)
-            except Exception:
-                pass
+            except Exception as exc:
+                LOG.debug("Failed to publish windows_shutdown status: %s", exc)
             self.stop_event.set()
             return 0
         if default_handler is not None:
@@ -532,19 +532,19 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
                 )
                 try:
                     pub_info.wait_for_publish(timeout=1.5)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    LOG.debug("Final status wait_for_publish failed: %s", exc)
                 time.sleep(0.2)
-            except Exception:
-                pass
+            except Exception as exc:
+                LOG.debug("Failed to publish offline status on stop: %s", exc)
             try:
                 self.mqtt.loop_stop()
-            except Exception:
-                pass
+            except Exception as exc:
+                LOG.debug("MQTT loop_stop failed on stop: %s", exc)
             try:
                 self.mqtt.disconnect()
-            except Exception:
-                pass
+            except Exception as exc:
+                LOG.debug("MQTT disconnect failed on stop: %s", exc)
 
 
 def main():

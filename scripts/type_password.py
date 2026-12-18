@@ -168,13 +168,16 @@ def type_character(ch: str, hkl=None):
     mod_mask = (scan >> 8) & 0xFF
     _send_vk_with_modifiers(vk, mod_mask)
 
+# Kept self-contained instead of importing core.runtime_config so Secure Desktop
+# execution via PsExec64 does not depend on repository package imports/sys.path.
 def _load_env_file(path: Path):
     if not path.exists():
         return
     try:
         from dotenv import load_dotenv
         load_dotenv(path, interpolate=False)
-    except Exception:
+    except (ImportError, OSError):
+        # python-dotenv may be absent in minimal Secure Desktop Python; fallback parser follows.
         pass
     try:
         for line in path.read_text(encoding="utf-8").splitlines():
@@ -188,7 +191,8 @@ def _load_env_file(path: Path):
                 v = v[1:-1]
             if k and k not in os.environ:
                 os.environ[k] = v
-    except Exception:
+    except OSError:
+        # Non-fatal when .env is unreadable; caller validates required env vars explicitly.
         pass
 
 _load_env_file(ENV_PATH)
@@ -198,7 +202,8 @@ def log(msg):
         LOG_DIR.mkdir(parents=True, exist_ok=True)
         with open(LOG_PATH, "a", encoding="utf-8") as f:
             f.write(f"{time.ctime()} - {msg}\n")
-    except Exception:
+    except OSError:
+        # Logging must never abort Winlogon password typing.
         pass
 
 def _send_vk(vk, delay=0.08):

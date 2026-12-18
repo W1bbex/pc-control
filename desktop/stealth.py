@@ -18,12 +18,16 @@ _STEALTH_LOCK_INIT_GUARD = threading.Lock()
 class StealthMixin:
     """Provides blackout/stealth mode, display sleep/wake, and window minimization."""
 
+    config: dict[str, Any]
+    mqtt: Any
     stealth_mgr: Any
     last_telemetry: Any
 
     if TYPE_CHECKING:
         def get_volume(self) -> dict[str, Any]: ...
         def set_volume(self, *, mute: bool) -> Any: ...
+        def get_session_seconds(self) -> int: ...
+        def publish_telemetry(self) -> None: ...
         def _get_state_lock(self) -> Any: ...
 
     def _get_stealth_lock(self):
@@ -257,8 +261,8 @@ class StealthMixin:
                 r = self.stealth_mgr.get_last_exit_reason()
                 if isinstance(r, str) and r:
                     reason = r
-            except Exception:
-                pass
+            except Exception as err:
+                LOG.debug("Failed to read stealth exit reason: %s", err)
 
         if reason != "network_offline":
             self.wake_displays()
