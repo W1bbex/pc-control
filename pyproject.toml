@@ -13,12 +13,15 @@ target-version = "py310"
 extend-exclude = ["backups", ".venv", ".agents", "data", "logs", "web_review"]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "T201", "PIE", "RUF"]
+select = ["E", "F", "W", "I", "B", "T201", "PIE", "RUF", "C901"]
 ignore = ["E501", "E402", "RUF001", "RUF002", "RUF003"]
 
+[tool.ruff.lint.mccabe]
+max-complexity = 20
+
 [tool.ruff.lint.per-file-ignores]
-"scripts/*.py" = ["T201"]
-"tests/*.py" = ["T201", "B", "PIE", "RUF"]
+"scripts/*.py" = ["T201", "C901"]
+"tests/*.py" = ["T201", "B", "PIE", "RUF", "C901"]
 "hardware/esp8266/check_esp_timeouts.py" = ["T201"]
 
 [tool.mypy]
