@@ -175,9 +175,9 @@ def test_get_workspace_steps():
 
 
 def test_bot_workspace_start_direct_prompts_vpn_choice():
-    real_ui = TelegramBotApi.__new__(TelegramBotApi)
+    real_ui = TelegramBotApi("123:test_token")
     ui = MagicMock()
-    ui.workspace_vpn_choice_markup.side_effect = real_ui.workspace_vpn_choice_markup
+    ui.templates.workspace_vpn_choice_markup.side_effect = real_ui.templates.workspace_vpn_choice_markup
     mqtt = MagicMock()
     mqtt.health.evaluate_pc_state.return_value = MagicMock(session_status="unlocked", state="UNLOCKED")
 
@@ -485,7 +485,7 @@ def test_workspace_steps_app_emojis_and_no_generic_shield_lightning():
 
     # Verify buttons in workspace_vpn_choice_markup don't have generic ⚡ / 🛡️ in text and have app icons
     ui = TelegramBotApi("dummy_token")
-    markup = ui.workspace_vpn_choice_markup()
+    markup = ui.templates.workspace_vpn_choice_markup()
     buttons = [btn for row in markup["inline_keyboard"] for btn in row]
     incy_btn = next(b for b in buttons if b.get("callback_data") == "workspace_vpn:incy")
     happ_btn = next(b for b in buttons if b.get("callback_data") == "workspace_vpn:happ")
@@ -500,7 +500,7 @@ def test_workspace_steps_app_emojis_and_no_generic_shield_lightning():
     assert "🛡" not in incy_step.get("fallback_emoji", "")
 
     # Verify Dolphin has app icon in apps_menu_markup
-    apps_markup = ui.apps_menu_markup()
+    apps_markup = ui.templates.apps_menu_markup()
     apps_btns = [btn for row in apps_markup["inline_keyboard"] for btn in row]
     dolphin_btn = next(b for b in apps_btns if b.get("callback_data") == "app:Dolphin")
     assert dolphin_btn["icon_custom_emoji_id"] == ICONS.get("app_dolphin")

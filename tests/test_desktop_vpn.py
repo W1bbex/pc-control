@@ -477,8 +477,8 @@ def test_stop_incy_processes_escalates_to_kill_and_aborts_switch_if_alive(tmp_pa
     proc = MagicMock(pid=4242)
     proc.info = {"name": "incy.exe", "pid": 4242}
 
-    with patch("desktop.vpn_manager.psutil.process_iter", return_value=[proc]), \
-         patch("desktop.vpn_manager.psutil.wait_procs", side_effect=[([], [proc]), ([proc], [])]):
+    with patch("desktop.vpn_probes.psutil.process_iter", return_value=[proc]), \
+         patch("desktop.vpn_probes.psutil.wait_procs", side_effect=[([], [proc]), ([proc], [])]):
         assert VpnManagerMixin._stop_incy_processes() is True
     proc.terminate.assert_called_once()
     proc.kill.assert_called_once()
@@ -497,8 +497,8 @@ def test_stop_incy_processes_escalates_to_kill_and_aborts_switch_if_alive(tmp_pa
     vpn = TestVpn()
     servers = [{"id": "srv-1", "name": "FI-1", "latency": 10}, {"id": "srv-2", "name": "DE-2", "latency": 20}]
     with patch.object(vpn, "get_incy_servers", return_value=servers), \
-         patch("desktop.vpn_manager.psutil.process_iter", return_value=[proc2]), \
-         patch("desktop.vpn_manager.psutil.wait_procs", side_effect=[([], [proc2]), ([], [proc2])]), \
+         patch("desktop.vpn_probes.psutil.process_iter", return_value=[proc2]), \
+         patch("desktop.vpn_probes.psutil.wait_procs", side_effect=[([], [proc2]), ([], [proc2])]), \
          patch("os.path.expandvars", side_effect=lambda s: str(pref_file) if "preferences.json" in s else s):
         res = vpn.switch_next_incy_server()
 

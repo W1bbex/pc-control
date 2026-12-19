@@ -1,22 +1,28 @@
 """VPN management mixin for Happ VPN and INCY VPN automation."""
 
-import json
 import logging
 import os
 import shutil
-import socket
-import sqlite3
 import subprocess
 import threading
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import psutil
 
-from core.atomic_files import write_json_atomic
 from core.process_utils import shell_execute_runas
+from desktop.vpn_probes import (
+    check_happ_vpn_active,
+    check_incy_vpn_active,
+    get_incy_servers,
+    load_incy_preferences,
+    probe_google_https,
+    run_network_probe,
+    select_target_incy_server,
+    stop_incy_processes,
+    write_incy_preferences_atomic,
+)
 
 LOG = logging.getLogger("pc-control-agent")
 
@@ -28,6 +34,8 @@ class VpnManagerMixin:
     """Provides methods to check and connect Happ and INCY VPN services."""
 
     _init_lock = threading.Lock()
+    if TYPE_CHECKING:
+        config: dict[str, Any]
 
     def _get_incy_lock(self):
         lock = getattr(self, "_incy_lock", None)
@@ -39,72 +47,52 @@ class VpnManagerMixin:
                     self._incy_lock = lock
         return lock
 
-    @staticmethod
-    def _stop_incy_processes() -> bool:
-        try:
-            incy_procs = [
-                p for p in psutil.process_iter(["name", "pid"])
-                if (p.info["name"] or "").lower() == "incy.exe"
-            ]
-        except Exception as e:
-            LOG.warning("Failed to enumerate INCY processes: %s", e)
-            return False
-        if not incy_procs:
-            return True
+    _stop_incy_processes = staticmethod(stop_incy_processes)
+    _load_incy_preferences = staticmethod(load_incy_preferences)
+    _write_incy_preferences_atomic = staticmethod(write_incy_preferences_atomic)
+    _run_network_probe = staticmethod(run_network_probe)
+    probe_google_https = staticmethod(probe_google_https)
+    _select_target_incy_server = staticmethod(select_target_incy_server)
 
-        for p in incy_procs:
-            try:
-                p.terminate()
-            except psutil.NoSuchProcess:
-                pass
-            except Exception as e:
-                LOG.warning("Failed terminating INCY process pid=%s: %s", getattr(p, "pid", "?"), e)
+    @classmethod
+    def check_happ_vpn_active(cls) -> bool:
+        return check_happ_vpn_active(probe_fn=cls._run_network_probe)
 
-        try:
-            _gone, alive = psutil.wait_procs(incy_procs, timeout=3.0)
-        except Exception as e:
-            LOG.warning("Failed waiting for INCY termination: %s", e)
-            return False
+    @classmethod
+    def check_incy_vpn_active(cls) -> bool:
+        return check_incy_vpn_active(probe_fn=cls._run_network_probe)
 
-        if alive:
-            LOG.warning("INCY processes still running after terminate (%d); escalating to kill", len(alive))
-            for p in alive:
-                try:
-                    p.kill()
-                except psutil.NoSuchProcess:
-                    pass
-                except Exception as e:
-                    LOG.warning("Failed killing INCY process pid=%s: %s", getattr(p, "pid", "?"), e)
-            try:
-                _gone2, alive = psutil.wait_procs(alive, timeout=2.0)
-            except Exception as e:
-                LOG.warning("Failed waiting for INCY kill: %s", e)
-                return False
-
-        if alive:
-            pids = [getattr(p, "pid", "?") for p in alive]
-            LOG.error("INCY processes did not terminate (PIDs: %s); aborting preferences update", pids)
-            return False
-        return True
+    @classmethod
+    def get_incy_servers(cls) -> list[dict]:
+        return get_incy_servers()
 
     @staticmethod
-    def _load_incy_preferences(pref_path: Path) -> dict:
-        if not pref_path.exists():
-            return {}
+    def _launch_with_uac_fallback(resolved_exe: str, uri: str = "") -> tuple[bool, int | None]:
+        cmd = [resolved_exe, uri] if uri else [resolved_exe]
+        creationflags = (
+            getattr(subprocess, "DETACHED_PROCESS", 0)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        )
         try:
-            with open(pref_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-        except FileNotFoundError:
-            return {}
-        except Exception as e:
-            raise ValueError(f"Corrupted INCY preferences at {pref_path}: {e}") from e
-        if not isinstance(data, dict):
-            raise ValueError(f"Invalid INCY preferences structure at {pref_path}")
-        return data
+            subprocess.Popen(cmd, cwd=str(Path(resolved_exe).parent), creationflags=creationflags)
+            return True, None
+        except OSError as e:
+            if getattr(e, "winerror", None) == 740:
+                LOG.warning("WinError 740 for %s, elevating via ShellExecuteW 'runas'", resolved_exe)
+                ret = shell_execute_runas(str(resolved_exe), uri, str(Path(resolved_exe).parent))
+                if ret <= 32:
+                    LOG.warning("ShellExecuteW 'runas' for %s failed or cancelled (code=%s)", resolved_exe, ret)
+                    return False, ret
+                return True, None
+            raise
 
-    @staticmethod
-    def _write_incy_preferences_atomic(pref_path: Path, prefs: dict):
-        write_json_atomic(pref_path, prefs, indent=2)
+    @classmethod
+    def _launch_incy_executable(cls, resolved_exe: str) -> tuple[bool, int | None]:
+        return cls._launch_with_uac_fallback(resolved_exe)
+
+    @classmethod
+    def _launch_happ_uri(cls, resolved_exe: str, uri: str) -> tuple[bool, int | None]:
+        return cls._launch_with_uac_fallback(resolved_exe, uri)
 
     def _finalize_incy_connection(self, verify_google: bool, already_connected: bool = False) -> dict:
         if verify_google and not self.probe_google_https(timeout=3.0):
@@ -117,166 +105,12 @@ class VpnManagerMixin:
                 "reason": "google_https_probe_failed",
                 "error": heal_res.get("error") or "Google HTTPS probe failed after server switch",
             }
-        result = {"verified": True}
+        result: dict[str, Any] = {"verified": True}
         if already_connected:
             result["already_connected"] = True
         return result
 
-    @staticmethod
-    def _run_network_probe(timeout=2.0):
-        probe_targets = [
-            ("1.1.1.1", 53),
-            ("8.8.8.8", 53),
-            ("77.88.8.8", 53),
-        ]
-        for host, port in probe_targets:
-            try:
-                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                    s.settimeout(min(1.5, timeout))
-                    s.connect((host, port))
-                    return True
-            except OSError as exc:
-                LOG.debug("TCP probe to %s:%s failed: %s", host, port, exc)
-        try:
-            req = urllib.request.Request(
-                "http://www.google.com/generate_204",
-                headers={"User-Agent": "PCControlAgent/2.0"},
-            )
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                if resp.getcode() in (200, 204):
-                    return True
-        except Exception as exc:
-            LOG.debug("HTTP probe failed: %s", exc)
-        return False
-
-    @staticmethod
-    def probe_google_https(timeout=3.5):
-        """
-        Verify TLS / HTTPS connectivity to Google endpoints required by Antigravity IDE.
-        Accepts HTTP 200, 204 or API HTTP responses (400, 401, 403, 404) that confirm TLS
-        handshake with Google succeeded and was not blocked by DPI/censorship/dead tunnel.
-        """
-        probe_urls = [
-            "https://www.google.com/generate_204",
-            "https://oauth2.googleapis.com",
-        ]
-        for url in probe_urls:
-            try:
-                req = urllib.request.Request(
-                    url,
-                    headers={"User-Agent": "PCControlAgent/2.0"},
-                )
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
-                    if resp.getcode() in (200, 204):
-                        return True
-            except urllib.error.HTTPError as e:
-                # Reaching Google server with status code proves TLS handshake completed
-                if e.code in (200, 204, 400, 401, 403, 404):
-                    return True
-            except Exception as exc:
-                LOG.debug("Google HTTPS probe to %s failed: %s", url, exc)
-        return False
-
-    @classmethod
-    def check_happ_vpn_active(cls):
-        """
-        Verify that Happ VPN is actively running and connected:
-        1. Process happ.exe is running.
-        2. Interface 'happ-tun' or 'Happ' exists, is up, and has an IPv4 address.
-        3. Network probe succeeds.
-        """
-        try:
-            has_proc = any(
-                (p.info["name"] or "").lower() in ("happ.exe", "flyfrogllc.happ.exe")
-                for p in psutil.process_iter(["name"])
-            )
-            if not has_proc:
-                return False
-
-            addrs = psutil.net_if_addrs()
-            stats = psutil.net_if_stats()
-            has_tun = False
-            for iface, if_addrs in addrs.items():
-                if "happ" in iface.lower():
-                    if_stat = stats.get(iface)
-                    if if_stat and not if_stat.isup:
-                        continue
-                    if any(
-                        a.family == socket.AF_INET
-                        and a.address
-                        and not a.address.startswith("169.254")
-                        for a in if_addrs
-                    ):
-                        has_tun = True
-                        break
-            if not has_tun:
-                return False
-
-            return cls._run_network_probe(timeout=2.5)
-        except Exception as e:
-            LOG.warning("Error checking Happ VPN active status: %s", e)
-            return False
-
-    @classmethod
-    def check_incy_vpn_active(cls):
-        """
-        Verify that INCY VPN is actively running and connected:
-        1. Process incy.exe is running.
-        2. Interface 'wwan99' / 'wintun' exists, is up, and has an IPv4 address.
-        3. Network probe succeeds.
-        """
-        try:
-            has_proc = any(
-                (p.info["name"] or "").lower() == "incy.exe"
-                for p in psutil.process_iter(["name"])
-            )
-            if not has_proc:
-                return False
-
-            addrs = psutil.net_if_addrs()
-            stats = psutil.net_if_stats()
-            has_tun = False
-            for iface, if_addrs in addrs.items():
-                if any(k in iface.lower() for k in ("wwan99", "wintun", "incy")):
-                    if_stat = stats.get(iface)
-                    if if_stat and not if_stat.isup:
-                        continue
-                    if any(
-                        a.family == socket.AF_INET
-                        and a.address
-                        and not a.address.startswith("169.254")
-                        for a in if_addrs
-                    ):
-                        has_tun = True
-                        break
-            if not has_tun:
-                return False
-
-            return cls._run_network_probe(timeout=2.5)
-        except Exception as e:
-            LOG.warning("Error checking INCY VPN active status: %s", e)
-            return False
-
-    @staticmethod
-    def _launch_incy_executable(resolved_exe):
-        try:
-            subprocess.Popen(
-                [resolved_exe],
-                cwd=str(Path(resolved_exe).parent),
-                creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
-            )
-            return True, None
-        except OSError as e:
-            if getattr(e, "winerror", None) == 740:
-                LOG.warning("WinError 740 for %s, elevating via ShellExecuteW 'runas'", resolved_exe)
-                ret = shell_execute_runas(str(resolved_exe), "", Path(resolved_exe).parent)
-                if ret <= 32:
-                    LOG.warning("ShellExecuteW 'runas' for %s failed or cancelled (code=%s)", resolved_exe, ret)
-                    return False, ret
-                return True, None
-            raise
-
-    def _ensure_incy_autoconnect_preference(self, gen):
+    def _ensure_incy_autoconnect_preference(self, gen: int) -> bool:
         with self._get_incy_lock():
             if getattr(self, "_incy_generation", gen) != gen:
                 return False
@@ -292,12 +126,8 @@ class VpnManagerMixin:
                 LOG.warning("Could not update INCY preferences: %s", e)
             return getattr(self, "_incy_generation", gen) == gen
 
-    def connect_incy_vpn(self, cancel_event=None, timeout=None, verify_google=True):
-        """
-        Ensure INCY VPN is connected and verified.
-        Ensures autoConnect is set in preferences.json, launches incy.exe if not running,
-        and polls up to timeout for network readiness and Google HTTPS accessibility.
-        """
+    def connect_incy_vpn(self, cancel_event=None, timeout=None, verify_google: bool = True) -> dict:
+        """Ensure INCY VPN is connected, autoConnect enabled, and Google HTTPS reachable."""
         LOG.info("Verifying INCY VPN connection")
         if self.check_incy_vpn_active():
             LOG.info("INCY VPN is already active and verified")
@@ -315,8 +145,6 @@ class VpnManagerMixin:
             gen = getattr(self, "_incy_generation", 0) + 1
             self._incy_generation = gen
 
-        # If incy is running but tunnel is not active, stop it before mutating preferences
-        # so clean process shutdown cannot overwrite autoConnect=True, and relaunch fresh
         is_running = any(
             (p.info["name"] or "").lower() == "incy.exe"
             for p in psutil.process_iter(["name"])
@@ -359,58 +187,7 @@ class VpnManagerMixin:
         LOG.warning("INCY VPN verification timed out after %ds", timeout)
         return {"verified": False, "reason": "vpn_verification_timeout"}
 
-    @classmethod
-    def get_incy_servers(cls):
-        """
-        Reads server list from %LOCALAPPDATA%\\incy\\incy.db.
-        Excludes Russia and dead servers.
-        Returns list of dicts sorted by latency ascending.
-        """
-        db_path = Path(os.path.expandvars(r"%LOCALAPPDATA%\incy\incy.db"))
-        if not db_path.exists():
-            return []
-        conn = None
-        try:
-            conn = sqlite3.connect(str(db_path))
-            cur = conn.cursor()
-            cur.execute(
-                "SELECT id, name, latency FROM servers WHERE name NOT LIKE '%Россия%'"
-            )
-            rows = cur.fetchall()
-            servers = []
-            for s_id, s_name, s_lat in rows:
-                lat = int(s_lat) if s_lat is not None and s_lat >= 0 else 9999
-                servers.append({
-                    "id": str(s_id),
-                    "name": str(s_name),
-                    "latency": lat,
-                })
-            servers.sort(key=lambda s: s["latency"])
-            return servers
-        except Exception as e:
-            LOG.warning("Failed to query INCY servers from db: %s", e)
-            return []
-        finally:
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception as exc:
-                    LOG.debug("Error closing SQLite connection: %s", exc)
-
-    @staticmethod
-    def _select_target_incy_server(servers, current_id, target_server_id):
-        if target_server_id:
-            for server in servers:
-                if str(server["id"]) == str(target_server_id):
-                    return server
-        current_idx = -1
-        for idx, server in enumerate(servers):
-            if str(server["id"]) == str(current_id):
-                current_idx = idx
-                break
-        return servers[(current_idx + 1) % len(servers)]
-
-    def _apply_incy_server_preference(self, pref_path, servers, target_server_id, gen):
+    def _apply_incy_server_preference(self, pref_path: Path, servers: list[dict], target_server_id, gen: int):
         with self._get_incy_lock():
             if getattr(self, "_incy_generation", 0) != gen:
                 return None, {"success": False, "error": "Superseded by a newer server switch request"}
@@ -432,7 +209,7 @@ class VpnManagerMixin:
                 return None, {"success": False, "error": f"Failed to write preferences: {e}"}
             return target, None
 
-    def _wait_for_incy_server_reconnect(self, target, gen, timeout=25.0):
+    def _wait_for_incy_server_reconnect(self, target: dict, gen: int, timeout: float = 25.0) -> dict:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if getattr(self, "_incy_generation", 0) != gen:
@@ -452,7 +229,6 @@ class VpnManagerMixin:
                     "latency": target["latency"],
                 }
             time.sleep(0.5)
-
         return {
             "success": False,
             "error": "Timeout waiting for INCY tunnel after server switch",
@@ -460,11 +236,8 @@ class VpnManagerMixin:
             "server_id": target["id"],
         }
 
-    def switch_next_incy_server(self, target_server_id=None):
-        """
-        Switches INCY VPN to the specified server or the next best healthy server from incy.db.
-        Stops incy.exe before updating preferences.json atomically, relaunches, and awaits tunnel readiness.
-        """
+    def switch_next_incy_server(self, target_server_id=None) -> dict:
+        """Stop INCY, atomically select target/next server in preferences.json, relaunch and wait."""
         servers = self.get_incy_servers()
         if not servers:
             return {"success": False, "error": "No available servers in INCY database"}
@@ -473,7 +246,6 @@ class VpnManagerMixin:
             gen = getattr(self, "_incy_generation", 0) + 1
             self._incy_generation = gen
 
-        # Stop running incy.exe BEFORE mutating preferences.json so clean exit cannot overwrite changes
         if not self._stop_incy_processes():
             return {"success": False, "error": "Failed to stop running INCY VPN processes before updating preferences"}
 
@@ -521,7 +293,7 @@ class VpnManagerMixin:
         return self._wait_for_incy_server_reconnect(target, gen)
 
     @staticmethod
-    def _kill_antigravity_for_heal():
+    def _kill_antigravity_for_heal() -> None:
         try:
             from core.antigravity.process import kill_ide
             kill_ide()
@@ -533,7 +305,7 @@ class VpnManagerMixin:
                     except (psutil.Error, OSError) as exc:
                         LOG.debug("Failed killing Antigravity pid %s: %s", p.info.get("pid"), exc)
 
-    def _relaunch_antigravity_after_heal(self):
+    def _relaunch_antigravity_after_heal(self) -> tuple[bool, str | None]:
         restarted = False
         launch_error = None
         try:
@@ -548,27 +320,24 @@ class VpnManagerMixin:
             ag_exe = os.path.expandvars(str(ag_cmd))
             if Path(ag_exe).exists():
                 try:
-                    subprocess.Popen([ag_exe], cwd=str(Path(ag_exe).parent), creationflags=subprocess.DETACHED_PROCESS)
+                    subprocess.Popen(
+                        [ag_exe],
+                        cwd=str(Path(ag_exe).parent),
+                        creationflags=getattr(subprocess, "DETACHED_PROCESS", 0),
+                    )
                     restarted = True
                 except Exception as e:
                     launch_error = str(e)
                     LOG.error("Failed to launch Antigravity executable %s: %s", ag_exe, e)
-
         return restarted, launch_error
 
-    def heal_vpn_and_antigravity(self, attempts=3, cancel_event=None):
-        """
-        Auto-recovery routine for Antigravity blank window / bad VPN connection:
-        1. Kills stuck Antigravity IDE processes.
-        2. Cycles INCY server to a working country that successfully passes Google HTTPS probe.
-        3. Restarts Antigravity IDE.
-        """
+    def heal_vpn_and_antigravity(self, attempts: int = 3, cancel_event=None) -> dict:
+        """Kill stuck IDE, rotate INCY server until Google HTTPS works, and relaunch IDE."""
         LOG.info("Starting Antigravity & VPN healing routine (attempts=%d)", attempts)
         if cancel_event and cancel_event.is_set():
             return {"success": False, "cancelled": True, "error": "Cancelled"}
 
         self._kill_antigravity_for_heal()
-
         working_server = None
         for attempt in range(1, attempts + 1):
             if cancel_event and cancel_event.is_set():
@@ -577,17 +346,15 @@ class VpnManagerMixin:
             switch_res = self.switch_next_incy_server()
             if not switch_res.get("success"):
                 LOG.warning("Server switch attempt %d failed: %s", attempt, switch_res.get("error"))
-                if cancel_event:
-                    if cancel_event.wait(1.0):
-                        return {"success": False, "cancelled": True, "error": "Cancelled"}
-                else:
+                if cancel_event and cancel_event.wait(1.0):
+                    return {"success": False, "cancelled": True, "error": "Cancelled"}
+                if not cancel_event:
                     time.sleep(1.0)
                 continue
 
-            if cancel_event:
-                if cancel_event.wait(1.5):
-                    return {"success": False, "cancelled": True, "error": "Cancelled"}
-            else:
+            if cancel_event and cancel_event.wait(1.5):
+                return {"success": False, "cancelled": True, "error": "Cancelled"}
+            if not cancel_event:
                 time.sleep(1.5)
             if self.probe_google_https(timeout=4.0):
                 LOG.info("Google HTTPS probe succeeded on server %s", switch_res.get("server"))
@@ -599,10 +366,7 @@ class VpnManagerMixin:
             if self.check_incy_vpn_active() and self.probe_google_https(timeout=4.0):
                 working_server = {"server": "Текущий сервер INCY", "latency": 0}
             else:
-                return {
-                    "success": False,
-                    "error": "Не удалось найти сервер INCY с рабочим доступом к Google HTTPS",
-                }
+                return {"success": False, "error": "Не удалось найти сервер INCY с рабочим доступом к Google HTTPS"}
 
         restarted, launch_error = self._relaunch_antigravity_after_heal()
         if not restarted:
@@ -614,7 +378,6 @@ class VpnManagerMixin:
                 "restarted_ide": False,
                 "error": launch_error or "Не удалось запустить Antigravity IDE",
             }
-
         return {
             "success": True,
             "server": working_server.get("server"),
@@ -623,38 +386,14 @@ class VpnManagerMixin:
             "restarted_ide": True,
         }
 
-    def _resolve_happ_executable(self):
+    def _resolve_happ_executable(self) -> str:
         happ_cmd = self.config.get("apps", {}).get("Happ", DEFAULT_HAPP_EXECUTABLE)
         resolved = os.path.expandvars(str(happ_cmd))
         if Path(resolved).exists():
             return resolved
-        which_path = shutil.which(resolved)
-        return which_path or resolved
+        return shutil.which(resolved) or resolved
 
-    @staticmethod
-    def _launch_happ_uri(resolved_exe, uri):
-        creationflags = (
-            getattr(subprocess, "DETACHED_PROCESS", 0)
-            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        )
-        try:
-            subprocess.Popen(
-                [resolved_exe, uri],
-                cwd=str(Path(resolved_exe).parent),
-                creationflags=creationflags,
-            )
-            return True, None
-        except OSError as e:
-            if getattr(e, "winerror", None) == 740:
-                LOG.warning("WinError 740 for %s %s, elevating via ShellExecuteW 'runas'", resolved_exe, uri)
-                ret = shell_execute_runas(str(resolved_exe), uri, str(Path(resolved_exe).parent))
-                if ret <= 32:
-                    LOG.warning("ShellExecuteW 'runas' for %s failed or cancelled (code=%s)", resolved_exe, ret)
-                    return False, ret
-                return True, None
-            raise
-
-    def _wait_for_happ_verification(self, started_at, timeout, cancel_event):
+    def _wait_for_happ_verification(self, started_at: float, timeout, cancel_event) -> dict:
         if timeout is not None:
             verify_timeout = max(0.0, float(timeout) - (time.monotonic() - started_at))
         else:
@@ -670,15 +409,13 @@ class VpnManagerMixin:
                 LOG.info("HAPP VPN connection successfully verified via network probe")
                 return {"verified": True, "method": "url_scheme"}
             time.sleep(0.5)
-
         if self.check_happ_vpn_active():
             LOG.info("HAPP VPN connection verified at deadline")
             return {"verified": True, "method": "url_scheme"}
-
         LOG.warning("HAPP VPN connection verification timed out after %ds", verify_timeout)
         return {"verified": False, "reason": "vpn_verification_timeout"}
 
-    def connect_happ_vpn(self, cancel_event=None, timeout=None):
+    def connect_happ_vpn(self, cancel_event=None, timeout=None) -> dict:
         """Ensure Happ VPN is connected using the `happ://connect` URL scheme."""
         LOG.info("Connecting HAPP VPN via URL scheme")
         if self.check_happ_vpn_active():
@@ -696,5 +433,4 @@ class VpnManagerMixin:
         launched, err_code = self._launch_happ_uri(resolved_exe, HAPP_CONNECT_URI)
         if not launched:
             return {"verified": False, "reason": "uac_denied_or_failed", "code": err_code}
-
         return self._wait_for_happ_verification(started_at, timeout, cancel_event)

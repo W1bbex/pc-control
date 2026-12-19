@@ -57,7 +57,7 @@ def test_vpn_manager_sqlite_handle_closed_on_query_error(tmp_path, monkeypatch):
     mock_conn.cursor.return_value = mock_cursor
 
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
-    with patch("desktop.vpn_manager.sqlite3.connect", return_value=mock_conn):
+    with patch("desktop.vpn_probes.sqlite3.connect", return_value=mock_conn):
         servers = VpnManagerMixin.get_incy_servers()
         assert servers == []
         mock_conn.close.assert_called_once()
