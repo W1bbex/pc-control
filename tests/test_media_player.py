@@ -28,13 +28,37 @@ def test_media_manager_uses_keyboard_when_no_playback_session():
     assert mock_keybd.call_args_list[1][0] == (0xB3, 0, 2, 0)
 
 
-def test_media_manager_resolve_track_handles_none_title_and_artist():
-    from core.media_manager import MediaManager
-
+def _new_bare_manager(**overrides):
     mm = MediaManager.__new__(MediaManager)
     mm._lock = threading.Lock()
-    mm._sync_likes_if_needed = lambda: None
+    mm._session_lock = threading.Lock()
+    mm._loop_lock = threading.Lock()
+    mm._async_poll_lock = None
+    mm._stopped = False
+    mm._resolve_cache = {}
+    mm._last_title = ""
+    mm._last_artist = ""
+    mm._last_duration = 0.0
+    mm._last_liked_fetch = 0.0
+    mm._last_published_pos = 0.0
+    mm._last_published_time = 0.0
     mm.liked_track_ids = set()
+    mm.last_state = {}
+    mm.current_track_id = None
+    mm.current_cover_url = None
+    mm.current_is_liked = False
+    mm.yandex_token = ""
+    mm.yandex_uid = 0
+    mm.on_status_change = None
+    mm._toggle_like_thread = None
+    mm._thread = None
+    for k, v in overrides.items():
+        setattr(mm, k, v)
+    return mm
+
+
+def test_media_manager_resolve_track_handles_none_title_and_artist():
+    mm = _new_bare_manager(_sync_likes_if_needed=lambda: None)
 
     assert mm._resolve_track("Прямой эфир", None)[0] == "Прямой эфир"
     assert mm._resolve_track(None, "Исполнитель")[1] == "Исполнитель"
@@ -50,13 +74,13 @@ def test_media_manager_toggle_like_async_thread_offload():
 
 
 def test_media_manager_execute_command_toggle_like_nonblocking():
-    from core.media_manager import MediaManager
-
-    mm = MediaManager.__new__(MediaManager)
-    mm._toggle_like = MagicMock()
-    mm.trigger_poll = MagicMock()
-    mm._loop = MagicMock()
-    mm._loop.is_running.return_value = True
+    loop = MagicMock()
+    loop.is_running.return_value = True
+    mm = _new_bare_manager(
+        _toggle_like=MagicMock(),
+        trigger_poll=MagicMock(),
+        _loop=loop,
+    )
 
     with patch("asyncio.run_coroutine_threadsafe") as mock_run:
         assert mm.execute_command("toggle_like") is True
@@ -65,19 +89,19 @@ def test_media_manager_execute_command_toggle_like_nonblocking():
 
 
 def test_media_manager_toggle_like_updates_liked_set_under_lock():
-    from core.media_manager import MediaManager
-
-    mm = MediaManager.__new__(MediaManager)
-    mm.current_is_liked = False
-    mm.current_track_id = 999
-    mm.yandex_uid = "12345"
-    mm.yandex_token = "fake_token"
-    mm.liked_track_ids = set()
-    mm._lock = MagicMock()
-    mm._lock.__enter__ = MagicMock()
-    mm._lock.__exit__ = MagicMock()
-    mm._resolve_cache = {}
-    mm._last_title = None
+    lock = MagicMock()
+    lock.__enter__ = MagicMock()
+    lock.__exit__ = MagicMock()
+    mm = _new_bare_manager(
+        current_is_liked=False,
+        current_track_id=999,
+        yandex_uid="12345",
+        yandex_token="fake_token",
+        liked_track_ids=set(),
+        _lock=lock,
+        _resolve_cache={},
+        _last_title=None,
+    )
 
     mock_resp = MagicMock()
     mock_resp.status_code = 200
@@ -90,17 +114,13 @@ def test_media_manager_toggle_like_updates_liked_set_under_lock():
 
 
 def test_media_manager_resolve_track_tolerates_null_metadata():
-    from core.media_manager import MediaManager
-
-    mgr = MediaManager.__new__(MediaManager)
-    mgr._lock = threading.Lock()
-    mgr._last_title = "Test Song"
-    mgr._last_artist = "Test Artist"
-    mgr._last_duration = 180.0
-    mgr._last_liked_fetch = 0.0
-    mgr._resolve_cache = {}
-    mgr.liked_track_ids = {"liked-99"}
-    mgr._get_yandex_headers = MagicMock(return_value={})
+    mgr = _new_bare_manager(
+        _last_title="Test Song",
+        _last_artist="Test Artist",
+        _last_duration=180.0,
+        liked_track_ids={"liked-99"},
+        _get_yandex_headers=MagicMock(return_value={}),
+    )
 
     mock_resp = MagicMock()
     mock_resp.json.return_value = {
@@ -134,12 +154,9 @@ def test_media_manager_resolve_track_tolerates_null_metadata():
 
 
 def test_media_manager_request_with_retry_recovers_from_oserror():
-    from core.media_manager import MediaManager
-
-    mgr = MediaManager.__new__(MediaManager)
     mock_session = MagicMock()
     mock_session.get.side_effect = OSError(10049, "The requested address is not valid in its context")
-    mgr._http_session = mock_session
+    mgr = _new_bare_manager(_http_session=mock_session)
 
     fallback_session = MagicMock()
     fallback_session.get.return_value = MagicMock(status_code=200)
@@ -151,10 +168,7 @@ def test_media_manager_request_with_retry_recovers_from_oserror():
 
 
 def test_media_manager_concurrent_oserror_recreates_http_session_once():
-    from core.media_manager import MediaManager
-
-    mgr = MediaManager.__new__(MediaManager)
-    mgr._session_lock = threading.Lock()
+    mgr = _new_bare_manager()
     barrier = threading.Barrier(4)
 
     def _fail_together(*args, **kwargs):
@@ -193,17 +207,13 @@ def test_media_manager_concurrent_oserror_recreates_http_session_once():
 
 
 def test_media_manager_resolve_track_snapshots_likes_safely_during_concurrent_sync():
-    from core.media_manager import MediaManager
-
-    mgr = MediaManager.__new__(MediaManager)
-    mgr._lock = threading.Lock()
-    mgr._session_lock = threading.Lock()
-    mgr.yandex_token = "dummy"
-    mgr.yandex_uid = 123
-    mgr.liked_track_ids = {str(i) for i in range(200)}
-    mgr._last_liked_fetch = time.time()
-    mgr._resolve_cache = {}
-    mgr._http_session = MagicMock()
+    mgr = _new_bare_manager(
+        yandex_token="dummy",
+        yandex_uid=123,
+        liked_track_ids={str(i) for i in range(200)},
+        _last_liked_fetch=time.time(),
+        _http_session=MagicMock(),
+    )
 
     likes_payload = {"library": {"tracks": [{"id": str(i)} for i in range(200, 400)]}}
     search_payload = {
@@ -260,11 +270,7 @@ def test_media_manager_resolve_track_snapshots_likes_safely_during_concurrent_sy
 
 
 def test_request_with_retry_remounts_adapter_after_oserror():
-    from core.media_manager import MediaManager
-
-    mgr = MediaManager.__new__(MediaManager)
-    mgr._lock = threading.RLock()
-    mgr._session_lock = threading.Lock()
+    mgr = _new_bare_manager(_lock=threading.RLock())
     initial_session = MagicMock()
     initial_session.get.side_effect = OSError("network changed")
     mgr._http_session = initial_session
@@ -283,16 +289,14 @@ def test_request_with_retry_remounts_adapter_after_oserror():
 
 
 def test_toggle_like_http_500_returns_false_without_flipping_state():
-    from core.media_manager import MediaManager
-
-    mgr = MediaManager.__new__(MediaManager)
-    mgr._lock = threading.RLock()
-    mgr._session_lock = threading.Lock()
-    mgr.yandex_uid = "42"
-    mgr.yandex_token = "tok"
-    mgr.liked_track_ids = set()
-    mgr.current_track_id = "777"
-    mgr.current_is_liked = False
+    mgr = _new_bare_manager(
+        _lock=threading.RLock(),
+        yandex_uid="42",
+        yandex_token="tok",
+        liked_track_ids=set(),
+        current_track_id="777",
+        current_is_liked=False,
+    )
 
     fail_resp = MagicMock(status_code=500)
     with patch.object(mgr, "_request_with_retry", return_value=fail_resp):
@@ -503,13 +507,13 @@ def test_media_manager_poll_step_drops_concurrent_calls():
 
 def test_media_manager_toggle_like_missing_track_id_returns_false():
     """Verify MediaManager._toggle_like returns False when track ID cannot be resolved."""
-    from core.media_manager import MediaManager
-    mm = MediaManager.__new__(MediaManager)
-    mm.current_track_id = None
-    mm.current_is_liked = True
-    mm._resolve_track = MagicMock(return_value=(None, None, None, False))
-    mm._sync_lock = threading.RLock()
-    mm._state_lock = threading.RLock()
+    mm = _new_bare_manager(
+        yandex_token="tok",
+        yandex_uid="42",
+        current_track_id=None,
+        current_is_liked=True,
+        _resolve_track=MagicMock(return_value=(None, None, None, False)),
+    )
 
     result = mm._toggle_like()
     assert result is False
@@ -582,12 +586,7 @@ def test_resolve_catalog_track_handles_null_fields_and_missing_id():
 def test_media_manager_poll_step_offloads_on_status_change_to_thread():
     import asyncio
 
-    mm = MediaManager.__new__(MediaManager)
-    mm._lock = threading.Lock()
-    mm._get_lock = lambda: mm._lock
-    mm.last_state = {}
-    mm._last_published_pos = 0.0
-    mm._last_published_time = 0.0
+    mm = _new_bare_manager()
     observed_threads = []
 
     def callback(state):
@@ -648,14 +647,11 @@ def test_media_commands_zero_end_time_and_null_delta_and_catalog_non_dict():
 def test_media_manager_schedule_coro_safe_when_loop_cleared():
     import pytest
 
-    mm = MediaManager.__new__(MediaManager)
-    mm._loop = None
-    mm._loop_lock = threading.Lock()
-    mm._stop_event = threading.Event()
-    mm._session_lock = threading.Lock()
-    mm._thread = None
-    mm._http_session = MagicMock()
-    mm._stopped = False
+    mm = _new_bare_manager(
+        _loop=None,
+        _stop_event=threading.Event(),
+        _http_session=MagicMock(),
+    )
 
     assert mm.execute_command("next") is False
     mm.trigger_poll()

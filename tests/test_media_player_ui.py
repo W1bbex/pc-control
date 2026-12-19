@@ -150,6 +150,9 @@ class TestMediaPlayerUI(unittest.TestCase):
         from core.media_manager import MediaManager
         mm = MediaManager.__new__(MediaManager)
         mm._lock = MagicMock()
+        mm._session_lock = MagicMock()
+        mm._stopped = False
+        mm._resolve_cache = {}
         mm.yandex_token = "dummy"
         mm.yandex_uid = 123
         mm.liked_track_ids = {"155806688"}
@@ -232,6 +235,9 @@ class TestMediaPlayerUI(unittest.TestCase):
         from core.media_manager import MediaManager
         mm = MediaManager.__new__(MediaManager)
         mm._lock = MagicMock()
+        mm._session_lock = MagicMock()
+        mm._stopped = False
+        mm._resolve_cache = {}
         mm.yandex_token = "dummy"
         mm.yandex_uid = 123
         mm.liked_track_ids = {"155806688"}  # 'idk' is in likes
