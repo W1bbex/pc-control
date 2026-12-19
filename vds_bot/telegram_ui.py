@@ -38,17 +38,6 @@ class TelegramBotApi:
         self.delivery = TelegramDelivery()
         self.templates = UiTemplatesMixin()
 
-    def __getattr__(self, name):
-        if name.startswith("_"):
-            raise AttributeError(name)
-        if hasattr(UiTemplatesMixin, name):
-            templates = object.__getattribute__(self, "__dict__").get("templates")
-            if templates is None:
-                templates = UiTemplatesMixin()
-                object.__setattr__(self, "templates", templates)
-            return getattr(templates, name)
-        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
-
     @staticmethod
     def _build_session():
         sess = requests.Session()
@@ -61,8 +50,8 @@ class TelegramBotApi:
     def _close_session_quietly(sess):
         try:
             sess.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            LOG.debug("Session close failed during cleanup: %s", exc)
 
     def _prune_dead_sessions_locked(self):
         alive = []
@@ -92,6 +81,7 @@ class TelegramBotApi:
             try:
                 weakref.finalize(cur_thread, self._close_session_quietly, sess)
             except TypeError:
+                # Some non-standard thread subclasses are not weak-referenceable.
                 pass
             lock = getattr(self, "_sessions_lock", None)
             if lock is not None:

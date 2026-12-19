@@ -3,20 +3,7 @@
 
 import logging
 
-from .antigravity_ui import (
-    antigravity_account_markup as _ag_account_markup,
-)
-from .antigravity_ui import (
-    antigravity_card_markup as _ag_card_markup,
-)
-from .antigravity_ui import (
-    antigravity_settings_markup as _ag_settings_markup,
-)
-from .antigravity_ui import (
-    format_account_label as _ag_format_account_label,
-)
 from .ui_icons import (
-    DEFAULT_PLAYER_ICONS,
     EMOJI_BTN_APPS,
     EMOJI_BTN_POWER,
     EMOJI_BTN_SCREENSHOT,
@@ -272,31 +259,6 @@ class UiMarkupsMixin:
         rows.append(self.back_button("power_menu"))
         return {"inline_keyboard": rows}
 
-    def reboot_menu_markup(self):
-        reboot_unlock_btn = {
-            "text": "Перезагрузка + Разблок",
-            "style": "success",
-            "callback_data": "reboot_ask:unlock",
-        }
-        if ICONS.get("refresh"):
-            reboot_unlock_btn["icon_custom_emoji_id"] = ICONS.get("refresh")
-
-        reboot_plain_btn = {
-            "text": "Только перезагрузка",
-            "style": "primary",
-            "callback_data": "reboot_ask:plain",
-        }
-        if ICONS.get("refresh"):
-            reboot_plain_btn["icon_custom_emoji_id"] = ICONS.get("refresh")
-
-        return {
-            "inline_keyboard": [
-                [reboot_unlock_btn],
-                [reboot_plain_btn],
-                self.back_button("power_menu"),
-            ]
-        }
-
     def reboot_unlock_confirmation_markup(self):
         vpn_buttons = self.workspace_vpn_choice_markup(prefix="reboot_unlock")["inline_keyboard"][0]
         return {"inline_keyboard": [
@@ -492,206 +454,19 @@ class UiMarkupsMixin:
             ]
         }
 
-    def player_card_markup(self, media_state):
-        is_playing = media_state.get("is_playing", False) if media_state else False
-        icons = dict(DEFAULT_PLAYER_ICONS)
-        if media_state and media_state.get("ui_icons"):
-            icons.update(media_state["ui_icons"])
-
-        btn_back10 = icons.get("btn_back10")
-        btn_fwd10 = icons.get("btn_fwd10")
-        btn_prev = icons.get("btn_prev")
-        btn_next = icons.get("btn_next")
-        btn_wave = icons.get("btn_wave")
-        btn_play_pause = icons.get("btn_pause" if is_playing else "btn_play")
-
-        # Row 1: 10s back, Play/Pause, 10s fwd
-        r1 = [
-            {"text": "10с", "callback_data": "player_seek_back_10"},
-            {"text": "Пауза" if is_playing else "Плей", "style": "primary", "callback_data": "player_toggle_play"},
-            {"text": "10с", "callback_data": "player_seek_fwd_10"},
-        ]
-        if btn_back10:
-            r1[0]["icon_custom_emoji_id"] = btn_back10
-        if btn_play_pause:
-            r1[1]["icon_custom_emoji_id"] = btn_play_pause
-        if btn_fwd10:
-            r1[2]["icon_custom_emoji_id"] = btn_fwd10
-
-        # Row 2: Prev, Wave, Next (3 buttons, 'Волна' fits perfectly on mobile without truncation)
-        r2 = [
-            {"text": "Пред", "callback_data": "player_prev"},
-            {"text": "Волна", "style": "success", "callback_data": "player_wave"},
-            {"text": "След", "callback_data": "player_next"},
-        ]
-        if btn_prev:
-            r2[0]["icon_custom_emoji_id"] = btn_prev
-        if btn_wave:
-            r2[1]["icon_custom_emoji_id"] = btn_wave
-        if btn_next:
-            r2[2]["icon_custom_emoji_id"] = btn_next
-
-        # Row 3: Single full-width Like button
-        is_liked = media_state.get("is_liked", False) if media_state else False
-        btn_heart = icons.get("tag_heart_liked" if is_liked else "tag_heart_unliked")
-        if not btn_heart or btn_heart in ("5330276670303674347", "5346066056710498954", "5346025172916807121", "5348530607729190493"):
-            btn_heart = "5346267379007530615" if is_liked else "5346165399304055198"
-        heart_text = "В любимых" if is_liked else "В избранное"
-        r3_btn = {"text": heart_text, "callback_data": "player_toggle_like"}
-        if btn_heart:
-            r3_btn["icon_custom_emoji_id"] = btn_heart
-        r3 = [r3_btn]
-
-        return {"inline_keyboard": [r1, r2, r3]}
-
     def console_menu_markup(self, target="desktop", shell="powershell"):
         shell_btn_text = "Shell: PowerShell" if (shell or "").lower() == "powershell" else "Shell: CMD"
         target_btn_text = "Цель: Desktop" if (target or "").lower() == "desktop" else "Цель: SYSTEM"
         close_btn = {"text": "Закрыть консоль", "callback_data": "console_close"}
         if ICONS.get("cross") or ICONS.get("back"):
             close_btn["icon_custom_emoji_id"] = ICONS.get("cross") or ICONS.get("back")
-        return {
-            "inline_keyboard": [
-                [
-                    {"text": shell_btn_text, "style": "primary", "callback_data": "console_toggle_shell"},
-                    {"text": target_btn_text, "style": "primary", "callback_data": "console_toggle_target"},
-                ],
-                [
-                    {"text": "whoami", "callback_data": "console_quick:whoami"},
-                    {"text": "ipconfig", "callback_data": "console_quick:ipconfig"},
-                ],
-                [
-                    {"text": "tasklist", "callback_data": "console_quick:tasklist"},
-                    {"text": "dir", "callback_data": "console_quick:dir"},
-                ],
-                [
-                    close_btn,
-                ],
-            ]
-        }
-
-    def launch_card_markup(
-        self,
-        stage: str = "POWERING_ON",
-        target_mode: str | None = None,
-        target_label: str | None = None,
-        show_emergency: bool = False,
-    ) -> dict:
-        apps_icon = ICONS.get("apps")
-        lock_icon = ICONS.get("lock")
-        game_icon = ICONS.get("game")
-        cross_icon = ICONS.get("cross")
-        check_icon = ICONS.get("check")
-        power_icon = ICONS.get("power")
-        alert_icon = ICONS.get("alert") or power_icon
-
-        rows = []
-        if target_mode is None and stage == "POWERING_ON":
-            hero_btn = {
-                "text": "Разблок + Сетап",
-                "style": "success",
-                "callback_data": "flow_unlock_and_workspace",
-            }
-            if apps_icon:
-                hero_btn["icon_custom_emoji_id"] = apps_icon
-            rows.append([hero_btn])
-
-            unlock_btn = {
-                "text": "Только разблок",
-                "style": "primary",
-                "callback_data": "flow_unlock_yes",
-            }
-            if lock_icon:
-                unlock_btn["icon_custom_emoji_id"] = lock_icon
-
-            game_btn = {
-                "text": "Разблок + Игра",
-                "style": "primary",
-                "callback_data": "flow_unlock_and_game",
-            }
-            if game_icon:
-                game_btn["icon_custom_emoji_id"] = game_icon
-            rows.append([unlock_btn, game_btn])
-
-            skip_btn = {
-                "text": "Без разблокировки",
-                "style": "danger",
-                "callback_data": "flow_unlock_no",
-            }
-            if cross_icon:
-                skip_btn["icon_custom_emoji_id"] = cross_icon
-            rows.append([skip_btn])
-        else:
-            badge_text = target_label or "Разблок запланирован"
-            badge_btn = {
-                "text": badge_text,
-                "style": "success",
-                "callback_data": "noop",
-            }
-            if check_icon:
-                badge_btn["icon_custom_emoji_id"] = check_icon
-            rows.append([badge_btn])
-
-            cancel_btn = {
-                "text": "Отмена",
-                "style": "danger",
-                "callback_data": "flow_unlock_no",
-            }
-            if cross_icon:
-                cancel_btn["icon_custom_emoji_id"] = cross_icon
-            rows.append([cancel_btn])
-
-        if show_emergency:
-            emerg_btn = {
-                "text": "Аварийное выключение",
-                "style": "danger",
-                "callback_data": "emergency_power_off",
-            }
-            if alert_icon:
-                emerg_btn["icon_custom_emoji_id"] = alert_icon
-            rows.append([emerg_btn])
-
-        return {"inline_keyboard": rows}
-
-    def emergency_power_off_confirm_markup(self) -> dict:
-        power_icon = ICONS.get("power")
-        cross_icon = ICONS.get("cross")
-
-        force_btn = {
-            "text": "Да, выключить принудительно",
-            "style": "danger",
-            "callback_data": "emergency_power_off_confirm",
-        }
-        if power_icon:
-            force_btn["icon_custom_emoji_id"] = power_icon
-
-        cancel_btn = {
-            "text": "Отмена",
-            "style": "primary",
-            "callback_data": "power_menu",
-        }
-        if cross_icon:
-            cancel_btn["icon_custom_emoji_id"] = cross_icon
-
-        return {
-            "inline_keyboard": [
-                [force_btn],
-                [cancel_btn],
-            ]
-        }
-
-    @staticmethod
-    def format_antigravity_account_label(acc: dict, accounts: list) -> str:
-        return _ag_format_account_label(acc, accounts)
-
-    def antigravity_card_markup(self, data: dict) -> dict:
-        return _ag_card_markup(data)
-
-    def antigravity_account_markup(self, data: dict, account_ref: str) -> dict:
-        return _ag_account_markup(data, account_ref)
-
-    def antigravity_settings_markup(self, data: dict) -> dict:
-        return _ag_settings_markup(data)
+        return {"inline_keyboard": [
+            [{"text": shell_btn_text, "style": "primary", "callback_data": "console_toggle_shell"},
+             {"text": target_btn_text, "style": "primary", "callback_data": "console_toggle_target"}],
+            [{"text": "whoami", "callback_data": "console_quick:whoami"}, {"text": "ipconfig", "callback_data": "console_quick:ipconfig"}],
+            [{"text": "tasklist", "callback_data": "console_quick:tasklist"}, {"text": "dir", "callback_data": "console_quick:dir"}],
+            [close_btn],
+        ]}
 
 
 

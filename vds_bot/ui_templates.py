@@ -3,114 +3,13 @@
 
 import html
 import logging
-import math
-import re
 
-from .antigravity_ui import (
-    antigravity_account_text as _ag_account_text,
-)
-from .antigravity_ui import (
-    antigravity_card_text as _ag_card_text,
-)
-from .antigravity_ui import (
-    antigravity_settings_text as _ag_settings_text,
-)
-from .ui_icons import DEFAULT_PLAYER_ICONS, ICONS
+from .player_ui import safe_emoji_attr as _safe_emoji_attr
+from .player_ui import safe_finite_float as _safe_finite_float
+from .ui_icons import ICONS
 from .ui_markups import UiMarkupsMixin
 
 LOG = logging.getLogger("pc-control-bot.ui_templates")
-
-
-def _safe_finite_float(val, default=0.0):
-    if val is None or isinstance(val, bool):
-        return default
-    try:
-        parsed = float(val)
-    except (TypeError, ValueError):
-        return default
-    return parsed if math.isfinite(parsed) else default
-
-
-def _safe_emoji_attr(val):
-    return html.escape(str(val), quote=True)
-
-
-def _format_model_family_label(model_id, entry):
-    """Derive readable family label from model display_name or model slug."""
-    raw_name = entry.get("name")
-    if raw_name:
-        cleaned = re.sub(
-            r"\s*\((?:XHigh|High|Medium|Low|Extra Low|Thinking|Tiered)\)\s*$",
-            "",
-            str(raw_name).strip(),
-            flags=re.IGNORECASE,
-        ).strip()
-        return cleaned or str(model_id)
-
-    slug = str(model_id).strip()
-    stripped = re.sub(
-        r"-(?:xhigh|high|medium|low|extra-low|tiered|thinking)$",
-        "",
-        slug,
-        flags=re.IGNORECASE,
-    )
-    if "-" in stripped:
-        tokens = [
-            tok.upper() if tok in ("ai", "gpt", "oss") else (tok if any(c.isdigit() for c in tok) else tok.capitalize())
-            for tok in stripped.split("-")
-            if tok
-        ]
-        if tokens:
-            return " ".join(tokens)
-    return slug
-
-
-def _summarize_model_quotas(quotas, limit=4):
-    """Group per-tier model entries into deduplicated family summaries without hardcoded names."""
-    if not isinstance(quotas, dict) or not quotas:
-        return []
-
-    families = {}
-    for model_id, entry in quotas.items():
-        if not isinstance(entry, dict):
-            continue
-        family = _format_model_family_label(model_id, entry)
-        raw_pct = entry.get("percentage")
-        pct = 0 if raw_pct is None else raw_pct
-        pct_num = _safe_finite_float(pct, 0.0)
-
-        # Keep the original first-seen entry order for stable custom/synthetic tests,
-        # while aggregating lowest percentage per family.
-        if family not in families:
-            lower_fam = f"{family} {model_id}".lower()
-            is_secondary = any(tag in lower_fam for tag in ("lite", "image", "banana", "sonar", "agent"))
-            version_nums = tuple(int(n) for n in re.findall(r"\d+", family)[:3])
-            has_explicit_name = bool(entry.get("name"))
-            families[family] = {
-                "label": family,
-                "pct": pct,
-                "pct_num": pct_num,
-                "is_secondary": is_secondary,
-                "has_explicit_name": has_explicit_name,
-                "version_nums": version_nums,
-            }
-        else:
-            if pct_num < families[family]["pct_num"]:
-                families[family]["pct"] = pct
-                families[family]["pct_num"] = pct_num
-
-    entries = list(families.values())
-    if any(item["version_nums"] for item in entries) and len(entries) > limit:
-        entries.sort(
-            key=lambda item: (
-                not item["is_secondary"],
-                item["has_explicit_name"],
-                item["version_nums"],
-                item["label"],
-            ),
-            reverse=True,
-        )
-    return [(item["label"], item["pct"]) for item in entries[:limit]]
 
 
 def _format_launch_mmss(sec):
@@ -223,105 +122,6 @@ def _build_launch_log_lines(
 
 
 class UiTemplatesMixin(UiMarkupsMixin):
-    def player_card_text(self, media_state):
-        if not media_state or not media_state.get("active"):
-            return "🎵 <b>Яндекс Музыка</b>\n\n<i>Сейчас ничего не играет или плеер закрыт.</i>"
-
-        title = media_state.get("title") or "Неизвестный трек"
-        artist = media_state.get("artist") or "Неизвестный исполнитель"
-        pos = _safe_finite_float(media_state.get("position"), 0.0)
-        dur = _safe_finite_float(media_state.get("duration"), 0.0)
-        is_playing = media_state.get("is_playing", False)
-        icons = dict(DEFAULT_PLAYER_ICONS)
-        if media_state and media_state.get("ui_icons"):
-            icons.update(media_state["ui_icons"])
-
-        tag_note = icons.get("tag_note")
-        tag_artist = icons.get("tag_artist")
-        note_badge = f'<tg-emoji emoji-id="{_safe_emoji_attr(tag_note)}">🎵</tg-emoji> ' if tag_note else ""
-
-        # Artist Avatar: Use artist circular avatar custom emoji if available, fallback to white headphone tag
-        artist_avatar_id = media_state.get("artist_avatar_id") if media_state else None
-        if artist_avatar_id:
-            artist_badge = f'<tg-emoji emoji-id="{_safe_emoji_attr(artist_avatar_id)}">👤</tg-emoji> '
-        elif tag_artist:
-            artist_badge = f'<tg-emoji emoji-id="{_safe_emoji_attr(tag_artist)}">🎧</tg-emoji> '
-        else:
-            artist_badge = ""
-
-        # Title and artist formatting (clamp plaintext so HTML tags never exceed Telegram 1024-char caption limit)
-        raw_title = str(title).strip()
-        raw_artist = str(artist).strip()
-        if len(raw_title) > 180:
-            raw_title = raw_title[:179] + "…"
-        if len(raw_artist) > 140:
-            raw_artist = raw_artist[:139] + "…"
-        safe_title = html.escape(raw_title, quote=False)
-        safe_artist = html.escape(raw_artist, quote=False)
-
-        # 2. Format timeline & progress bar
-        # Add +2s latency compensation when playing, and +1s to duration
-        display_pos = max(0.0, (pos + 2.0) if is_playing else pos)
-        display_dur = max(0.0, (dur + 1.0) if dur > 0 else 0.0)
-        if display_dur > 0:
-            display_pos = min(display_dur, display_pos)
-
-        def format_time(seconds):
-            total_sec = max(0, round(seconds))
-            m = total_sec // 60
-            s = total_sec % 60
-            return f"{m:02d}:{s:02d}"
-
-        pos_str = format_time(display_pos)
-        dur_str = format_time(display_dur) if display_dur > 0 else "--:--"
-
-        tag_dot = icons.get("tag_slider_dot") or ICONS.get("dot", "5330193051585391352")
-        dot = f'<tg-emoji emoji-id="{_safe_emoji_attr(tag_dot)}">⚪</tg-emoji>'
-
-        bar_len = 12
-        if display_dur > 0:
-            pct = min(1.0, max(0.0, display_pos / display_dur))
-            filled = round(pct * (bar_len - 1))
-            bar = "━" * filled + dot + "━" * (bar_len - 1 - filled)
-        else:
-            bar = "━" * (bar_len // 2) + dot + "━" * (bar_len // 2)
-
-        # Vector play/pause status icon matching the minimalist button style
-        btn_play = icons.get("btn_play") or ICONS.get("play", "5330015871299527534")
-        btn_pause = icons.get("btn_pause") or ICONS.get("pause", "5330570905628222348")
-        status_eid = (btn_play if is_playing else btn_pause) or icons.get("tag_status_play" if is_playing else "tag_status_pause")
-        if status_eid:
-            status_badge = f'<tg-emoji emoji-id="{_safe_emoji_attr(status_eid)}">{"▶️" if is_playing else "⏸"}</tg-emoji>'
-        else:
-            status_badge = "▶️" if is_playing else "⏸"
-
-        text = (
-            f'{note_badge}<b>{safe_title}</b>\n'
-            f'{artist_badge}<i>{safe_artist}</i>\n\n'
-            f'{bar}\n'
-            f'{status_badge} <b>{pos_str}</b> / {dur_str}'
-        )
-        return text
-
-    def player_card_caption(self, media_state):
-        text = self.player_card_text(media_state)
-        if len(text) <= 1024:
-            return text
-        # Trim raw title/artist progressively BEFORE HTML escaping/wrapping so tags never break.
-        raw_title = str((media_state or {}).get("title") or "").strip()
-        raw_artist = str((media_state or {}).get("artist") or "").strip()
-        for t_limit, a_limit in ((60, 50), (36, 30), (20, 16), (8, 8)):
-            trimmed_state = dict(media_state or {})
-            trimmed_state["title"] = (raw_title[: t_limit - 1] + "…") if len(raw_title) > t_limit else raw_title
-            trimmed_state["artist"] = (raw_artist[: a_limit - 1] + "…") if len(raw_artist) > a_limit else raw_artist
-            text = self.player_card_text(trimmed_state)
-            if len(text) <= 1024:
-                return text
-        trimmed_state = dict(media_state or {})
-        trimmed_state["title"] = ""
-        trimmed_state["artist"] = ""
-        return self.player_card_text(trimmed_state)
-
     def activity_card_text(self, summary_data, date_str):
         safe_date = html.escape(str(date_str))
         if not summary_data:
@@ -569,13 +369,4 @@ class UiTemplatesMixin(UiMarkupsMixin):
             "<i>Это приведет к принудительному обесточиванию материнской платы (Hard Power Off).\n"
             "Используйте только если Windows зависла или не отвечает на команды.</i>"
         )
-
-    def antigravity_card_text(self, data: dict, notice: str = "") -> str:
-        return _ag_card_text(data, notice=notice)
-
-    def antigravity_account_text(self, data: dict, account_ref: str, notice: str = "") -> str:
-        return _ag_account_text(data, account_ref, notice=notice)
-
-    def antigravity_settings_text(self, data: dict, notice: str = "") -> str:
-        return _ag_settings_text(data, notice=notice)
 
