@@ -239,7 +239,7 @@ def test_codex_absent_from_workspace_steps_but_available_in_apps_menu():
     assert "codex" not in step_ids
 
     ui = TelegramBotApi("mock_token")
-    menu = ui.apps_menu_markup()
+    menu = ui.templates.apps_menu_markup()
     buttons = [btn["text"] for row in menu["inline_keyboard"] for btn in row]
     assert "Codex" in buttons
 

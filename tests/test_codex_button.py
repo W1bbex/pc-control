@@ -6,7 +6,7 @@ from vds_bot.telegram_ui import TelegramBotApi
 
 def test_codex_button_dispatches_existing_chatgpt_target():
     ui = TelegramBotApi("test")
-    buttons = [button for row in ui.apps_menu_markup()["inline_keyboard"] for button in row]
+    buttons = [button for row in ui.templates.apps_menu_markup()["inline_keyboard"] for button in row]
     button = next(item for item in buttons if item["text"] == "Codex")
     assert button["callback_data"] == "app:ChatGPT"
     assert button.get("icon_custom_emoji_id")

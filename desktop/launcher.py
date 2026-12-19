@@ -11,6 +11,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import psutil
 
@@ -36,6 +37,17 @@ LOG = logging.getLogger("pc-control-agent")
 
 class LauncherMixin:
     """Provides application launch, workspace orchestration, keystroke simulation and process management."""
+
+    config: dict[str, Any]
+
+    if TYPE_CHECKING:
+        def check_happ_vpn_active(self) -> bool: ...
+        def check_incy_vpn_active(self) -> bool: ...
+        def connect_happ_vpn(self, *args: Any, **kwargs: Any) -> dict[str, Any]: ...
+        def connect_incy_vpn(self, *args: Any, **kwargs: Any) -> dict[str, Any]: ...
+        def heal_vpn_and_antigravity(self, *args: Any, **kwargs: Any) -> dict[str, Any]: ...
+        def minimize_all_windows(self) -> Any: ...
+        def probe_google_https(self, *args: Any, **kwargs: Any) -> bool: ...
 
     def _get_workspace_lock(self):
         lock = getattr(self, "workspace_lock", None)
@@ -148,6 +160,60 @@ class LauncherMixin:
         LOG.info("Injected required VPN step at index %d before dependent apps for scenario %r", insert_idx, app_key)
         return updated
 
+    @staticmethod
+    def _parse_step_verification(verification):
+        if isinstance(verification, str):
+            return verification, []
+        ver_type = verification.get("type", "process_name")
+        targets = [t.lower() for t in verification.get("targets", [])]
+        return ver_type, targets
+
+    @staticmethod
+    def _configure_vpn_launch_step(
+        step_id, label, executable, cmd, ver_type, app_key, selected_vpn, connect_vpn, apps_cfg
+    ):
+        is_vpn = (
+            step_id in ("happ_vpn", "incy_vpn", "vpn")
+            or ver_type in ("happ_vpn", "incy_vpn", "vpn")
+            or any(k in str(executable).lower() for k in ("happ.exe", "incy.exe"))
+        )
+        if (app_key or "").lower() in ("happ", "incy") and not connect_vpn:
+            is_vpn = False
+
+        if not is_vpn:
+            exe_low = str(executable).lower()
+            is_happ = connect_vpn and ((ver_type == "happ_vpn") or ("happ.exe" in exe_low))
+            is_incy = connect_vpn and ((ver_type == "incy_vpn") or ("incy.exe" in exe_low))
+            return step_id, label, executable, cmd, is_happ, is_incy
+
+        is_happ = selected_vpn == "happ"
+        cfg_key = "Happ" if is_happ else "INCY"
+        default_exe = r"C:\Program Files\FlyFrogLLC\Happ\Happ.exe" if is_happ else r"C:\Program Files\INCY\incy.exe"
+        resolved_exe = os.path.expandvars(str(apps_cfg.get(cfg_key, default_exe)))
+        return (
+            "happ_vpn" if is_happ else "incy_vpn",
+            "Happ (VPN)" if is_happ else "INCY (VPN)",
+            resolved_exe,
+            [resolved_exe],
+            is_happ,
+            not is_happ,
+        )
+
+    @staticmethod
+    def _resolve_executable_path(executable, cmd):
+        if "*" in str(executable) or "?" in str(executable):
+            matched = glob.glob(str(executable))
+            if matched:
+                executable = sorted(matched, key=os.path.getmtime, reverse=True)[0]
+                cmd[0] = executable
+
+        resolved_exe = shutil.which(executable)
+        if resolved_exe:
+            return resolved_exe
+        if not Path(executable).exists():
+            raise FileNotFoundError(executable)
+        return executable
+
     def _resolve_launch_step(self, step, idx, app_key, selected_vpn, connect_vpn, total_steps=1):
         step_id = step.get("id") or step.get("step_id", f"step_{idx}")
         label = step.get("label", step_id)
@@ -155,11 +221,7 @@ class LauncherMixin:
         cmd = [os.path.expandvars(str(c)) for c in raw_cmd]
         required = bool(step.get("required", True))
         verification = step.get("verification") or {}
-        if isinstance(verification, str):
-            ver_type, targets = verification, []
-        else:
-            ver_type = verification.get("type", "process_name")
-            targets = [t.lower() for t in verification.get("targets", [])]
+        ver_type, targets = self._parse_step_verification(verification)
 
         if not cmd:
             return None
@@ -173,39 +235,10 @@ class LauncherMixin:
                 "targets": targets, "is_codex": True, "is_happ": False, "is_incy": False,
             }
 
-        is_vpn = (
-            step_id in ("happ_vpn", "incy_vpn", "vpn")
-            or ver_type in ("happ_vpn", "incy_vpn", "vpn")
-            or any(k in str(executable).lower() for k in ("happ.exe", "incy.exe"))
+        step_id, label, executable, cmd, is_happ, is_incy = self._configure_vpn_launch_step(
+            step_id, label, executable, cmd, ver_type, app_key, selected_vpn, connect_vpn, self.config.get("apps", {}),
         )
-        if (app_key or "").lower() in ("happ", "incy") and not connect_vpn:
-            is_vpn = False
-
-        if is_vpn:
-            is_happ = selected_vpn == "happ"
-            is_incy = not is_happ
-            step_id = "happ_vpn" if is_happ else "incy_vpn"
-            label = "Happ (VPN)" if is_happ else "INCY (VPN)"
-            cfg_key = "Happ" if is_happ else "INCY"
-            default_exe = r"C:\Program Files\FlyFrogLLC\Happ\Happ.exe" if is_happ else r"C:\Program Files\INCY\incy.exe"
-            executable = os.path.expandvars(str(self.config.get("apps", {}).get(cfg_key, default_exe)))
-            cmd = [executable]
-        else:
-            is_happ = connect_vpn and ((ver_type == "happ_vpn") or ("happ.exe" in str(executable).lower()))
-            is_incy = connect_vpn and ((ver_type == "incy_vpn") or ("incy.exe" in str(executable).lower()))
-
-        if "*" in str(executable) or "?" in str(executable):
-            matched = glob.glob(str(executable))
-            if matched:
-                executable = sorted(matched, key=os.path.getmtime, reverse=True)[0]
-                cmd[0] = executable
-
-        resolved_exe = shutil.which(executable)
-        if resolved_exe:
-            executable = resolved_exe
-        elif not Path(executable).exists():
-            raise FileNotFoundError(executable)
-
+        executable = self._resolve_executable_path(executable, cmd)
         return {
             "step_id": step_id, "label": label, "cmd": cmd, "executable": executable,
             "required": required, "verification": verification, "ver_type": ver_type,
