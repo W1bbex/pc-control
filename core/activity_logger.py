@@ -19,6 +19,8 @@ from pathlib import Path
 
 import psutil
 
+LOG = logging.getLogger("pc-control.activity")
+
 
 def _init_private_user32():
     """Return a module-private user32 binding so argtypes mutations never collide globally."""
@@ -141,7 +143,7 @@ class ActivityTracker:
             log_dir / "activity.jsonl",
             retention_days=retention_days,
         )
-        self.thread = None
+        self.thread: threading.Thread | None = None
         self._close_on_exit = False
 
     def start(self):
@@ -321,7 +323,7 @@ class ActivityTracker:
                 proc_val = foreground.get("process") or foreground.get("exe")
                 self.on_foreground_change(exe_val, proc_val, foreground.get("title"))
             except Exception as exc:
-                self.logger.debug("Foreground change callback failed: %s", exc)
+                LOG.debug("Foreground change callback failed: %s", exc)
         return foreground_signature, last_foreground, last_heartbeat
 
     def _poll_network_state(self, network_state):
