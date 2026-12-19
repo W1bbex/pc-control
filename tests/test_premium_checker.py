@@ -19,7 +19,7 @@ def test_premium_checker_event_driven(tmp_path):
 
     # Check persistence
     assert cache_file.exists()
-    with open(cache_file, "r", encoding="utf-8") as f:
+    with open(cache_file, encoding="utf-8") as f:
         data = json.load(f)
     assert data["12345"]["is_premium"] is True
 

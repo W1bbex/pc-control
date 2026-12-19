@@ -1,16 +1,19 @@
 """Domain tests for Telegram media player UI templates, PlayerManager, and player_router."""
 
 import tempfile
-import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from vds_bot.player_ui import player_card_caption, player_card_markup, player_card_text
 from vds_bot.telegram_ui import TelegramBotApi
 
+pytestmark = pytest.mark.windows
 
-class TestMediaPlayerUI(unittest.TestCase):
-    def setUp(self):
+
+class TestMediaPlayerUI:
+    def setup_method(self):
         self.ui = TelegramBotApi("dummy_token")
 
     def test_player_card_text_with_emojis(self):
@@ -30,14 +33,20 @@ class TestMediaPlayerUI(unittest.TestCase):
         }
         text = player_card_text(state)
         # Check that 2x2 custom emoji cover grid is not in text (cover sent as photo)
-        self.assertNotIn('<tg-emoji emoji-id="111">⬛</tg-emoji>', text)
-        self.assertNotIn('<tg-emoji emoji-id="333">⬛</tg-emoji>', text)
+        assert '<tg-emoji emoji-id="111">⬛</tg-emoji>' not in text
+
+        assert '<tg-emoji emoji-id="333">⬛</tg-emoji>' not in text
+
         # Check track title and artist
-        self.assertIn("<b>Meant To Be X Lucky Number 3</b>", text)
-        self.assertIn("<i>Virtuals</i>", text)
+        assert "<b>Meant To Be X Lucky Number 3</b>" in text
+
+        assert "<i>Virtuals</i>" in text
+
         # Check timeline formatted (+2s latency compensation: 75s+2s=77s -> 01:17)
-        self.assertIn("01:17", text)
-        self.assertIn('<tg-emoji emoji-id="5330193051585391352">⚪</tg-emoji>', text)
+        assert "01:17" in text
+
+        assert '<tg-emoji emoji-id="5330193051585391352">⚪</tg-emoji>' in text
+
 
     def test_player_card_with_artist_avatar_and_white_icon(self):
         state = {
@@ -56,9 +65,11 @@ class TestMediaPlayerUI(unittest.TestCase):
         }
         text = player_card_text(state)
         # Verify artist avatar emoji is rendered
-        self.assertIn('<tg-emoji emoji-id="999999">👤</tg-emoji>', text)
+        assert '<tg-emoji emoji-id="999999">👤</tg-emoji>' in text
+
         # Verify white btn_play emoji is used instead of colored tag_status_play
-        self.assertIn('<tg-emoji emoji-id="10">▶️</tg-emoji>', text)
+        assert '<tg-emoji emoji-id="10">▶️</tg-emoji>' in text
+
 
 
     def test_player_card_markup_styles_and_icons(self):
@@ -77,35 +88,54 @@ class TestMediaPlayerUI(unittest.TestCase):
         }
         markup = player_card_markup(state)
         rows = markup["inline_keyboard"]
-        self.assertEqual(len(rows), 3)  # Exactly 3 rows: controls, navigation, like
+        assert len(rows) == 3  # Exactly 3 rows: controls, navigation, like
 
         # Row 1: back10, pause (primary blue), fwd10
         r1 = rows[0]
-        self.assertEqual(len(r1), 3)
-        self.assertEqual(r1[0]["text"], "10с")
-        self.assertEqual(r1[0]["icon_custom_emoji_id"], "13")
-        self.assertEqual(r1[1]["text"], "Пауза")
-        self.assertEqual(r1[1]["style"], "primary")
-        self.assertEqual(r1[1]["icon_custom_emoji_id"], "11")
-        self.assertEqual(r1[2]["text"], "10с")
-        self.assertEqual(r1[2]["icon_custom_emoji_id"], "12")
+        assert len(r1) == 3
+
+        assert r1[0]["text"] == "10с"
+
+        assert r1[0]["icon_custom_emoji_id"] == "13"
+
+        assert r1[1]["text"] == "Пауза"
+
+        assert r1[1]["style"] == "primary"
+
+        assert r1[1]["icon_custom_emoji_id"] == "11"
+
+        assert r1[2]["text"] == "10с"
+
+        assert r1[2]["icon_custom_emoji_id"] == "12"
+
 
         # Row 2: prev, wave (success green), next (3 buttons)
         r2 = rows[1]
-        self.assertEqual(len(r2), 3)
-        self.assertEqual(r2[0]["text"], "Пред")
-        self.assertEqual(r2[0]["icon_custom_emoji_id"], "14")
-        self.assertEqual(r2[1]["text"], "Волна")
-        self.assertEqual(r2[1]["style"], "success")
-        self.assertEqual(r2[1]["icon_custom_emoji_id"], "16")
-        self.assertEqual(r2[2]["text"], "След")
-        self.assertEqual(r2[2]["icon_custom_emoji_id"], "15")
+        assert len(r2) == 3
+
+        assert r2[0]["text"] == "Пред"
+
+        assert r2[0]["icon_custom_emoji_id"] == "14"
+
+        assert r2[1]["text"] == "Волна"
+
+        assert r2[1]["style"] == "success"
+
+        assert r2[1]["icon_custom_emoji_id"] == "16"
+
+        assert r2[2]["text"] == "След"
+
+        assert r2[2]["icon_custom_emoji_id"] == "15"
+
 
         # Row 3: like button alone (no duplicate emoji in text)
         r3 = rows[2]
-        self.assertEqual(len(r3), 1)
-        self.assertEqual(r3[0]["text"], "В избранное")
-        self.assertEqual(r3[0]["callback_data"], "player_toggle_like")
+        assert len(r3) == 1
+
+        assert r3[0]["text"] == "В избранное"
+
+        assert r3[0]["callback_data"] == "player_toggle_like"
+
 
     def test_player_card_paused_state(self):
         state = {
@@ -115,11 +145,13 @@ class TestMediaPlayerUI(unittest.TestCase):
         }
         markup = player_card_markup(state)
         # Button should show 'Плей' when paused
-        self.assertEqual(markup["inline_keyboard"][0][1]["text"], "Плей")
+        assert markup["inline_keyboard"][0][1]["text"] == "Плей"
+
     def test_settings_menu_has_activity(self):
         markup = self.ui.templates.settings_menu_markup()
         all_cbs = [btn["callback_data"] for row in markup["inline_keyboard"] for btn in row]
-        self.assertIn("menu_activity", all_cbs)
+        assert "menu_activity" in all_cbs
+
 
     def test_seek_ticks_conversion(self):
         import asyncio
@@ -143,9 +175,12 @@ class TestMediaPlayerUI(unittest.TestCase):
         mm._get_manager = MagicMock(return_value=asyncio.sleep(0, result=MagicMock()))
         mm._get_target_session = MagicMock(return_value=FakeSession())
         ok = asyncio.run(mm._execute_control_async("seek", delta=10.0))
-        self.assertTrue(ok)
-        self.assertEqual(calls[0], timedelta(seconds=15.5))
-        self.assertEqual(calls[1], 155000000)
+        assert ok
+
+        assert calls[0] == timedelta(seconds=15.5)
+
+        assert calls[1] == 155000000
+
 
     def test_multi_artist_matching_in_resolve_track(self):
         from core.media_manager import MediaManager
@@ -175,9 +210,12 @@ class TestMediaPlayerUI(unittest.TestCase):
 
         # Search with comma-separated artists and slight duration difference
         title, artist, tid, is_liked, cover = mm._resolve_track("idk", "седьмоенебо, sekairotten", 130.0)
-        self.assertEqual(tid, "155806688")
-        self.assertTrue(is_liked)
-        self.assertEqual(cover, "https://covers.example.test/track/400x400")
+        assert tid == "155806688"
+
+        assert is_liked
+
+        assert cover == "https://covers.example.test/track/400x400"
+
 
     def test_obsolete_heart_emoji_id_remapped(self):
         # Obsolete heart ID in ui_icons
@@ -194,7 +232,8 @@ class TestMediaPlayerUI(unittest.TestCase):
         markup = player_card_markup(state)
         # Check that like button remapped obsolete ID to 5346267379007530615
         btn_heart = markup["inline_keyboard"][2][0]
-        self.assertEqual(btn_heart["icon_custom_emoji_id"], "5346267379007530615")
+        assert btn_heart["icon_custom_emoji_id"] == "5346267379007530615"
+
 
     def test_unliked_heart_crossed_out(self):
         from vds_bot.monitoring import MonitoringManager
@@ -212,8 +251,10 @@ class TestMediaPlayerUI(unittest.TestCase):
         }
         markup = player_card_markup(state)
         btn_heart = markup["inline_keyboard"][2][0]
-        self.assertEqual(btn_heart["icon_custom_emoji_id"], "5346165399304055198")
-        self.assertEqual(btn_heart["text"], "В избранное")
+        assert btn_heart["icon_custom_emoji_id"] == "5346165399304055198"
+
+        assert btn_heart["text"] == "В избранное"
+
 
         # In monitoring dashboard text
         mock_mqtt = MagicMock()
@@ -225,8 +266,10 @@ class TestMediaPlayerUI(unittest.TestCase):
             mm.latest_received_at = 9999999999.0
             mm.latest_telemetry = {"user_active": True}
             text = mm.dashboard_text(state)
-        self.assertIn("5346165399304055198", text)
-        self.assertIn("💔", text)
+        assert "5346165399304055198" in text
+
+        assert "💔" in text
+
 
     def test_title_match_required_in_resolve_track(self):
         from core.media_manager import MediaManager
@@ -267,9 +310,12 @@ class TestMediaPlayerUI(unittest.TestCase):
 
         # Resolve 'sekairotten' - must NEVER pick 'idk' despite 'idk' being in likes!
         title, artist, tid, is_liked, cover = mm._resolve_track("sekairotten", "sekairotten", 122.0)
-        self.assertEqual(title, "sekairotten")
-        self.assertEqual(tid, "154887343")
-        self.assertFalse(is_liked)
+        assert title == "sekairotten"
+
+        assert tid == "154887343"
+
+        assert not (is_liked)
+
 
 
 def test_player_manager_failed_cover_prevents_card_recreation_loop():

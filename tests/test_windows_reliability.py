@@ -19,6 +19,8 @@ from desktop.telemetry import TelemetryMixin
 from desktop.vpn_manager import VpnManagerMixin
 from system.command_history import resolve_command_history_path
 
+pytestmark = pytest.mark.windows
+
 
 def test_esc_failure_ack_reflects_result():
     dispatcher = ActionDispatcherMixin()

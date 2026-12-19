@@ -8,9 +8,13 @@ import urllib.error
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from agent import PCControlAgent
 from desktop.launcher import LauncherMixin
 from desktop.vpn_manager import VpnManagerMixin
+
+pytestmark = pytest.mark.windows
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 

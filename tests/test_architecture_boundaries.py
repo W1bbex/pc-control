@@ -20,37 +20,11 @@ MAX_MODULE_LOC = 500
 _SKIP_PARTS = {".venv", "venv", "__pycache__", ".git", ".cache", "build", "dist", "backups", "data", "logs"}
 
 CLI_PRINT_ALLOWLIST: frozenset[str] = frozenset()
-ENV_READ_ALLOWLIST: frozenset[str] = frozenset({"core/runtime_config.py"})
-# Ratchet: pre-existing legacy debt (shrink-only)
-LEGACY_ENV_READ_ALLOWLIST: frozenset[str] = frozenset(
+ENV_READ_ALLOWLIST: frozenset[str] = frozenset(
     {
-        "agent.py",
-        "boot_agent.py",
-        "core/antigravity/db_reader.py",
-        "core/antigravity/native_store.py",
-        "core/antigravity/oauth_refresh.py",
-        "core/antigravity/process.py",
-        "core/antigravity/quota_cache.py",
-        "core/antigravity/service.py",
-        "core/antigravity/settings.py",
-        "core/antigravity/writers.py",
-        "core/app_emoji_manager.py",
-        "core/command_auth.py",
-        "core/media_defaults.py",
-        "desktop/action_dispatcher.py",
-        "desktop/codex_launch.py",
-        "desktop/os_events.py",
-        "desktop/sensors.py",
-        "system/action_dispatcher.py",
-        "system/hardware_monitor.py",
-        "system/process_manager.py",
-        "vds_bot/bot.py",
-        "vds_bot/dashboard_refresher.py",
-        "vds_bot/monitoring.py",
-        "vds_bot/mqtt_dispatcher.py",
-        "vds_bot/player_manager.py",
-        "vds_bot/power_scheduler.py",
-        "vds_bot/power_state.py",
+        "core/runtime_config.py",
+        "vds_bot/config.py",
+        "core/command_auth.py",  # Standalone VDS-deployed HMAC module (no Windows runtime_config dep)
     }
 )
 LEGACY_OVERSIZED_ALLOWLIST: frozenset[str] = frozenset(
@@ -58,13 +32,11 @@ LEGACY_OVERSIZED_ALLOWLIST: frozenset[str] = frozenset(
         "agent.py",
         "boot_agent.py",
         "core/antigravity/quota_client.py",
-        "core/antigravity/writers.py",
         "core/stealth_guard.py",
         "desktop/launcher.py",
         "desktop/telemetry.py",
         "vds_bot/antigravity_ui.py",
         "vds_bot/bot.py",
-        "vds_bot/health_engine.py",
         "vds_bot/monitoring.py",
         "vds_bot/mqtt_dispatcher.py",
         "vds_bot/mqtt_gateway.py",
@@ -74,24 +46,17 @@ LEGACY_OVERSIZED_ALLOWLIST: frozenset[str] = frozenset(
         "vds_bot/workspace_runner.py",
     }
 )
-LEGACY_UNITTEST_ALLOWLIST: frozenset[str] = frozenset(
-    {
-        "tests/test_activity_db.py",
-        "tests/test_activity_logger.py",
-        "tests/test_agent_payloads.py",
-        "tests/test_console.py",
-        "tests/test_launch_app_env.py",
-        "tests/test_media_player_ui.py",
-        "tests/test_pc_state_machine.py",
-        "tests/test_physical_button.py",
-    }
-)
 
 FORBIDDEN_LAYER_IMPORTS: dict[str, tuple[str, ...]] = {
     "core": ("desktop", "system", "vds_bot"),
     "desktop": ("vds_bot",),
     "system": ("vds_bot",),
 }
+
+UI_TRANSPORT_EXEMPT: frozenset[str] = frozenset({"vds_bot/telegram_ui.py"})
+FORBIDDEN_UI_MODULES: frozenset[str] = frozenset(
+    {"sqlite3", "requests", "history", "mqtt_gateway", "mqtt_dispatcher"}
+)
 
 
 def _iter_prod_files() -> list[Path]:
@@ -139,7 +104,7 @@ def test_no_disallowed_print_calls() -> None:
 
 
 def test_env_reads_confined_to_config() -> None:
-    allowed = ENV_READ_ALLOWLIST | LEGACY_ENV_READ_ALLOWLIST
+    allowed = ENV_READ_ALLOWLIST
     violations: list[str] = []
     for path in _iter_prod_files():
         rel = path.relative_to(ROOT).as_posix()
@@ -161,8 +126,6 @@ def test_no_unittest_testcase_in_tests() -> None:
     violations: list[str] = []
     for path in sorted(TESTS_ROOT.rglob("*.py")):
         rel = path.relative_to(ROOT).as_posix()
-        if rel in LEGACY_UNITTEST_ALLOWLIST:
-            continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
             if isinstance(node, ast.ClassDef):
@@ -206,3 +169,44 @@ def test_layer_import_boundaries() -> None:
                 if any(name == bad or name.startswith(bad + ".") for bad in forbidden):
                     violations.append(f"{rel}:{node.lineno} imports {name}")
     assert not violations, f"Layer boundary violations: {violations}"
+
+
+def _is_vds_ui_module(rel: str) -> bool:
+    if not rel.startswith("vds_bot/") or rel in UI_TRANSPORT_EXEMPT:
+        return False
+    name = Path(rel).name
+    return name.startswith("ui_") or name.endswith("_ui.py")
+
+
+def _extract_imported_roots(node: ast.AST) -> list[str]:
+    if isinstance(node, ast.Import):
+        return [alias.name for alias in node.names]
+    if not isinstance(node, ast.ImportFrom):
+        return []
+    names: list[str] = []
+    if node.module:
+        names.append(node.module)
+    if node.level > 0:
+        names.extend(alias.name for alias in node.names)
+    return names
+
+
+def _matches_forbidden_ui_module(name: str) -> bool:
+    parts = name.split(".")
+    if parts[0] in FORBIDDEN_UI_MODULES:
+        return True
+    return parts[0] == "vds_bot" and len(parts) > 1 and parts[1] in FORBIDDEN_UI_MODULES
+
+
+def test_vds_ui_modules_do_not_import_storage_or_transport() -> None:
+    violations: list[str] = []
+    for path in _iter_prod_files():
+        rel = path.relative_to(ROOT).as_posix()
+        if not _is_vds_ui_module(rel):
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            for name in _extract_imported_roots(node):
+                if _matches_forbidden_ui_module(name):
+                    violations.append(f"{rel}:{node.lineno} imports {name}")
+    assert not violations, f"UI module storage/transport import violations: {violations}"

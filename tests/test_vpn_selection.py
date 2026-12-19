@@ -11,6 +11,8 @@ from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
 from vds_bot.telegram_ui import TelegramBotApi
 from vds_bot.workspace_runner import get_workspace_steps
 
+pytestmark = pytest.mark.windows
+
 # ==============================================================================
 # Desktop Agent VPN Tests
 # ==============================================================================

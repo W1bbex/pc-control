@@ -13,6 +13,8 @@ import pytest
 
 from core.mqtt_fallback import patch_paho_sockpair
 
+pytestmark = pytest.mark.windows
+
 
 def test_patch_paho_sockpair_catches_winerror_10054_and_1236():
     orig_loop = mqtt.Client._loop
@@ -188,6 +190,7 @@ def test_agent_environment_overrides_preserve_git_subprocess_environment():
         [
             sys.executable, "-u", "-m", "pytest", "-q",
             "tests/test_agent_mqtt_watchdog.py::test_system_agent_exits_when_mqtt_config_invalid",
+            "tests/test_antigravity_engine.py::test_service_overview_switch_warmup_and_settings",
             "tests/test_antigravity_engine.py::test_launch_ide_raises_runtime_error_when_binary_missing",
             "tests/test_bot_runtime.py::test_auto_backup_and_gitignore_exclude_secrets_and_firmware_builds",
         ],

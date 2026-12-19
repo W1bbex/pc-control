@@ -10,6 +10,8 @@ from desktop.launcher import LauncherMixin
 from vds_bot.mqtt_dispatcher import MqttDispatcher
 from vds_bot.routers.workspace_router import route_workspace_callback
 
+pytestmark = pytest.mark.windows
+
 
 @pytest.mark.parametrize("variant", ["1", "2", "3"])
 def test_variant_passes_distinct_launch_command_and_reports_visible_window(variant):

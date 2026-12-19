@@ -270,7 +270,7 @@ def test_quota_client_cross_poll_tier_and_warmup():
     assert find_warmup_candidates([acc], scope="weekly", now=t0)[0][1] == ["weekly"]
 
 
-def test_service_overview_switch_warmup_and_settings(tmp_path):
+def test_service_overview_switch_warmup_and_settings(tmp_path, monkeypatch):
     db_path = tmp_path / "cloud_accounts.db"
     cfg_path = tmp_path / "settings.json"
     qcache = tmp_path / "quota_cache.json"
@@ -331,8 +331,8 @@ def test_service_overview_switch_warmup_and_settings(tmp_path):
         pinged.append(acc.email)
         return {"account": acc, "email": acc.email, "model": model or "gemini-4-hydrogen-low", "prompt": "тест", "status": 200}
 
-    with patch.dict("os.environ", {"AG_QUOTA_CACHE": str(qcache)}), \
-         patch.object(AntigravityService, "is_ide_running", return_value=False), \
+    monkeypatch.setenv("AG_QUOTA_CACHE", str(qcache))
+    with patch.object(AntigravityService, "is_ide_running", return_value=False), \
          patch("core.antigravity.service.find_blocking_processes", return_value=[]), \
          patch("core.antigravity.service.stop_target_processes", return_value=True) as mock_stop, \
          patch("core.antigravity.service.kill_ide"), \
@@ -512,7 +512,7 @@ def test_refresh_access_token_requires_and_uses_env_credentials(monkeypatch):
     assert captured["client_secret"] == "env-client-secret"
 
 
-def test_switch_account_enforces_auto_close_clients_setting(tmp_path):
+def test_switch_account_enforces_auto_close_clients_setting(tmp_path, monkeypatch):
     assert AppSettings().auto_close_clients is True
 
     db_path = tmp_path / "cloud_accounts.db"
@@ -540,8 +540,8 @@ def test_switch_account_enforces_auto_close_clients_setting(tmp_path):
     def fake_blocking(target: str) -> list[str]:
         return ["Antigravity IDE.exe"] if target in ("ide", "all") else []
 
-    with patch.dict("os.environ", {"AG_QUOTA_CACHE": str(qcache)}), \
-         patch.object(AntigravityService, "is_ide_running", return_value=True), \
+    monkeypatch.setenv("AG_QUOTA_CACHE", str(qcache))
+    with patch.object(AntigravityService, "is_ide_running", return_value=True), \
          patch("core.antigravity.service.find_blocking_processes", side_effect=fake_blocking), \
          patch("core.antigravity.service.stop_target_processes", return_value=True) as mock_stop, \
          patch("core.antigravity.service.launch_ide", return_value=True) as mock_launch:

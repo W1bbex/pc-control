@@ -1,5 +1,6 @@
 """Tests for VDS telemetry history persistence, chart rendering, and numeric/alert guards."""
 
+import contextlib
 import sqlite3
 import time
 from types import SimpleNamespace
@@ -37,7 +38,7 @@ def test_history_insert_sanitizes_non_finite_metrics_and_invalid_idle_seconds(tm
     history.insert({"ts": now_ts + 2, "idle_seconds": float("inf")})
     history.insert({"ts": now_ts + 3, "idle_seconds": 42.9})
 
-    with sqlite3.connect(history.path) as conn:
+    with contextlib.closing(sqlite3.connect(history.path)) as conn:
         rows = conn.execute(
             "SELECT ts, cpu_load, cpu_temp, gpu_load, gpu_temp, gpu_power, ram_percent, "
             "disk_c_percent, download_mbps, upload_mbps, idle_seconds "
@@ -73,7 +74,7 @@ def test_history_insert_replaces_out_of_range_or_non_finite_timestamps(tmp_path,
     history.insert({"ts": bad_ts, "cpu": {"load_percent": 33.0}})
     after = int(time.time()) + 5
 
-    with sqlite3.connect(history.path) as conn:
+    with contextlib.closing(sqlite3.connect(history.path)) as conn:
         ts_values = [row[0] for row in conn.execute("SELECT ts FROM telemetry").fetchall()]
 
     assert len(ts_values) == 1
@@ -86,7 +87,7 @@ def test_history_render_chart_ignores_corrupt_db_timestamps_and_uses_accurate_le
     history.insert({"ts": now - 180, "cpu": {"load_percent": 20.0}, "user_active": True})
     history.insert({"ts": now - 60, "cpu": None, "gpu": {"load_percent": 35.0}, "user_active": False})
 
-    with sqlite3.connect(history.path) as conn:
+    with contextlib.closing(sqlite3.connect(history.path)) as conn:
         conn.execute(
             "INSERT OR REPLACE INTO telemetry (ts, host, cpu_load) VALUES (?, ?, ?)",
             (10**14, "corrupt", 99.0),
@@ -242,7 +243,7 @@ def test_history_insert_same_second_merges_fields_without_overwriting_existing_v
         }
     )
 
-    with sqlite3.connect(history.path) as conn:
+    with contextlib.closing(sqlite3.connect(history.path)) as conn:
         merged = conn.execute(
             "SELECT host, cpu_load, cpu_temp, gpu_load, gpu_temp, gpu_power, "
             "ram_percent, download_mbps, idle_seconds, user_active "
@@ -254,7 +255,7 @@ def test_history_insert_same_second_merges_fields_without_overwriting_existing_v
 
     # Explicit user_active=False in the same second still updates user_active cleanly.
     history.insert({"ts": ts_val, "host": "workstation", "user_active": False})
-    with sqlite3.connect(history.path) as conn:
+    with contextlib.closing(sqlite3.connect(history.path)) as conn:
         updated = conn.execute(
             "SELECT host, gpu_temp, user_active FROM telemetry WHERE ts = ?",
             (ts_val,),
@@ -286,7 +287,7 @@ def test_history_insert_sanitizes_string_float_ts_and_string_values(tmp_path):
     # Should not raise ValueError or AttributeError
     hm.insert(bad_payload)
 
-    with hm.lock, hm._connect() as conn:
+    with hm.lock, contextlib.closing(hm._connect()) as conn:
         row = conn.execute("SELECT ts, host, cpu_load FROM telemetry WHERE ts = ?", (now_ts,)).fetchone()
         assert row is not None
         assert row[0] == now_ts
@@ -361,8 +362,8 @@ def test_history_insert_stores_null_when_drive_c_missing(tmp_path):
         "ts": time.time(),
         "disks": [{"drive": "D:", "used_percent": 93.2}],
     })
-    conn = hm._connect()
-    row = conn.execute("SELECT disk_c_percent FROM telemetry").fetchone()
+    with contextlib.closing(hm._connect()) as conn:
+        row = conn.execute("SELECT disk_c_percent FROM telemetry").fetchone()
     assert row[0] is None
 
 
@@ -374,12 +375,12 @@ def test_history_rejects_far_future_ts_and_bounds_rows_upper_limit(tmp_path):
     now = int(time.time())
     with patch("vds_bot.history.time.time", return_value=float(now)):
         hm.insert({"ts": now + 10000, "cpu": {"load_percent": 50.0}})
-        conn = hm._connect()
-        stored_ts = conn.execute("SELECT ts FROM telemetry").fetchone()[0]
-        assert stored_ts == now
+        with contextlib.closing(hm._connect()) as conn:
+            stored_ts = conn.execute("SELECT ts FROM telemetry").fetchone()[0]
+            assert stored_ts == now
 
-        # Even if a bogus future row was already in SQLite, rows() caps upper limit to now + 300
-        conn.execute("INSERT INTO telemetry (ts, cpu_load) VALUES (?, ?)", (now + 7200, 99.0))
-        conn.commit()
+            # Even if a bogus future row was already in SQLite, rows() caps upper limit to now + 300
+            conn.execute("INSERT INTO telemetry (ts, cpu_load) VALUES (?, ?)", (now + 7200, 99.0))
+            conn.commit()
         fetched = hm.rows(3600)
         assert all(r[0] <= now + 300 for r in fetched)

@@ -12,6 +12,8 @@ import boot_agent
 from scripts.type_password import _switch_layout_us_english
 from system import session_manager
 
+pytestmark = pytest.mark.windows
+
 ROOT_DIR = Path(__file__).resolve().parent.parent
 
 

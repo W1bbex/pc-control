@@ -630,3 +630,26 @@ def test_power_flow_load_state_deletes_corrupt_file_but_preserves_on_read_error(
         flow3 = PowerFlowManager(MagicMock(), MagicMock())
     assert flow3.stage == PowerFlowStage.IDLE
     assert flow_path.exists()
+
+def test_timeout_does_not_edit_reused_card():
+    mqtt, ui = MagicMock(), MagicMock()
+    flow = PowerFlowManager(ui, mqtt)
+    flow.start_direct_setup(123, 10)
+    mqtt.publish_desktop_action.side_effect = lambda *_: flow.start_reboot_flow(123, 10, send_card=False)
+    assert flow.check_timeout(now=flow.expires_at + 1)
+    assert flow.stage == PowerFlowStage.REBOOTING
+    ui.send_message.assert_not_called()
+
+def test_timeout_delivery_guard_expires_on_next_generation():
+    ui = MagicMock()
+    flow = PowerFlowManager(ui, MagicMock())
+    flow.start_direct_setup(123, 10)
+    assert flow.check_timeout(now=flow.expires_at + 1)
+    guard = ui.send_message.call_args.kwargs["guard"]
+    assert guard()
+    flow.start_reboot_flow(123, 10, send_card=False)
+    assert flow.start_direct_setup(123, 10) is None
+    assert flow.stage == PowerFlowStage.REBOOTING
+    assert not guard()
+    flow.reset_flow()
+    assert not guard()

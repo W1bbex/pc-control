@@ -8,7 +8,11 @@ import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
 from core.media_manager import MediaManager
+
+pytestmark = pytest.mark.windows
 
 
 def test_media_manager_uses_keyboard_when_no_playback_session():

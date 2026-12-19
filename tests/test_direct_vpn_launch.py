@@ -1,8 +1,12 @@
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from desktop.action_dispatcher import ActionDispatcherMixin
 from desktop.launcher import LauncherMixin
 from vds_bot.routers.workspace_router import route_workspace_callback
+
+pytestmark = pytest.mark.windows
 
 
 def test_direct_happ_button_does_not_use_default_incy():

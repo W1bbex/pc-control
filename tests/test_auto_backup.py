@@ -288,7 +288,7 @@ def test_auto_backup_verifies_member_completeness_and_separates_rotation_pools(t
     assert auto_backup.verify_existing_backup_archive(backups, manifest, logger) is False
 
     # 2. Rotation preserves the full VDS+local backup even when 12 local-only backups exist
-    full_vds_map = {fn: f"# {fn}\n".encode("utf-8") for fn in auto_backup.VDS_MANIFEST_FILES}
+    full_vds_map = {fn: f"# {fn}\n".encode() for fn in auto_backup.VDS_MANIFEST_FILES}
     full_zip = backups / "pc_control_backup_20260101_000002.zip"
     full_manifest = auto_backup.build_manifest([tmp_path / "a.py"], full_vds_map, tmp_path)
     with ZipFile(full_zip, "w") as zf:
@@ -367,7 +367,7 @@ def test_rotation_ignores_corrupt_and_partial_vds_archives(tmp_path, monkeypatch
     monkeypatch.setattr(auto_backup, "setup_logger", lambda _scheduled=False: logger)
 
     # Create 1 valid full backup and 2 valid local backups
-    full_vds_map = {fn: f"# {fn}\n".encode("utf-8") for fn in auto_backup.VDS_MANIFEST_FILES}
+    full_vds_map = {fn: f"# {fn}\n".encode() for fn in auto_backup.VDS_MANIFEST_FILES}
     valid_full = backups / "pc_control_backup_20260101_000001.zip"
     full_manifest = auto_backup.build_manifest([tmp_path / "a.py"], full_vds_map, tmp_path)
     with ZipFile(valid_full, "w") as zf:
@@ -468,7 +468,7 @@ def test_full_and_local_modes_deduplicate_independently_across_alternating_runs(
     monkeypatch.setattr(auto_backup, "STATE_FILE", backups / ".backup_state.json")
     monkeypatch.setattr(auto_backup, "setup_logger", lambda _scheduled=False: logger)
 
-    full_vds_map = {fn: f"# {fn}\n".encode("utf-8") for fn in auto_backup.VDS_MANIFEST_FILES}
+    full_vds_map = {fn: f"# {fn}\n".encode() for fn in auto_backup.VDS_MANIFEST_FILES}
     monkeypatch.setattr(auto_backup, "collect_vds_code_files", lambda _logger: full_vds_map)
 
     with patch.object(auto_backup, "create_backup_archive", wraps=auto_backup.create_backup_archive) as mock_create:

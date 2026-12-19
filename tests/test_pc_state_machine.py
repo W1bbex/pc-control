@@ -3,7 +3,6 @@
 import json
 import tempfile
 import time
-import unittest
 from pathlib import Path
 from unittest.mock import patch
 
@@ -37,8 +36,8 @@ class FakeHistory:
         pass
 
 
-class TestPcStateMachine(unittest.TestCase):
-    def setUp(self):
+class TestPcStateMachine:
+    def setup_method(self):
         self.health = HealthEngine()
         self.health.update("mqtt_broker", "online")
 
@@ -47,10 +46,14 @@ class TestPcStateMachine(unittest.TestCase):
         self.health.update("windows_desktop", "unknown")
 
         info = self.health.evaluate_pc_state(telemetry_age=None)
-        self.assertEqual(info.state, PCState.UNREACHABLE)
-        self.assertIn("Связь потеряна", info.label)
-        self.assertNotIn("выключен", info.label.lower())
-        self.assertIn("состояние ПК неизвестно", info.reason)
+        assert info.state == PCState.UNREACHABLE
+
+        assert "Связь потеряна" in info.label
+
+        assert "выключен" not in info.label.lower()
+
+        assert "состояние ПК неизвестно" in info.reason
+
 
     def test_stale_system_with_online_desktop_is_degraded(self):
         now = time.time()
@@ -60,9 +63,12 @@ class TestPcStateMachine(unittest.TestCase):
         self.health.update("telemetry", "fresh", ts=now)
 
         info = self.health.evaluate_pc_state(telemetry_age=5.0)
-        self.assertEqual(info.state, PCState.DEGRADED)
-        self.assertIn("Ограниченная работа", info.label)
-        self.assertIn("ПК включён", info.reason)
+        assert info.state == PCState.DEGRADED
+
+        assert "Ограниченная работа" in info.label
+
+        assert "ПК включён" in info.reason
+
 
     def test_offline_system_with_online_desktop_is_degraded(self):
         now = time.time()
@@ -71,18 +77,24 @@ class TestPcStateMachine(unittest.TestCase):
         self.health.update("telemetry", "fresh", ts=now)
 
         info = self.health.evaluate_pc_state(telemetry_age=10.0)
-        self.assertEqual(info.state, PCState.DEGRADED)
-        self.assertIn("Ограниченная работа", info.label)
-        self.assertIn("ПК включён", info.reason)
+        assert info.state == PCState.DEGRADED
+
+        assert "Ограниченная работа" in info.label
+
+        assert "ПК включён" in info.reason
+
 
     def test_both_agents_offline_without_shutdown_ack_is_unreachable(self):
         self.health.update("windows_system", "offline")
         self.health.update("windows_desktop", "offline")
 
         info = self.health.evaluate_pc_state(telemetry_age=None)
-        self.assertEqual(info.state, PCState.UNREACHABLE)
-        self.assertIn("Связь потеряна", info.label)
-        self.assertIn("нет подтверждения выключения", info.reason)
+        assert info.state == PCState.UNREACHABLE
+
+        assert "Связь потеряна" in info.label
+
+        assert "нет подтверждения выключения" in info.reason
+
 
     def test_shutdown_observed_transitions_to_unreachable_after_ttl(self):
         now = time.time()
@@ -91,27 +103,35 @@ class TestPcStateMachine(unittest.TestCase):
         self.health.set_shutdown_observed(ttl=100.0, now=now)
 
         info = self.health.evaluate_pc_state(telemetry_age=30.0, now=now + 10)
-        self.assertEqual(info.state, PCState.SHUTDOWN_OBSERVED)
-        self.assertIn("Выключен (наблюдается)", info.label)
-        self.assertIn("ПК перестал отвечать после принятой команды выключения", info.reason)
+        assert info.state == PCState.SHUTDOWN_OBSERVED
+
+        assert "Выключен (наблюдается)" in info.label
+
+        assert "ПК перестал отвечать после принятой команды выключения" in info.reason
+
 
         info_expired = self.health.evaluate_pc_state(telemetry_age=150.0, now=now + 105)
-        self.assertEqual(info_expired.state, PCState.UNREACHABLE)
-        self.assertIn("Связь потеряна", info_expired.label)
+        assert info_expired.state == PCState.UNREACHABLE
+
+        assert "Связь потеряна" in info_expired.label
+
 
     def test_fresh_heartbeat_clears_shutdown_observed(self):
         now = time.time()
         self.health.update("windows_system", "offline")
         self.health.update("windows_desktop", "offline")
         self.health.set_shutdown_observed(ttl=3600.0, now=now)
-        self.assertEqual(self.health.evaluate_pc_state(now=now + 5).state, PCState.SHUTDOWN_OBSERVED)
+        assert self.health.evaluate_pc_state(now=now + 5).state == PCState.SHUTDOWN_OBSERVED
+
 
         self.health.update("windows_system", "online", ts=now + 10)
         self.health.update("windows_session", "login_screen", ts=now + 10)
 
         info = self.health.evaluate_pc_state(now=now + 10)
-        self.assertEqual(info.state, PCState.LOCKED)
-        self.assertEqual(self.health.shutdown_observed_until, 0.0)
+        assert info.state == PCState.LOCKED
+
+        assert self.health.shutdown_observed_until == 0.0
+
 
     def test_mqtt_disconnect_forces_unreachable_state(self):
         now = time.time()
@@ -119,15 +139,19 @@ class TestPcStateMachine(unittest.TestCase):
         self.health.update("windows_desktop", "online", ts=now)
         self.health.update("windows_session", "unlocked", ts=now)
         self.health.update("telemetry", "fresh", ts=now)
-        self.assertEqual(self.health.evaluate_pc_state(telemetry_age=5.0, now=now).state, PCState.READY)
+        assert self.health.evaluate_pc_state(telemetry_age=5.0, now=now).state == PCState.READY
+
 
         self.health.update("mqtt_broker", "unknown")
         self.health.set_all_unknown(exclude=["telegram"])
 
         info = self.health.evaluate_pc_state(now=now)
-        self.assertEqual(info.state, PCState.UNREACHABLE)
-        self.assertFalse(info.mqtt_online)
-        self.assertIn("нет связи с системой", info.label.lower())
+        assert info.state == PCState.UNREACHABLE
+
+        assert not (info.mqtt_online)
+
+        assert "нет связи с системой" in info.label.lower()
+
 
     def test_online_agents_without_telemetry_report_degraded(self):
         now = time.time()
@@ -136,8 +160,10 @@ class TestPcStateMachine(unittest.TestCase):
         self.health.update("windows_session", "unlocked", ts=now)
 
         info = self.health.evaluate_pc_state(telemetry_age=None, now=now)
-        self.assertEqual(info.state, PCState.DEGRADED)
-        self.assertIn("телеметрия ещё не получена", info.reason)
+        assert info.state == PCState.DEGRADED
+
+        assert "телеметрия ещё не получена" in info.reason
+
 
     def test_monitoring_dashboard_shows_waiting_then_fresh_telemetry(self):
         mqtt = FakeMqtt()
@@ -155,13 +181,17 @@ class TestPcStateMachine(unittest.TestCase):
         manager.latest_received_at = 0.0
 
         text_empty = manager.dashboard_text()
-        self.assertIn("🟡", text_empty)
-        self.assertIn("Ожидаю получение первой телеметрии", text_empty)
+        assert "🟡" in text_empty
+
+        assert "Ожидаю получение первой телеметрии" in text_empty
+
 
         manager.process_telemetry({"timestamp": int(time.time()), "user_active": True, "cpu": {"load_percent": 10}})
         text_fresh = manager.dashboard_text()
-        self.assertIn("🟢", text_fresh)
-        self.assertIn("Сессия", text_fresh)
+        assert "🟢" in text_fresh
+
+        assert "Сессия" in text_fresh
+
 
     def test_history_render_chart_handles_missing_bucket_intervals(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -174,7 +204,8 @@ class TestPcStateMachine(unittest.TestCase):
 
                 try:
                     _, count = hist.render_chart(3600, "1 hour test")
-                    self.assertEqual(count, 2)
+                    assert count == 2
+
                 except RuntimeError as exc:
                     if "matplotlib" not in str(exc):
                         raise
@@ -186,23 +217,30 @@ class TestPcStateMachine(unittest.TestCase):
 
         self.health.set_graceful_shutdown(ts=now, reason="windows_shutdown")
         info = self.health.evaluate_pc_state(telemetry_age=None, now=now)
-        self.assertEqual(info.state, PCState.SHUTDOWN_OBSERVED)
-        self.assertEqual(info.label, "🔴 Выключен (штатно)")
-        self.assertIn("ПК штатно завершил работу через Windows", info.reason)
+        assert info.state == PCState.SHUTDOWN_OBSERVED
+
+        assert info.label == "🔴 Выключен (штатно)"
+
+        assert "ПК штатно завершил работу через Windows" in info.reason
+
 
     def test_newer_boot_heartbeat_clears_graceful_shutdown(self):
         now = time.time()
         self.health.set_graceful_shutdown(ts=now, reason="windows_shutdown")
-        self.assertGreater(self.health.graceful_shutdown_until, 0.0)
+        assert self.health.graceful_shutdown_until > 0.0
+
 
         self.health.update("windows_system", "online", ts=now - 10)
-        self.assertGreater(self.health.graceful_shutdown_until, 0.0)
+        assert self.health.graceful_shutdown_until > 0.0
+
 
         self.health.update("windows_system", "online", ts=now + 5)
         self.health.update("windows_session", "login_screen", ts=now + 5)
-        self.assertEqual(self.health.graceful_shutdown_until, 0.0)
+        assert self.health.graceful_shutdown_until == 0.0
+
         info = self.health.evaluate_pc_state(telemetry_age=None, now=now + 5)
-        self.assertEqual(info.state, PCState.LOCKED)
+        assert info.state == PCState.LOCKED
+
 
     def test_mqtt_gateway_handles_graceful_shutdown_payload(self):
         gateway = MqttGateway.__new__(MqttGateway)
@@ -234,10 +272,13 @@ class TestPcStateMachine(unittest.TestCase):
         )()
         gateway._on_message(None, None, message)
 
-        self.assertGreater(gateway.health.graceful_shutdown_until, 0.0)
+        assert gateway.health.graceful_shutdown_until > 0.0
+
         info = gateway.health.evaluate_pc_state(telemetry_age=None, now=now)
-        self.assertEqual(info.state, PCState.SHUTDOWN_OBSERVED)
-        self.assertTrue(any(ev[0] == "graceful_shutdown" for ev in events))
+        assert info.state == PCState.SHUTDOWN_OBSERVED
+
+        assert any(ev[0] == "graceful_shutdown" for ev in events)
+
 
     def test_online_pc_with_offline_esp_evaluates_degraded(self):
         now = time.time()
@@ -248,6 +289,9 @@ class TestPcStateMachine(unittest.TestCase):
         self.health.update("esp", "offline", ts=now)
 
         info = self.health.evaluate_pc_state(telemetry_age=5.0, now=now)
-        self.assertEqual(info.state, PCState.DEGRADED)
-        self.assertEqual(info.label, "🟡 ESP недоступна")
-        self.assertIn("модуль питания ESP8266 недоступен", info.reason)
+        assert info.state == PCState.DEGRADED
+
+        assert info.label == "🟡 ESP недоступна"
+
+        assert "модуль питания ESP8266 недоступен" in info.reason
+

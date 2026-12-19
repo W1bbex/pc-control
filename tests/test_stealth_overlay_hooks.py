@@ -16,6 +16,8 @@ if str(BASE_DIR) not in sys.path:
 
 import pytest
 
+pytestmark = pytest.mark.windows
+
 from core.stealth_guard import StealthManager, StealthOverlay, parse_hotkey
 from desktop.stealth import StealthMixin
 

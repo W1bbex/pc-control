@@ -1,6 +1,10 @@
 """Tests for system agent wiring and supported imports."""
 
+import pytest
+
 import boot_agent
+
+pytestmark = pytest.mark.windows
 
 
 def test_system_agent_wires_telemetry_to_dispatcher(tmp_path, monkeypatch):

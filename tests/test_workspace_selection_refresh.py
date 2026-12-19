@@ -2,8 +2,12 @@ import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from desktop.launcher import LauncherMixin
 from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
+
+pytestmark = pytest.mark.windows
 
 
 def test_system_status_does_not_replace_vpn_selection():

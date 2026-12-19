@@ -6,6 +6,8 @@ import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from desktop.action_dispatcher import ActionDispatcherMixin as DesktopActionDispatcher
 from desktop.launcher import LauncherMixin
 from desktop.vpn_manager import VpnManagerMixin
@@ -16,6 +18,8 @@ from vds_bot.routers.antigravity_router import (
     route_antigravity_command,
 )
 from vds_bot.telegram_ui import TelegramBotApi
+
+pytestmark = pytest.mark.windows
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 

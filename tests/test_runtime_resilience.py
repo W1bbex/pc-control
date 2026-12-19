@@ -15,6 +15,8 @@ from desktop.vpn_manager import VpnManagerMixin
 from vds_bot.health_engine import HealthEngine
 from vds_bot.routers.command_router import route_message
 
+pytestmark = pytest.mark.windows
+
 
 class DummyTelemetry(TelemetryMixin):
     def __init__(self):

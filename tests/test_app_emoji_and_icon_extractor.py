@@ -10,6 +10,7 @@ from ctypes import wintypes
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
 import requests
 
 from core import icon_extractor
@@ -17,6 +18,8 @@ from core.app_emoji_manager import AppEmojiManager
 from core.icon_extractor import extract_app_icon_png
 from core.premium_checker import PremiumChecker
 from vds_bot.monitoring import MonitoringManager
+
+pytestmark = pytest.mark.windows
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 

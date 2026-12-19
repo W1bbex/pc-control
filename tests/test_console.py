@@ -2,7 +2,6 @@ import os
 import sys
 import threading
 import time
-import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -28,52 +27,74 @@ finally:
         os.environ["TELEGRAM_ALLOWED_USER_ID"] = _ORIG_ALLOWED_USER_ID
 
 
-class TestConsoleUI(unittest.TestCase):
-    def setUp(self):
+class TestConsoleUI:
+    def setup_method(self):
         self.ui = TelegramBotApi("test_token")
 
     def test_console_card_text_idle(self):
         text = self.ui.templates.console_card_text(target="desktop", shell="powershell", is_executing=False)
-        self.assertIn("Консоль Windows", text)
-        self.assertIn("Desktop (User)", text)
-        self.assertIn("PowerShell", text)
-        self.assertIn("Готова к вводу", text)
-        self.assertIn("/cmd", text)
-        self.assertIn("/ps", text)
-        self.assertIn("/exit", text)
+        assert "Консоль Windows" in text
+
+        assert "Desktop (User)" in text
+
+        assert "PowerShell" in text
+
+        assert "Готова к вводу" in text
+
+        assert "/cmd" in text
+
+        assert "/ps" in text
+
+        assert "/exit" in text
+
 
     def test_console_card_text_executing(self):
         text = self.ui.templates.console_card_text(
             target="system", shell="cmd", last_cmd="taskkill /F /IM test.exe", is_executing=True
         )
-        self.assertIn("SYSTEM (Admin)", text)
-        self.assertIn("CMD", text)
-        self.assertIn("Выполняется...", text)
-        self.assertIn("taskkill /F /IM test.exe", text)
+        assert "SYSTEM (Admin)" in text
+
+        assert "CMD" in text
+
+        assert "Выполняется..." in text
+
+        assert "taskkill /F /IM test.exe" in text
+
 
     def test_console_menu_markup(self):
         markup = self.ui.templates.console_menu_markup(target="desktop", shell="powershell")
         buttons = markup["inline_keyboard"]
-        self.assertEqual(len(buttons), 4)
+        assert len(buttons) == 4
+
 
         # Row 1: Toggles
         r1 = buttons[0]
-        self.assertEqual(r1[0]["callback_data"], "console_toggle_shell")
-        self.assertIn("PowerShell", r1[0]["text"])
-        self.assertEqual(r1[1]["callback_data"], "console_toggle_target")
-        self.assertIn("Desktop", r1[1]["text"])
+        assert r1[0]["callback_data"] == "console_toggle_shell"
+
+        assert "PowerShell" in r1[0]["text"]
+
+        assert r1[1]["callback_data"] == "console_toggle_target"
+
+        assert "Desktop" in r1[1]["text"]
+
 
         # Row 2 & 3: Quick commands
         quick_cmds = [b["callback_data"] for row in (buttons[1], buttons[2]) for b in row]
-        self.assertIn("console_quick:whoami", quick_cmds)
-        self.assertIn("console_quick:ipconfig", quick_cmds)
-        self.assertIn("console_quick:tasklist", quick_cmds)
-        self.assertIn("console_quick:dir", quick_cmds)
+        assert "console_quick:whoami" in quick_cmds
+
+        assert "console_quick:ipconfig" in quick_cmds
+
+        assert "console_quick:tasklist" in quick_cmds
+
+        assert "console_quick:dir" in quick_cmds
+
 
         # Row 4: Close button
         r4 = buttons[3]
-        self.assertEqual(r4[0]["callback_data"], "console_close")
-        self.assertIn("icon_custom_emoji_id", r4[0])
+        assert r4[0]["callback_data"] == "console_close"
+
+        assert "icon_custom_emoji_id" in r4[0]
+
 
     def test_apps_menu_markup_contains_console(self):
         markup = self.ui.templates.apps_menu_markup()
@@ -83,8 +104,10 @@ class TestConsoleUI(unittest.TestCase):
             for btn in row
             if btn["callback_data"] == "console_open"
         ]
-        self.assertEqual(len(console_btns), 1)
-        self.assertIn("icon_custom_emoji_id", console_btns[0])
+        assert len(console_btns) == 1
+
+        assert "icon_custom_emoji_id" in console_btns[0]
+
 
     def test_settings_menu_markup_contains_console(self):
         markup = self.ui.templates.settings_menu_markup()
@@ -93,11 +116,12 @@ class TestConsoleUI(unittest.TestCase):
             for row in markup["inline_keyboard"]
             for btn in row
         ]
-        self.assertIn("console_open", all_cbs)
+        assert "console_open" in all_cbs
 
 
-class TestConsoleApp(unittest.TestCase):
-    def setUp(self):
+
+class TestConsoleApp:
+    def setup_method(self):
         mqtt = MagicMock()
         mqtt.desktop_status = "online"
         mqtt.system_status = "online"
@@ -107,7 +131,9 @@ class TestConsoleApp(unittest.TestCase):
             monitoring=MagicMock(),
             allowed_user_id=ALLOWED_USER_ID,
         )
-        self.addCleanup(self.app.stop)
+
+    def teardown_method(self):
+        self.app.stop()
 
     def test_security_unauthorized_user_blocked(self):
         # Non-allowed user message
@@ -146,11 +172,15 @@ class TestConsoleApp(unittest.TestCase):
             args={"command": "ipconfig /all", "timeout": 60, "shell": "cmd"},
             timeout=60,
         )
-        self.assertIn("cmd-123", self.app.console_state.pending_cmds)
+        assert "cmd-123" in self.app.console_state.pending_cmds
+
         pending = self.app.console_state.pending_cmds["cmd-123"]
-        self.assertEqual(pending["command"], "ipconfig /all")
-        self.assertEqual(pending["shell"], "cmd")
-        self.assertEqual(pending["target"], "desktop")
+        assert pending["command"] == "ipconfig /all"
+
+        assert pending["shell"] == "cmd"
+
+        assert pending["target"] == "desktop"
+
 
     def test_ps_one_shot(self):
         self.app.console_state.target = "system"
@@ -169,10 +199,13 @@ class TestConsoleApp(unittest.TestCase):
             args={"command": "Get-Process | Select-Object -First 5", "timeout": 60, "shell": "powershell"},
             timeout=60,
         )
-        self.assertIn("sys-456", self.app.console_state.pending_cmds)
+        assert "sys-456" in self.app.console_state.pending_cmds
+
         pending = self.app.console_state.pending_cmds["sys-456"]
-        self.assertEqual(pending["shell"], "powershell")
-        self.assertEqual(pending["target"], "system")
+        assert pending["shell"] == "powershell"
+
+        assert pending["target"] == "system"
+
 
     def test_interactive_console_mode_and_exit(self):
         # Open console via command
@@ -182,8 +215,10 @@ class TestConsoleApp(unittest.TestCase):
             "text": "/console",
         }
         self.app.handle_message(msg)
-        self.assertEqual(self.app.console_state.active_chat_id, ALLOWED_USER_ID)
-        self.assertEqual(self.app.current_menu_view, "console")
+        assert self.app.console_state.active_chat_id == ALLOWED_USER_ID
+
+        assert self.app.current_menu_view == "console"
+
 
         # In interactive mode, send plain text command without slash
         self.app.mqtt.publish_desktop_action.return_value = "cmd-789"
@@ -195,7 +230,8 @@ class TestConsoleApp(unittest.TestCase):
         }
         self.app.handle_message(msg_cmd)
         self.app.mqtt.publish_desktop_action.assert_called_once()
-        self.assertIn("cmd-789", self.app.console_state.pending_cmds)
+        assert "cmd-789" in self.app.console_state.pending_cmds
+
 
         # Exit interactive mode
         msg_exit = {
@@ -204,7 +240,8 @@ class TestConsoleApp(unittest.TestCase):
             "text": "/exit",
         }
         self.app.handle_message(msg_exit)
-        self.assertIsNone(self.app.console_state.active_chat_id)
+        assert self.app.console_state.active_chat_id is None
+
 
     def test_toggles_and_callbacks(self):
         # Open console via callback
@@ -215,10 +252,12 @@ class TestConsoleApp(unittest.TestCase):
             "data": "console_open",
         }
         self.app.handle_callback(cb_open)
-        self.assertEqual(self.app.console_state.active_chat_id, ALLOWED_USER_ID)
+        assert self.app.console_state.active_chat_id == ALLOWED_USER_ID
+
 
         # Toggle shell
-        self.assertEqual(self.app.console_state.shell, "powershell")
+        assert self.app.console_state.shell == "powershell"
+
         cb_shell = {
             "id": "cb3",
             "message": {"chat": {"id": ALLOWED_USER_ID}, "message_id": 50},
@@ -226,10 +265,12 @@ class TestConsoleApp(unittest.TestCase):
             "data": "console_toggle_shell",
         }
         self.app.handle_callback(cb_shell)
-        self.assertEqual(self.app.console_state.shell, "cmd")
+        assert self.app.console_state.shell == "cmd"
+
 
         # Toggle target
-        self.assertEqual(self.app.console_state.target, "desktop")
+        assert self.app.console_state.target == "desktop"
+
         cb_target = {
             "id": "cb4",
             "message": {"chat": {"id": ALLOWED_USER_ID}, "message_id": 50},
@@ -237,7 +278,8 @@ class TestConsoleApp(unittest.TestCase):
             "data": "console_toggle_target",
         }
         self.app.handle_callback(cb_target)
-        self.assertEqual(self.app.console_state.target, "system")
+        assert self.app.console_state.target == "system"
+
 
         # Quick command callback
         self.app.mqtt.publish_system_action.return_value = "cmd-quick"
@@ -262,7 +304,8 @@ class TestConsoleApp(unittest.TestCase):
             "data": "console_close",
         }
         self.app.handle_callback(cb_close)
-        self.assertIsNone(self.app.console_state.active_chat_id)
+        assert self.app.console_state.active_chat_id is None
+
 
     def test_offline_warning(self):
         self.app.mqtt.desktop_status = "offline"
@@ -274,7 +317,8 @@ class TestConsoleApp(unittest.TestCase):
         self.app.handle_message(msg)
         self.app.mqtt.publish_desktop_action.assert_not_called()
         args, _ = self.app.ui.send_message.call_args
-        self.assertIn("Desktop-агент offline", args[1])
+        assert "Desktop-агент offline" in args[1]
+
 
     def test_ack_handling_inline_short_output(self):
         pending = {
@@ -299,9 +343,12 @@ class TestConsoleApp(unittest.TestCase):
         self.app.ui.send_message.assert_called()
         call_args = self.app.ui.send_message.call_args
         text = call_args[0][1]
-        self.assertIn("echo test", text)
-        self.assertIn("test", text)
-        self.assertIn("✅", text)
+        assert "echo test" in text
+
+        assert "test" in text
+
+        assert "✅" in text
+
         self.app.ui.send_document.assert_not_called()
 
     def test_ack_handling_long_output_sends_document(self):
@@ -327,9 +374,12 @@ class TestConsoleApp(unittest.TestCase):
         # Should call send_document because output > 3500 chars
         self.app.ui.send_document.assert_called_once()
         doc_args = self.app.ui.send_document.call_args
-        self.assertEqual(doc_args[0][0], ALLOWED_USER_ID)
-        self.assertEqual(doc_args[1]["filename"], "console_output.txt")
-        self.assertEqual(len(doc_args[0][1]), 4000)
+        assert doc_args[0][0] == ALLOWED_USER_ID
+
+        assert doc_args[1]["filename"] == "console_output.txt"
+
+        assert len(doc_args[0][1]) == 4000
+
 
     def test_command_timeout_event(self):
         cmd_id = "cmd-timeout-1"
@@ -342,9 +392,11 @@ class TestConsoleApp(unittest.TestCase):
             "started_at": time.time() - 60.0,
         }
         self.app.mqtt_dispatcher.on_mqtt_event("command_timeout", {"id": cmd_id})
-        self.assertNotIn(cmd_id, self.app.console_state.pending_cmds)
+        assert cmd_id not in self.app.console_state.pending_cmds
+
         args, _ = self.app.ui.send_message.call_args
-        self.assertIn("Таймаут выполнения команды", args[1])
+        assert "Таймаут выполнения команды" in args[1]
+
 
     def test_handle_console_ack_string_data_graceful(self):
         pending = {
@@ -363,11 +415,8 @@ class TestConsoleApp(unittest.TestCase):
         self.app.console.handle_console_ack(pending, ack_data)
         self.app.ui.send_message.assert_called()
         args, _ = self.app.ui.send_message.call_args
-        self.assertIn("Process execution failed", args[1])
+        assert "Process execution failed" in args[1]
 
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 def test_console_service_preview_escape_does_not_break_entities():

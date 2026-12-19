@@ -2,7 +2,11 @@ from threading import Lock
 from types import SimpleNamespace
 from unittest.mock import Mock, call
 
+import pytest
+
 from desktop import foreground_watcher
+
+pytestmark = pytest.mark.windows
 
 
 def test_return_to_resolved_window_after_failed_switch_restarts_session(monkeypatch):
