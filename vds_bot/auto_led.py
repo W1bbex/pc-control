@@ -11,7 +11,7 @@ from .bot_state import get_app_state_lock
 
 LOG = logging.getLogger("pc-control-bot.auto_led")
 
-_AUTO_LED_SEND_LOCK = threading.Lock()
+AUTO_LED_SEND_LOCK = threading.Lock()
 
 
 def is_pc_online_for_auto_led(
@@ -73,12 +73,12 @@ def sync_auto_led(
     source: str = "Auto-LED",
     detail: str = "",
 ) -> None:
-    """Compute target Auto-LED state and publish MQTT command sequentially under _AUTO_LED_SEND_LOCK."""
+    """Compute target Auto-LED state and publish MQTT command sequentially under AUTO_LED_SEND_LOCK."""
     mqtt_gw = getattr(app, "mqtt", None)
     if not mqtt_gw or not hasattr(mqtt_gw, "publish_esp_action"):
         return
 
-    with _AUTO_LED_SEND_LOCK:
+    with AUTO_LED_SEND_LOCK:
         transition = _prepare_led_transition(app, pc_online, esp_just_reconnected, force_off)
         if transition is None:
             return

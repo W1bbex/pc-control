@@ -75,12 +75,17 @@ def mask_email(email: str, mode: str = "full", *, name: str = "") -> str:
     return email or ""
 
 
+def hash_account_id(acc_id: str) -> str:
+    """Return short deterministic SHA-256 prefix for callback_data account references."""
+    return hashlib.sha256(str(acc_id or "").encode("utf-8")).hexdigest()[:16]
+
+
 def encode_account_ref(acc_id: str) -> str:
     """Encode account ID for <=64-byte Telegram callback_data."""
     raw = str(acc_id or "")
     if len(f"ag_switch:classic:{raw}".encode("utf-8")) <= 64:
         return raw
-    return "#" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+    return "#" + hash_account_id(raw)
 
 
 def _resolve_acc_from_data(data: dict, account_ref: str) -> dict | None:
@@ -94,7 +99,7 @@ def _resolve_acc_from_data(data: dict, account_ref: str) -> dict | None:
             if not isinstance(acc, dict):
                 continue
             raw_id = str(acc.get("id") or "")
-            if hashlib.sha256(raw_id.encode("utf-8")).hexdigest()[:16] == target_hash:
+            if hash_account_id(raw_id) == target_hash:
                 return acc
     for acc in accounts:
         if not isinstance(acc, dict):
@@ -240,31 +245,16 @@ def _settings_from_data(data: dict) -> dict[str, Any]:
     }
 
 
-def antigravity_card_text(data: dict, notice: str = "") -> str:
-    """Build compact HTML overview card with active clients, live quotas, and accounts list."""
-    payload = data if isinstance(data, dict) else {}
-    raw_accounts = payload.get("accounts")
-    accounts = [a for a in raw_accounts if isinstance(a, dict)] if isinstance(raw_accounts, list) else []
-    cfg = _settings_from_data(payload)
-    email_mode = cfg["email_display"]
-    exact_pct = cfg["exact_percent"]
-    is_running = bool(payload.get("is_running", False))
-    raw_detected = payload.get("detected")
-    detected: dict[str, Any] = raw_detected if isinstance(raw_detected, dict) else {}
-    now = time.time()
-
-    lines: list[str] = [
-        f"{tg_icon('app_antigravity')} <b>Antigravity · Аккаунты и квоты</b>",
-        "",
-    ]
-    if notice:
-        lines.append(_notice_block(notice).rstrip())
-        lines.append("")
-
-    if not accounts:
-        lines.append("<i>Список аккаунтов пуст или не удалось прочитать базу.</i>")
-        return "\n".join(lines)
-
+def _build_active_clients_lines(
+    payload: dict[str, Any],
+    accounts: list[dict[str, Any]],
+    detected: dict[str, Any],
+    *,
+    email_mode: str,
+    is_running: bool,
+    auto_warmup: bool,
+    now: float,
+) -> list[str]:
     vault_email = detected.get("credential_store")
     ide_email = detected.get("ide")
     agy_email = detected.get("agy")
@@ -280,7 +270,7 @@ def antigravity_card_text(data: dict, notice: str = "") -> str:
         shown = mask_email(e_str, email_mode, name=str(matched.get("name") or "") if matched else "")
         return f"<code>{html.escape(shown, quote=False)}</code>"
 
-    lines.append(f"{tg_icon('pc')} <b>Активные клиенты</b>")
+    lines = [f"{tg_icon('pc')} <b>Активные клиенты</b>"]
     ide_state = "Запущена" if is_running else "Остановлена"
     client_rows: list[tuple[str, str]] = [
         ("Vault / 2.0", _fmt_client_email(vault_email)),
@@ -297,43 +287,88 @@ def antigravity_card_text(data: dict, notice: str = "") -> str:
         if payload.get("syncing")
         else _format_age(payload.get("last_sync_at"), now)
     )
-    ping_state = "Авто-пинг ВКЛ" if cfg["auto_warmup"] else "Авто-пинг ВЫКЛ"
+    ping_state = "Авто-пинг ВКЛ" if auto_warmup else "Авто-пинг ВЫКЛ"
     lines.append(f"{tg_icon('clock')} <i>{html.escape(sync_str, quote=False)} · {ping_state}</i>")
     if payload.get("last_warmup_event"):
         lines.append(f" └ <i>Последний пинг: {html.escape(str(payload['last_warmup_event']), quote=False)}</i>")
     lines.append("")
+    return lines
 
-    # Accounts tree
+
+def _format_overview_account_block(
+    acc: dict[str, Any],
+    accounts: list[dict[str, Any]],
+    *,
+    email_mode: str,
+    exact_pct: bool,
+) -> str:
+    is_active = bool(acc.get("is_active"))
+    restricted = bool(acc.get("restricted"))
+    tier = _short_tier(str(acc.get("tier") or acc.get("subscription_tier") or ""), restricted)
+    icon = tg_icon("status_active" if is_active else ("status_inactive" if restricted else "dot"))
+    label = format_account_label(acc, accounts, email_mode=email_mode)
+    tier_part = f" <code>[{html.escape(tier, quote=False)}]</code>" if tier else ""
+    active_part = " <b>(активен)</b>" if is_active else ""
+
+    raw_email = str(acc.get("email") or "").strip()
+    email_part = ""
+    if email_mode != "name" and raw_email:
+        shown_e = mask_email(raw_email, email_mode, name=label)
+        email_part = f" · <code>{html.escape(shown_e, quote=False)}</code>"
+
+    if restricted:
+        quota_str = "Аккаунт ограничен Google"
+    elif acc.get("g5h") is not None or acc.get("gwk") is not None:
+        q5 = _format_bucket_text(acc.get("g5h"), exact_percent=exact_pct, compact=True)
+        qw = _format_bucket_text(acc.get("gwk"), exact_percent=exact_pct, compact=True)
+        quota_str = f"5h <code>{html.escape(q5, quote=False)}</code> · Wk <code>{html.escape(qw, quote=False)}</code>"
+    elif acc.get("min_quota") is not None and acc.get("has_quota_data", True):
+        quota_str = f"квота <b>{html.escape(str(acc.get('min_quota')), quote=False)}%</b>"
+    else:
+        quota_str = "нет данных"
+
+    return f"{icon} <b>{html.escape(label, quote=False)}</b>{tier_part}{active_part}{email_part}\n   {quota_str}"
+
+
+def antigravity_card_text(data: dict, notice: str = "") -> str:
+    """Build compact HTML overview card with active clients, live quotas, and accounts list."""
+    payload = data if isinstance(data, dict) else {}
+    raw_accounts = payload.get("accounts")
+    accounts = [a for a in raw_accounts if isinstance(a, dict)] if isinstance(raw_accounts, list) else []
+    cfg = _settings_from_data(payload)
+    raw_detected = payload.get("detected")
+    detected: dict[str, Any] = raw_detected if isinstance(raw_detected, dict) else {}
+
+    lines: list[str] = [
+        f"{tg_icon('app_antigravity')} <b>Antigravity · Аккаунты и квоты</b>",
+        "",
+    ]
+    if notice:
+        lines.append(_notice_block(notice).rstrip())
+        lines.append("")
+
+    if not accounts:
+        lines.append("<i>Список аккаунтов пуст или не удалось прочитать базу.</i>")
+        return "\n".join(lines)
+
+    lines.extend(
+        _build_active_clients_lines(
+            payload,
+            accounts,
+            detected,
+            email_mode=cfg["email_display"],
+            is_running=bool(payload.get("is_running", False)),
+            auto_warmup=cfg["auto_warmup"],
+            now=time.time(),
+        )
+    )
     lines.append(f"{tg_icon('user')} <b>Аккаунты ({len(accounts)})</b>")
-    account_blocks: list[str] = []
-    for acc in accounts:
-        is_active = bool(acc.get("is_active"))
-        restricted = bool(acc.get("restricted"))
-        tier = _short_tier(str(acc.get("tier") or acc.get("subscription_tier") or ""), restricted)
-        icon = tg_icon("status_active" if is_active else ("status_inactive" if restricted else "dot"))
-        label = format_account_label(acc, accounts, email_mode=email_mode)
-        tier_part = f" <code>[{html.escape(tier, quote=False)}]</code>" if tier else ""
-        active_part = " <b>(активен)</b>" if is_active else ""
-
-        raw_email = str(acc.get("email") or "").strip()
-        email_part = ""
-        if email_mode != "name" and raw_email:
-            shown_e = mask_email(raw_email, email_mode, name=label)
-            email_part = f" · <code>{html.escape(shown_e, quote=False)}</code>"
-
-        if restricted:
-            quota_str = "Аккаунт ограничен Google"
-        elif acc.get("g5h") is not None or acc.get("gwk") is not None:
-            q5 = _format_bucket_text(acc.get("g5h"), exact_percent=exact_pct, compact=True)
-            qw = _format_bucket_text(acc.get("gwk"), exact_percent=exact_pct, compact=True)
-            quota_str = f"5h <code>{html.escape(q5, quote=False)}</code> · Wk <code>{html.escape(qw, quote=False)}</code>"
-        elif acc.get("min_quota") is not None and acc.get("has_quota_data", True):
-            quota_str = f"квота <b>{html.escape(str(acc.get('min_quota')), quote=False)}%</b>"
-        else:
-            quota_str = "нет данных"
-
-        entry = f"{icon} <b>{html.escape(label, quote=False)}</b>{tier_part}{active_part}{email_part}\n   {quota_str}"
-        account_blocks.append(entry)
+    account_blocks = [
+        _format_overview_account_block(
+            acc, accounts, email_mode=cfg["email_display"], exact_pct=cfg["exact_percent"]
+        )
+        for acc in accounts
+    ]
 
     footer = "\n<i>Выберите аккаунт ниже для переключения или просмотра:</i>"
     header_len = sum(len(ln) + 1 for ln in lines)
@@ -356,67 +391,85 @@ def antigravity_card_text(data: dict, notice: str = "") -> str:
     return "\n".join(lines)[:4000]
 
 
+def _format_account_button_stat(acc: dict[str, Any]) -> str:
+    if acc.get("restricted"):
+        return "Restricted"
+    if acc.get("g5h") or acc.get("gwk"):
+        g5 = acc.get("g5h") or {}
+        gw = acc.get("gwk") or {}
+        p5 = g5.get("pct")
+        pw = gw.get("pct")
+        p5_s = _format_pct(float(g5.get("pct_exact", p5 or 0)), exact_percent=False) if p5 is not None else "--"
+        pw_s = _format_pct(float(gw.get("pct_exact", pw or 0)), exact_percent=False) if pw is not None else "--"
+        return f"5h {p5_s} · Wk {pw_s}"
+    if acc.get("has_quota_data", True) and acc.get("min_quota") is not None:
+        return f"{acc.get('min_quota')}%"
+    return "н/д"
+
+
+def _build_account_button(
+    acc: dict[str, Any],
+    accounts: list[dict[str, Any]],
+    *,
+    email_mode: str,
+    default_target: str,
+) -> dict[str, Any]:
+    is_active = bool(acc.get("is_active"))
+    restricted = bool(acc.get("restricted"))
+    acc_id = str(acc.get("id") or "")
+    ref = encode_account_ref(acc_id)
+    name = format_account_label(acc, accounts, email_mode=email_mode)
+    cb_data = f"ag_switch:default:{ref}" if default_target != "ask" else f"ag_account:{ref}"
+    if len(cb_data.encode("utf-8")) > 64:
+        cb_data = f"ag_account:#{hash_account_id(acc_id)}"
+
+    if is_active:
+        btn: dict[str, Any] = {
+            "text": f"{name} (Активен)",
+            "style": "success",
+            "callback_data": cb_data if default_target == "ask" else "ag_noop",
+        }
+        icon = ICONS.get("check")
+    else:
+        btn = {
+            "text": f"{name} · {_format_account_button_stat(acc)}",
+            "style": "danger" if restricted else "primary",
+            "callback_data": cb_data,
+        }
+        icon = ICONS.get("user")
+    if icon:
+        btn["icon_custom_emoji_id"] = icon
+    return btn
+
+
+def _icon_button(text: str, callback_data: str, icon_key: str, *, style: str | None = None) -> dict[str, Any]:
+    btn: dict[str, Any] = {"text": text, "callback_data": callback_data}
+    if style is not None:
+        btn["style"] = style
+    icon = ICONS.get(icon_key)
+    if icon:
+        btn["icon_custom_emoji_id"] = icon
+    return btn
+
+
 def antigravity_card_markup(data: dict) -> dict:
     """Build inline keyboard for the unified Antigravity hub card."""
     payload = data if isinstance(data, dict) else {}
     raw_accounts = payload.get("accounts")
     accounts = [a for a in raw_accounts if isinstance(a, dict)] if isinstance(raw_accounts, list) else []
     cfg = _settings_from_data(payload)
-    email_mode = cfg["email_display"]
-    default_target = cfg["default_target"]
 
-    user_icon = ICONS.get("user")
-    check_icon = ICONS.get("check")
-    refresh_icon = ICONS.get("refresh")
-    wave_icon = ICONS.get("wave")
-    gear_icon = ICONS.get("gear")
-    wifi_icon = ICONS.get("wifi")
-    term_icon = ICONS.get("terminal")
-    back_icon = ICONS.get("back")
-
-    rows: list[list[dict[str, Any]]] = []
-    for acc in accounts[:25]:
-        is_active = bool(acc.get("is_active"))
-        restricted = bool(acc.get("restricted"))
-        acc_id = str(acc.get("id") or "")
-        ref = encode_account_ref(acc_id)
-        name = format_account_label(acc, accounts, email_mode=email_mode)
-
-        if restricted:
-            stat = "Restricted"
-        elif acc.get("g5h") or acc.get("gwk"):
-            p5 = (acc.get("g5h") or {}).get("pct")
-            pw = (acc.get("gwk") or {}).get("pct")
-            p5_s = _format_pct(float((acc.get("g5h") or {}).get("pct_exact", p5 or 0)), exact_percent=False) if p5 is not None else "--"
-            pw_s = _format_pct(float((acc.get("gwk") or {}).get("pct_exact", pw or 0)), exact_percent=False) if pw is not None else "--"
-            stat = f"5h {p5_s} · Wk {pw_s}"
-        elif acc.get("has_quota_data", True) and acc.get("min_quota") is not None:
-            stat = f"{acc.get('min_quota')}%"
-        else:
-            stat = "н/д"
-
-        cb_data = f"ag_switch:default:{ref}" if default_target != "ask" else f"ag_account:{ref}"
-        if len(cb_data.encode("utf-8")) > 64:
-            cb_data = f"ag_account:#{hashlib.sha256(acc_id.encode('utf-8')).hexdigest()[:16]}"
-
-        if is_active:
-            btn: dict[str, Any] = {
-                "text": f"{name} (Активен)",
-                "style": "success",
-                "callback_data": cb_data if default_target == "ask" else "ag_noop",
-            }
-            if check_icon:
-                btn["icon_custom_emoji_id"] = check_icon
-        else:
-            btn = {
-                "text": f"{name} · {stat}",
-                "style": "danger" if restricted else "primary",
-                "callback_data": cb_data,
-            }
-            if user_icon:
-                btn["icon_custom_emoji_id"] = user_icon
-        rows.append([btn])
-
+    rows: list[list[dict[str, Any]]] = [
+        [
+            _build_account_button(
+                acc,
+                accounts,
+                email_mode=cfg["email_display"],
+                default_target=cfg["default_target"],
+            )
+        ]
+        for acc in accounts[:25]
+    ]
     if len(accounts) > 25:
         rows.append([
             {
@@ -425,58 +478,18 @@ def antigravity_card_markup(data: dict) -> dict:
             }
         ])
 
-    row_tools_1: list[dict[str, Any]] = [
-        {
-            "text": "Live-квоты",
-            "style": "primary",
-            "callback_data": "ag_refresh_live",
-        },
-        {
-            "text": "Прогрев",
-            "style": "primary",
-            "callback_data": "ag_warmup",
-        },
-    ]
-    if refresh_icon:
-        row_tools_1[0]["icon_custom_emoji_id"] = refresh_icon
-    if wave_icon:
-        row_tools_1[1]["icon_custom_emoji_id"] = wave_icon
-    rows.append(row_tools_1)
-
-    row_tools_2: list[dict[str, Any]] = [
-        {
-            "text": "Настройки",
-            "style": "primary",
-            "callback_data": "ag_settings",
-        },
-        {
-            "text": "Лечение AG & VPN",
-            "style": "primary",
-            "callback_data": "ag_heal",
-        },
-    ]
-    if gear_icon:
-        row_tools_2[0]["icon_custom_emoji_id"] = gear_icon
-    if wifi_icon:
-        row_tools_2[1]["icon_custom_emoji_id"] = wifi_icon
-    rows.append(row_tools_2)
-
-    bottom_row: list[dict[str, Any]] = [
-        {
-            "text": "Рестарт IDE",
-            "callback_data": "ag_restart",
-        },
-        {
-            "text": "Меню",
-            "callback_data": "menu",
-        },
-    ]
-    if term_icon:
-        bottom_row[0]["icon_custom_emoji_id"] = term_icon
-    if back_icon:
-        bottom_row[1]["icon_custom_emoji_id"] = back_icon
-    rows.append(bottom_row)
-
+    rows.append([
+        _icon_button("Live-квоты", "ag_refresh_live", "refresh", style="primary"),
+        _icon_button("Прогрев", "ag_warmup", "wave", style="primary"),
+    ])
+    rows.append([
+        _icon_button("Настройки", "ag_settings", "gear", style="primary"),
+        _icon_button("Лечение AG & VPN", "ag_heal", "wifi", style="primary"),
+    ])
+    rows.append([
+        _icon_button("Рестарт IDE", "ag_restart", "terminal"),
+        _icon_button("Меню", "menu", "back"),
+    ])
     return {"inline_keyboard": rows}
 
 

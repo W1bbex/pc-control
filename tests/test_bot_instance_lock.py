@@ -154,6 +154,7 @@ def test_process_instance_lock_posix_flock_contention_raises_already_running(tmp
 def test_bot_state_and_pid_lock_resilience(tmp_path):
     import vds_bot.bot as bot_mod
     from vds_bot.bot import PcControlBotApp
+    from vds_bot.bot_state import ShutdownState
 
     lock_path = tmp_path / "bot.lock"
     state_path = tmp_path / "state.json"
@@ -163,7 +164,7 @@ def test_bot_state_and_pid_lock_resilience(tmp_path):
         chosen_vpn="happ",
         active_player_card=None,
         active_main_menu_message_id=None,
-        awaiting_shutdown_time_chat_id=None,
+        shutdown=ShutdownState(awaiting_time_chat_id=None),
         last_stealth_prompt=None,
         antigravity_accounts_cache=None,
     )

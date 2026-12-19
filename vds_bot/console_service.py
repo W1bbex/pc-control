@@ -8,7 +8,7 @@ import html
 import logging
 import time
 
-from .power_scheduler import get_app_state_lock
+from .bot_state import get_app_state_lock
 
 LOG = logging.getLogger("pc-control-bot.console")
 
@@ -26,8 +26,8 @@ class ConsoleService:
             return
 
         cmd_text = cmd_text.strip()
-        target = (target or getattr(app, "console_target", "desktop") or "desktop").lower()
-        shell = (shell or getattr(app, "console_shell", "powershell") or "powershell").lower()
+        target = (target or app.console_state.target or "desktop").lower()
+        shell = (shell or app.console_state.shell or "powershell").lower()
 
         if target == "desktop" and app.mqtt.desktop_status != "online":
             app.ui.send_message(
@@ -75,14 +75,14 @@ class ConsoleService:
         if callable(gen_id):
             cmd_id = app.mqtt.generate_command_id("sys" if target == "system" else "desk")
             with get_app_state_lock(app):
-                app.pending_console_cmds[cmd_id] = pending_info
+                app.console_state.pending_cmds[cmd_id] = pending_info
             if target == "system":
                 sent_id = app.mqtt.publish_system_action(action, args=args, timeout=timeout_s, command_id=cmd_id)
             else:
                 sent_id = app.mqtt.publish_desktop_action(action, args=args, timeout=timeout_s, command_id=cmd_id)
             if not sent_id:
                 with get_app_state_lock(app):
-                    app.pending_console_cmds.pop(cmd_id, None)
+                    app.console_state.pending_cmds.pop(cmd_id, None)
                 _send_publish_failed()
             return
 
@@ -97,11 +97,11 @@ class ConsoleService:
 
         early_ack_data = None
         with get_app_state_lock(app):
-            early_acks = getattr(app, "early_console_acks", None)
-            if early_acks is not None and cmd_id in early_acks:
+            early_acks = app.console_state.early_acks
+            if cmd_id in early_acks:
                 early_ack_data = early_acks.pop(cmd_id)
             else:
-                app.pending_console_cmds[cmd_id] = pending_info
+                app.console_state.pending_cmds[cmd_id] = pending_info
 
         if early_ack_data is not None:
             self.handle_console_ack(pending_info, early_ack_data)

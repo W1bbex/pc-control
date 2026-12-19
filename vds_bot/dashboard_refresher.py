@@ -8,9 +8,9 @@ import os
 import threading
 from typing import Any, Callable, Optional
 
-from .bot_state import (
+from .bot_state import get_app_state_lock
+from .card_ownership import (
     capture_card_lease,
-    get_app_state_lock,
     is_card_owner,
     replace_card_message_id,
     send_card_guarded,
@@ -60,7 +60,7 @@ def _execute_dashboard_refresh(app: Any, app_lock: threading.RLock, allowed_user
                 return
 
         target_user = getattr(app, "allowed_user_id", allowed_user_id)
-        media_state = getattr(app, "latest_media_state", None) or getattr(app.mqtt, "last_media_state", {})
+        media_state = app.player_state.latest_media or getattr(app.mqtt, "last_media_state", {})
         text = app.monitoring.dashboard_text(media_state)
         markup = app._main_menu_markup()
         res = send_card_guarded(

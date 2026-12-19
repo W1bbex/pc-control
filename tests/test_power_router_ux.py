@@ -15,6 +15,7 @@ class DummyUi(UiMarkupsMixin):
     def __init__(self):
         self.sent = []
         self.callbacks = []
+        self.templates = self
 
     def send_message(self, chat_id, text, reply_markup=None, message_id=None):
         self.sent.append((chat_id, text, reply_markup, message_id))
@@ -26,11 +27,10 @@ class DummyUi(UiMarkupsMixin):
 
 class DummySchedulerApp:
     def __init__(self, ui):
+        from vds_bot.bot_state import ShutdownState
+
         self.ui = ui
-        self.pending_shutdown_cmd_id = None
-        self.pending_shutdown_started_at = None
-        self.shutdown_acknowledged = False
-        self.shutdown_offline_detected_at = None
+        self.shutdown = ShutdownState()
         self.monitoring = SimpleNamespace(telemetry_age=lambda: 1.0)
         self.mqtt = SimpleNamespace(
             mqtt_online=True,
@@ -62,7 +62,7 @@ def test_shutdown_and_reboot_markups_require_confirmation_step():
 
     reboot_buttons = [
         btn["callback_data"]
-        for row in ui.reboot_menu_markup()["inline_keyboard"]
+        for row in __import__("vds_bot.power_ui", fromlist=["reboot_menu_markup"]).reboot_menu_markup(ui.back_button)["inline_keyboard"]
         for btn in row
     ]
     assert "reboot_ask:unlock" in reboot_buttons
@@ -278,11 +278,11 @@ def test_shutdown_schedule_rejects_non_finite_and_out_of_range_minutes():
 
     for bad_ts in ("nan", "inf", "-inf"):
         assert route_power_callback(app, f"shutdown_schedule_confirm:{bad_ts}", 123, 10, "cb-nan") is True
-        assert app.scheduled_shutdown_ts is None
+        assert app.shutdown.scheduled_ts is None
         assert ui.answer_callback.call_args[1]["alert"] is True
 
     assert app.scheduler.set_shutdown_schedule(123, float("nan"), message_id=10) is False
-    assert app.scheduled_shutdown_ts is None
+    assert app.shutdown.scheduled_ts is None
     app.save_state.assert_not_called()
 
     for bad_min in ("-5", "0", "999999999"):
@@ -303,7 +303,15 @@ def test_power_router_emergency_sets_selecting_mode_and_schedule_error_edits_mes
     flow = PowerFlowManager(ui, mqtt)
     flow.stage = PowerFlowStage.POWERING_ON
     flow.message_id = 777
-    app = PcControlBotApp.create_for_tests(ui=ui, mqtt=mqtt, power_flow=flow, allowed_user_id=123, console_active_chat_id=123)
+    from vds_bot.bot_state import ConsoleState
+
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        power_flow=flow,
+        allowed_user_id=123,
+        console_state=ConsoleState(active_chat_id=123),
+    )
 
     assert route_power_callback(app, "emergency_power_off", 123, 777, "cb-em") is True
     assert flow.selecting_mode is True
@@ -314,7 +322,7 @@ def test_power_router_emergency_sets_selecting_mode_and_schedule_error_edits_mes
     assert ui.answer_callback.call_args.kwargs["alert"] is True
 
     assert route_power_callback(app, "shutdown_at_time", 123, 777, "cb-sat") is True
-    assert app.console_active_chat_id is None
+    assert app.console_state.active_chat_id is None
 
     ui.send_message.reset_mock()
     assert app.scheduler.set_shutdown_schedule(123, time.time() - 60, message_id=777) is False

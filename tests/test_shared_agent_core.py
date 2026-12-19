@@ -303,15 +303,19 @@ def test_shutdown_and_restart_acknowledge_failed_on_nonzero_exit_or_timeout(make
     d.mqtt.publish.assert_not_called()
 
     # Bot side must keep pending offline tracking clear when shutdown fails
+    from vds_bot.bot_state import ShutdownState
+
     app = PcControlBotApp.create_for_tests(
         ui=MagicMock(),
         mqtt=MagicMock(),
         power_flow=MagicMock(),
         physical_btn=MagicMock(),
         monitoring=MagicMock(),
-        pending_shutdown_cmd_id="cmd-shut-denied",
-        pending_shutdown_started_at=time.time(),
-        shutdown_acknowledged=False,
+        shutdown=ShutdownState(
+            pending_cmd_id="cmd-shut-denied",
+            pending_started_at=time.time(),
+            acknowledged=False,
+        ),
     )
     app.scheduler.clear_pending_shutdown = MagicMock()
     dispatcher = MqttDispatcher(app)
@@ -319,7 +323,7 @@ def test_shutdown_and_restart_acknowledge_failed_on_nonzero_exit_or_timeout(make
         "ack",
         {"id": "cmd-shut-denied", "result": "failed", "data": {"exit_code": 5, "error": "Access is denied"}},
     )
-    assert app.shutdown_acknowledged is False
+    assert app.shutdown.acknowledged is False
     app.scheduler.clear_pending_shutdown.assert_called_once()
     sent_text = app.ui.send_message.call_args[0][1]
     assert "Выключение отклонено" in sent_text

@@ -6,14 +6,9 @@ from __future__ import annotations
 import logging
 from typing import Any, List, Tuple
 
-from .bot_state import (
-    CardLease,
-    expire_pending_activity_with_leases,
-    get_app_state_lock,
-    is_card_owner,
-    pop_card_lease,
-    send_card_guarded,
-)
+from .bot_state import get_app_state_lock
+from .card_ownership import CardLease, is_card_owner, pop_card_lease, send_card_guarded
+from .pending_activity import expire_pending_activity_with_leases
 from .power_ui import (
     get_activity_timeout_card,
     get_ag_timeout_card,
@@ -26,7 +21,7 @@ SCREENSHOT_TIMEOUT_SECONDS = 35
 
 
 def _pop_expired_screenshots_locked(app: Any, now: float) -> List[Any]:
-    pending_map = getattr(app, "pending_screenshots", {})
+    pending_map = app.pending.screenshots
     timed_out: List[Any] = []
     for cmd_id, pending in list(pending_map.items()):
         if now - pending.get("requested_at", 0) >= SCREENSHOT_TIMEOUT_SECONDS:
@@ -36,7 +31,7 @@ def _pop_expired_screenshots_locked(app: Any, now: float) -> List[Any]:
 
 
 def _pop_expired_console_locked(app: Any, now: float) -> List[Any]:
-    pending_map = getattr(app, "pending_console_cmds", {})
+    pending_map = app.console_state.pending_cmds
     timed_out: List[Any] = []
     for cmd_id, pending in list(pending_map.items()):
         started_at = pending.get("started_at", now) if isinstance(pending, dict) else now
@@ -47,11 +42,11 @@ def _pop_expired_console_locked(app: Any, now: float) -> List[Any]:
 
 
 def _pop_expired_ag_deadlines_locked(app: Any, now: float) -> List[Any]:
-    pending_telem = getattr(app, "pending_telemetry_cmd_ids", {})
-    pending_ag = getattr(app, "pending_antigravity_cmd_ids", {})
-    cmd_timestamps = getattr(app, "pending_cmd_timestamps", {})
-    cmd_deadlines = getattr(app, "pending_cmd_deadlines", {})
-    pending_views = getattr(app, "pending_telemetry_views", {})
+    pending_telem = app.pending.telemetry_cmd_ids
+    pending_ag = app.pending.antigravity_cmd_ids
+    cmd_timestamps = app.pending.timestamps
+    cmd_deadlines = app.pending.deadlines
+    pending_views = app.pending.telemetry_views
     pending_telem.pop(None, None)
     pending_ag.pop(None, None)
 
@@ -114,7 +109,7 @@ def _notify_ag_timeouts(app: Any, timed_out_ag: List[Any], app_lock) -> None:
         c_id, m_id, act = ag_item[:3]
         ag_lease = ag_item[3] if len(ag_item) >= 4 and isinstance(ag_item[3], CardLease) else None
         try:
-            text, markup = get_ag_timeout_card(act, bool(m_id), app.ui.back_button)
+            text, markup = get_ag_timeout_card(act, bool(m_id), app.ui.templates.back_button)
             send_card_guarded(
                 app,
                 c_id,
@@ -133,7 +128,7 @@ def _notify_activity_timeouts(app: Any, timed_out_activity: List[Any], app_lock)
         act_chat, act_msg = act_item[0], act_item[1]
         act_lease = act_item[2] if isinstance(act_item, tuple) and len(act_item) >= 3 else None
         try:
-            text, markup = get_activity_timeout_card(app.ui.back_button)
+            text, markup = get_activity_timeout_card(app.ui.templates.back_button)
             send_card_guarded(
                 app,
                 act_chat,

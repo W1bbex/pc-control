@@ -149,7 +149,7 @@ def test_power_flow_handle_unlock_decision_when_pc_is_already_running():
     from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
 
     mock_ui = MagicMock()
-    mock_ui.back_button.return_value = [{"text": "Назад", "callback_data": "menu"}]
+    mock_ui.templates.back_button.return_value = [{"text": "Назад", "callback_data": "menu"}]
     mock_mqtt = MagicMock()
     flow = PowerFlowManager(mock_ui, mock_mqtt)
     flow.stage = PowerFlowStage.WAITING_WORKSPACE_DECISION
@@ -342,7 +342,7 @@ def test_reboot_flow_survives_graceful_shutdown_and_completes_on_new_boot(tmp_pa
     monkeypatch.setattr("vds_bot.power_state.FLOW_STATE_PATH", flow_path)
 
     ui = MagicMock()
-    ui.back_button.return_value = [{"text": "Назад", "callback_data": "menu"}]
+    ui.templates.back_button.return_value = [{"text": "Назад", "callback_data": "menu"}]
     ui.send_message.return_value = {"message_id": 888}
 
     gateway = MqttGateway.__new__(MqttGateway)
@@ -427,7 +427,7 @@ def test_retained_and_stale_graceful_shutdown_do_not_reset_newer_flows(tmp_path,
     monkeypatch.setattr("vds_bot.power_state.FLOW_STATE_PATH", flow_path)
 
     ui = MagicMock()
-    ui.back_button.return_value = [{"text": "Назад", "callback_data": "menu"}]
+    ui.templates.back_button.return_value = [{"text": "Назад", "callback_data": "menu"}]
     gateway = MqttGateway.__new__(MqttGateway)
     gateway.health = HealthEngine()
     gateway.health.update("mqtt_broker", "online")
@@ -443,13 +443,14 @@ def test_retained_and_stale_graceful_shutdown_do_not_reset_newer_flows(tmp_path,
     flow.expires_at = now + 300.0
     flow.chat_id = 12345
 
+    from vds_bot.bot_state import ShutdownState
+
     app = PcControlBotApp.create_for_tests(
         ui=ui,
         mqtt=gateway,
         power_flow=flow,
         allowed_user_id=12345,
-        pending_shutdown_cmd_id="shut-new",
-        pending_shutdown_started_at=now,
+        shutdown=ShutdownState(pending_cmd_id="shut-new", pending_started_at=now),
     )
     app.scheduler = MagicMock()
     dispatcher = MqttDispatcher(app)

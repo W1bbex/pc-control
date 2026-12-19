@@ -4,6 +4,9 @@
 import html
 import logging
 
+from vds_bot.bot_state import get_app_state_lock
+from vds_bot.card_ownership import navigate_card
+
 from ..workspace_runner import GAME_INFO
 
 LOG = logging.getLogger("pc-control-bot.routers.workspace")
@@ -14,8 +17,7 @@ def _vpn_label(vpn: str) -> str:
 
 
 def _set_selecting_mode(app, value: bool) -> None:
-    if hasattr(app, "power_flow"):
-        app.power_flow.selecting_mode = value
+    app.power_flow.selecting_mode = value
 
 
 def _start_direct_setup(app, chat_id: int, message_id: int, callback_id: str, *, prefix: str) -> str | None:
@@ -29,10 +31,7 @@ def _start_direct_setup(app, chat_id: int, message_id: int, callback_id: str, *,
     if getattr(app.power_flow, "stage", None) == PowerFlowStage.WORKSPACE_RUNNING:
         app.ui.answer_callback(callback_id, "ℹ️ Сценарий уже запускается.", alert=True)
         return None
-    try:
-        ws_id = app.power_flow.start_direct_setup(chat_id, message_id=message_id, prefix=prefix, reject_if_running=True)
-    except TypeError:
-        ws_id = app.power_flow.start_direct_setup(chat_id, message_id=message_id, prefix=prefix)
+    ws_id = app.power_flow.start_direct_setup(chat_id, message_id=message_id, prefix=prefix, reject_if_running=True)
     if not ws_id:
         app.ui.answer_callback(callback_id, "ℹ️ Сценарий уже запускается.", alert=True)
         return None
@@ -74,9 +73,10 @@ def _prompt_locked_screen(
 
 
 def _handle_apps_menu(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
-    app.current_menu_view = "apps_menu"
+    with get_app_state_lock(app):
+        navigate_card(app, "apps_menu", chat_id=chat_id, message_id=message_id)
     app.ui.answer_callback(callback_id)
-    app.ui.send_message(chat_id, app.ui.apps_menu_text(), reply_markup=app.ui.apps_menu_markup(), message_id=message_id)
+    app.ui.send_message(chat_id, app.ui.templates.apps_menu_text(), reply_markup=app.ui.templates.apps_menu_markup(), message_id=message_id)
     return True
 
 
@@ -95,12 +95,13 @@ def _handle_noop(app, data: str, chat_id: int, message_id: int, callback_id: str
 
 
 def _handle_power_game_menu(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
-    app.current_menu_view = "game_menu"
+    with get_app_state_lock(app):
+        navigate_card(app, "game_menu", chat_id=chat_id, message_id=message_id)
     app.ui.answer_callback(callback_id)
     app.ui.send_message(
         chat_id,
         "<b>Игра после включения ПК</b>\n\nВыберите игру, затем VPN.",
-        reply_markup=app.ui.game_choice_markup("power_game"),
+        reply_markup=app.ui.templates.game_choice_markup("power_game"),
         message_id=message_id,
     )
     return True
@@ -115,7 +116,7 @@ def _handle_power_game_select(app, data: str, chat_id: int, message_id: int, cal
     app.ui.send_message(
         chat_id,
         f"<b>{game_name}</b>\n\nВыберите VPN. ПК включится, а игра запустится после входа в Windows.",
-        reply_markup=app.ui.game_vpn_choice_markup(game, "power_start_game"),
+        reply_markup=app.ui.templates.game_vpn_choice_markup(game, "power_start_game"),
         message_id=message_id,
     )
     return True
@@ -125,7 +126,7 @@ def _handle_flow_unlock_and_workspace(app, data: str, chat_id: int, message_id: 
     app.ui.answer_callback(callback_id)
     _set_selecting_mode(app, True)
     text = "<b>🌐 Выберите VPN для рабочего сетапа:</b>\n\nСетап и VPN запустятся автоматически сразу после разблокировки ПК."
-    markup = app.ui.workspace_vpn_choice_markup(active_vpn=getattr(app, "chosen_vpn", "incy"), prefix="flow_workspace_vpn")
+    markup = app.ui.templates.workspace_vpn_choice_markup(active_vpn=getattr(app, "chosen_vpn", "incy"), prefix="flow_workspace_vpn")
     app.ui.send_message(chat_id, text, reply_markup=markup, message_id=message_id)
     return True
 
@@ -133,12 +134,10 @@ def _handle_flow_unlock_and_workspace(app, data: str, chat_id: int, message_id: 
 def _handle_flow_workspace_vpn(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     selected_vpn = data.split(":", 1)[1] if ":" in data else "incy"
     app.chosen_vpn = selected_vpn
-    if hasattr(app, "save_state"):
-        app.save_state()
+    app.save_state()
     app.ui.answer_callback(callback_id, f"🚀 Сетап ({_vpn_label(selected_vpn)} VPN) запланирован!")
-    if hasattr(app, "power_flow"):
-        app.power_flow.selecting_mode = False
-        app.power_flow.set_auto_launch_workspace(True, vpn=selected_vpn, chat_id=chat_id, message_id=message_id)
+    app.power_flow.selecting_mode = False
+    app.power_flow.set_auto_launch_workspace(True, vpn=selected_vpn, chat_id=chat_id, message_id=message_id)
     return True
 
 
@@ -166,20 +165,22 @@ def _handle_flow_unlock_cancel(app, data: str, chat_id: int, message_id: int, ca
 def _handle_flow_unlock_and_game(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     from vds_bot.telegram_ui import ICONS
 
-    app.current_menu_view = "game_menu"
+    with get_app_state_lock(app):
+        navigate_card(app, "game_menu", chat_id=chat_id, message_id=message_id)
     app.ui.answer_callback(callback_id)
     _set_selecting_mode(app, True)
     game_icon = ICONS.get("game")
     game_tag = f'<tg-emoji emoji-id="{game_icon}">🎮</tg-emoji> ' if game_icon else ""
     text = f"<b>{game_tag}Выберите игру для запуска:</b>\n\nИгра и VPN запустятся автоматически после разблокировки ПК."
-    app.ui.send_message(chat_id, text, reply_markup=app.ui.game_choice_markup("flow_game"), message_id=message_id)
+    app.ui.send_message(chat_id, text, reply_markup=app.ui.templates.game_choice_markup("flow_game"), message_id=message_id)
     return True
 
 
 def _handle_flow_game_select(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     from vds_bot.telegram_ui import ICONS
 
-    app.current_menu_view = "game_menu"
+    with get_app_state_lock(app):
+        navigate_card(app, "game_menu", chat_id=chat_id, message_id=message_id)
     _set_selecting_mode(app, True)
     game_key = data.split(":", 1)[1]
     game_name = GAME_INFO.get(game_key, {}).get("name", game_key)
@@ -187,7 +188,7 @@ def _handle_flow_game_select(app, data: str, chat_id: int, message_id: int, call
     net_icon = ICONS.get("network") or ICONS.get("wifi")
     net_tag = f'<tg-emoji emoji-id="{net_icon}">🌐</tg-emoji> ' if net_icon else ""
     text = f"<b>{net_tag}Выберите VPN для {html.escape(str(game_name))}:</b>"
-    app.ui.send_message(chat_id, text, reply_markup=app.ui.game_vpn_choice_markup(game_key, "flow_game_vpn"), message_id=message_id)
+    app.ui.send_message(chat_id, text, reply_markup=app.ui.templates.game_vpn_choice_markup(game_key, "flow_game_vpn"), message_id=message_id)
     return True
 
 
@@ -197,9 +198,8 @@ def _handle_flow_game_vpn(app, data: str, chat_id: int, message_id: int, callbac
     selected_vpn = parts[2] if len(parts) > 2 else "incy"
     game_name = GAME_INFO.get(game_key, {}).get("name", game_key)
     app.ui.answer_callback(callback_id, f"{game_name} ({_vpn_label(selected_vpn)} VPN) запланирована!")
-    if hasattr(app, "power_flow"):
-        app.power_flow.selecting_mode = False
-        app.power_flow.set_auto_launch_game(game=game_key, vpn=selected_vpn, chat_id=chat_id, message_id=message_id)
+    app.power_flow.selecting_mode = False
+    app.power_flow.set_auto_launch_game(game=game_key, vpn=selected_vpn, chat_id=chat_id, message_id=message_id)
     return True
 
 
@@ -207,20 +207,21 @@ def _handle_game_start_direct(app, data: str, chat_id: int, message_id: int, cal
     from vds_bot.health_engine import PCState
     from vds_bot.telegram_ui import ICONS
 
-    app.current_menu_view = "game_menu"
+    with get_app_state_lock(app):
+        navigate_card(app, "game_menu", chat_id=chat_id, message_id=message_id)
     pc_state = app.mqtt.health.evaluate_pc_state(app.monitoring.telemetry_age())
     if (pc_state.state != PCState.DEGRADED or getattr(pc_state, "system_status", None) == "online") and pc_state.session_status == "unlocked":
         app.ui.answer_callback(callback_id)
         game_icon = ICONS.get("game")
         game_tag = f'<tg-emoji emoji-id="{game_icon}">🎮</tg-emoji> ' if game_icon else ""
         text = f"<b>{game_tag}Запуск игрового сетапа</b>\n\nВыберите игру для запуска:"
-        app.ui.send_message(chat_id, text, reply_markup=app.ui.game_choice_markup("direct_game"), message_id=message_id)
+        app.ui.send_message(chat_id, text, reply_markup=app.ui.templates.game_choice_markup("direct_game"), message_id=message_id)
     elif pc_state.state == PCState.DEGRADED:
         app.ui.answer_callback(callback_id)
         safe_label = html.escape(str(pc_state.label or "Ограниченная работа"))
         safe_reason = html.escape(str(pc_state.reason or "Системный агент не подтверждает состояние ПК"))
         text = f"<b>{safe_label}</b>\n\n{safe_reason}\n\nДождитесь восстановления системного агента перед запуском."
-        app.ui.send_message(chat_id, text, reply_markup=app.ui.back_button("menu"), message_id=message_id)
+        app.ui.send_message(chat_id, text, reply_markup=app.ui.templates.back_button("menu"), message_id=message_id)
     elif pc_state.state in (PCState.LOCKED, PCState.BOOTING):
         app.ui.answer_callback(callback_id)
         _prompt_locked_screen(
@@ -236,7 +237,7 @@ def _handle_game_start_direct(app, data: str, chat_id: int, message_id: int, cal
         safe_label = html.escape(str(pc_state.label or ""))
         safe_reason = html.escape(str(pc_state.reason or ""))
         text = f"<b>{safe_label}</b>\n\n{safe_reason}\n\nВыберите игру для запуска после включения ПК."
-        app.ui.send_message(chat_id, text, reply_markup=app.ui.game_choice_markup("power_game"), message_id=message_id)
+        app.ui.send_message(chat_id, text, reply_markup=app.ui.templates.game_choice_markup("power_game"), message_id=message_id)
     return True
 
 
@@ -245,7 +246,7 @@ def _handle_direct_game_select(app, data: str, chat_id: int, message_id: int, ca
     game_name = GAME_INFO.get(game_key, {}).get("name", game_key)
     app.ui.answer_callback(callback_id, f"Выбрана {game_name}")
     text = f"<b>🌐 Выберите VPN для {html.escape(str(game_name))}:</b>"
-    app.ui.send_message(chat_id, text, reply_markup=app.ui.game_vpn_choice_markup(game_key, "direct_game_vpn"), message_id=message_id)
+    app.ui.send_message(chat_id, text, reply_markup=app.ui.templates.game_vpn_choice_markup(game_key, "direct_game_vpn"), message_id=message_id)
     return True
 
 
@@ -280,8 +281,7 @@ def _handle_workspace_vpn(app, data: str, chat_id: int, message_id: int, callbac
     if not ws_id:
         return True
     app.chosen_vpn = selected_vpn
-    if hasattr(app, "save_state"):
-        app.save_state()
+    app.save_state()
     app.ui.answer_callback(callback_id, f"Выбран {_vpn_label(selected_vpn)} VPN! Запускаю...")
     app.workspace.start_async_workspace_setup(
         chat_id,
@@ -295,21 +295,22 @@ def _handle_workspace_vpn(app, data: str, chat_id: int, message_id: int, callbac
 def _handle_workspace_start_direct(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     from vds_bot.health_engine import PCState
 
-    app.current_menu_view = "workspace_menu"
+    with get_app_state_lock(app):
+        navigate_card(app, "workspace_menu", chat_id=chat_id, message_id=message_id)
     pc_state = app.mqtt.health.evaluate_pc_state(app.monitoring.telemetry_age())
     if (pc_state.state != PCState.DEGRADED or getattr(pc_state, "system_status", None) == "online") and pc_state.session_status == "unlocked":
         app.ui.answer_callback(callback_id)
-        text = app.ui.workspace_vpn_choice_text() if hasattr(app.ui, "workspace_vpn_choice_text") else ""
+        text = app.ui.templates.workspace_vpn_choice_text()
         if not isinstance(text, str) or not text:
             text = "<b>Запуск рабочего сетапа</b>\n\nВыберите VPN для подключения:"
-        markup = app.ui.workspace_vpn_choice_markup(active_vpn=getattr(app, "chosen_vpn", "incy"))
+        markup = app.ui.templates.workspace_vpn_choice_markup(active_vpn=getattr(app, "chosen_vpn", "incy"))
         app.ui.send_message(chat_id, text, reply_markup=markup, message_id=message_id)
     elif pc_state.state == PCState.DEGRADED:
         app.ui.answer_callback(callback_id)
         safe_label = html.escape(str(pc_state.label or "Ограниченная работа"))
         safe_reason = html.escape(str(pc_state.reason or "Системный агент не подтверждает состояние ПК"))
         text = f"<b>{safe_label}</b>\n\n{safe_reason}\n\nДождитесь восстановления системного агента перед запуском."
-        app.ui.send_message(chat_id, text, reply_markup=app.ui.back_button("menu"), message_id=message_id)
+        app.ui.send_message(chat_id, text, reply_markup=app.ui.templates.back_button("menu"), message_id=message_id)
     elif pc_state.state in (PCState.LOCKED, PCState.BOOTING):
         app.ui.answer_callback(callback_id)
         _prompt_locked_screen(
@@ -325,7 +326,7 @@ def _handle_workspace_start_direct(app, data: str, chat_id: int, message_id: int
         safe_label = html.escape(str(pc_state.label or ""))
         safe_reason = html.escape(str(pc_state.reason or ""))
         text = f"<b>{safe_label}</b>\n\n{safe_reason}\n\nВыберите VPN. ПК включится, а сетап запустится после входа в Windows."
-        markup = app.ui.workspace_vpn_choice_markup(prefix="power_start")
+        markup = app.ui.templates.workspace_vpn_choice_markup(prefix="power_start")
         app.ui.send_message(chat_id, text, reply_markup=markup, message_id=message_id)
     return True
 
@@ -347,7 +348,7 @@ def _handle_codex_diagnostics(app, data: str, chat_id: int, message_id: int, cal
             [{"text": "1 · Напрямую", "style": "primary", "icon_custom_emoji_id": icon, "callback_data": "codex_test:1"}],
             [{"text": "2 · Ярлык через Проводник", "style": "primary", "icon_custom_emoji_id": icon, "callback_data": "codex_test:2"}],
             [{"text": "3 · Приложение Windows", "style": "primary", "icon_custom_emoji_id": icon, "callback_data": "codex_test:3"}],
-            app.ui.back_button("apps_menu"),
+            app.ui.templates.back_button("apps_menu"),
         ]
     }
     app.ui.send_message(
@@ -380,7 +381,7 @@ def _handle_happ_menu(app, data: str, chat_id: int, message_id: int, callback_id
         "inline_keyboard": [
             [{"text": "Открыть и подключить VPN", "style": "success", "icon_custom_emoji_id": ICONS.get("app_happ"), "callback_data": "happ_launch:connect"}],
             [{"text": "Только открыть Happ", "style": "primary", "icon_custom_emoji_id": ICONS.get("app_happ"), "callback_data": "happ_launch:open"}],
-            app.ui.back_button("apps_menu"),
+            app.ui.templates.back_button("apps_menu"),
         ]
     }
     app.ui.send_message(chat_id, "<b>Запуск Happ</b>\n\nПодключить VPN или только открыть приложение?", reply_markup=markup, message_id=message_id)
@@ -398,7 +399,7 @@ def _handle_happ_launch(app, data: str, chat_id: int, message_id: int, callback_
         app.ui.send_message(
             chat_id,
             "<b>Happ запускается...</b>\n\nКоманда отправлена на desktop-агент.",
-            reply_markup={"inline_keyboard": [app.ui.back_button("apps_menu")]},
+            reply_markup={"inline_keyboard": [app.ui.templates.back_button("apps_menu")]},
             message_id=message_id,
         )
     else:

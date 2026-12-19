@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from vds_bot.player_ui import player_card_caption, player_card_markup, player_card_text
 from vds_bot.telegram_ui import TelegramBotApi
 
 
@@ -27,7 +28,7 @@ class TestMediaPlayerUI(unittest.TestCase):
                 "tag_status_play": "777",
             }
         }
-        text = self.ui.player_card_text(state)
+        text = player_card_text(state)
         # Check that 2x2 custom emoji cover grid is not in text (cover sent as photo)
         self.assertNotIn('<tg-emoji emoji-id="111">⬛</tg-emoji>', text)
         self.assertNotIn('<tg-emoji emoji-id="333">⬛</tg-emoji>', text)
@@ -53,7 +54,7 @@ class TestMediaPlayerUI(unittest.TestCase):
                 "tag_status_play": "777",
             }
         }
-        text = self.ui.player_card_text(state)
+        text = player_card_text(state)
         # Verify artist avatar emoji is rendered
         self.assertIn('<tg-emoji emoji-id="999999">👤</tg-emoji>', text)
         # Verify white btn_play emoji is used instead of colored tag_status_play
@@ -74,7 +75,7 @@ class TestMediaPlayerUI(unittest.TestCase):
                 "btn_wave": "16",
             }
         }
-        markup = self.ui.player_card_markup(state)
+        markup = player_card_markup(state)
         rows = markup["inline_keyboard"]
         self.assertEqual(len(rows), 3)  # Exactly 3 rows: controls, navigation, like
 
@@ -112,11 +113,11 @@ class TestMediaPlayerUI(unittest.TestCase):
             "is_playing": False,
             "ui_icons": {"btn_play": "10"}
         }
-        markup = self.ui.player_card_markup(state)
+        markup = player_card_markup(state)
         # Button should show 'Плей' when paused
         self.assertEqual(markup["inline_keyboard"][0][1]["text"], "Плей")
     def test_settings_menu_has_activity(self):
-        markup = self.ui.settings_menu_markup()
+        markup = self.ui.templates.settings_menu_markup()
         all_cbs = [btn["callback_data"] for row in markup["inline_keyboard"] for btn in row]
         self.assertIn("menu_activity", all_cbs)
 
@@ -179,9 +180,6 @@ class TestMediaPlayerUI(unittest.TestCase):
         self.assertEqual(cover, "https://covers.example.test/track/400x400")
 
     def test_obsolete_heart_emoji_id_remapped(self):
-        from vds_bot.telegram_ui import TelegramBotApi
-
-        ui = TelegramBotApi("dummy")
         # Obsolete heart ID in ui_icons
         state = {
             "active": True,
@@ -193,14 +191,13 @@ class TestMediaPlayerUI(unittest.TestCase):
                 "tag_heart_liked": "5330276670303674347",
             }
         }
-        markup = ui.player_card_markup(state)
+        markup = player_card_markup(state)
         # Check that like button remapped obsolete ID to 5346267379007530615
         btn_heart = markup["inline_keyboard"][2][0]
         self.assertEqual(btn_heart["icon_custom_emoji_id"], "5346267379007530615")
 
     def test_unliked_heart_crossed_out(self):
         from vds_bot.monitoring import MonitoringManager
-        from vds_bot.telegram_ui import TelegramBotApi
 
         ui = TelegramBotApi("dummy")
         state = {
@@ -213,7 +210,7 @@ class TestMediaPlayerUI(unittest.TestCase):
                 "tag_heart_unliked": "5346165399304055198",
             }
         }
-        markup = ui.player_card_markup(state)
+        markup = player_card_markup(state)
         btn_heart = markup["inline_keyboard"][2][0]
         self.assertEqual(btn_heart["icon_custom_emoji_id"], "5346165399304055198")
         self.assertEqual(btn_heart["text"], "В избранное")
@@ -277,14 +274,17 @@ class TestMediaPlayerUI(unittest.TestCase):
 
 def test_player_manager_failed_cover_prevents_card_recreation_loop():
     from vds_bot.bot import PcControlBotApp
+    from vds_bot.bot_state import PlayerCardState
     from vds_bot.player_manager import PlayerManager
 
     bot = PcControlBotApp.create_for_tests(
         ui=MagicMock(),
         allowed_user_id=12345,
-        active_player_business_connection_id=None,
-        active_player_is_photo=False,
-        active_player_cover_url=None,
+        player_state=PlayerCardState(
+            business_connection_id=None,
+            is_photo=False,
+            cover_url=None,
+        ),
         failed_cover_url=None,
     )
     bot.save_state = lambda: None
@@ -301,14 +301,14 @@ def test_player_manager_failed_cover_prevents_card_recreation_loop():
 
     bot.ui.send_photo.return_value = None
     bot.ui.send_message.return_value = {"message_id": 999}
-    bot.ui.player_card_markup.return_value = {}
-    bot.ui.player_card_caption.return_value = "Caption"
-    bot.ui.player_card_text.return_value = "Text"
+    bot.ui.templates.player_card_markup.return_value = {}
+    bot.ui.templates.player_card_caption.return_value = "Caption"
+    bot.ui.templates.player_card_text.return_value = "Text"
 
     res = player.send_player_card(chat_id, data)
     assert res == {"message_id": 999}
-    assert bot.active_player_message_id == 999
-    assert bot.active_player_is_photo is False
+    assert bot.player_state.message_id == 999
+    assert bot.player_state.is_photo is False
     assert bot.failed_cover_url == broken_url
 
     bot.ui.send_photo.reset_mock()
@@ -326,9 +326,6 @@ def test_player_manager_failed_cover_prevents_card_recreation_loop():
 
 
 def test_player_card_caption_escapes_before_truncating_and_handles_nan():
-    from vds_bot.ui_templates import UiTemplatesMixin
-
-    tmpl = UiTemplatesMixin()
     state = {
         "active": True,
         "title": '&<>' * 120,
@@ -337,7 +334,7 @@ def test_player_card_caption_escapes_before_truncating_and_handles_nan():
         "duration": float("inf"),
         "is_playing": True,
     }
-    cap = tmpl.player_card_caption(state)
+    cap = player_card_caption(state)
     assert len(cap) <= 1024
     assert cap.count("<b>") == cap.count("</b>")
     assert cap.count("<i>") == cap.count("</i>")
@@ -345,80 +342,84 @@ def test_player_card_caption_escapes_before_truncating_and_handles_nan():
 
 
 def test_player_router_only_patches_toggled_field_and_resets_photo_flag_on_old_card():
+    from vds_bot.bot_state import PlayerCardState
     from vds_bot.routers.player_router import route_player_callback
 
     app = MagicMock()
     app.allowed_user_id = 123
-    app.player_edit_lock = None
-    app.active_player_message_id = 999
-    app.active_player_is_photo = True
-    app.active_player_cover_url = "https://img/old.jpg"
-    app.latest_media_state = {"active": True, "title": "Old Track", "is_playing": False}
+    app.player_state = PlayerCardState(
+        message_id=999,
+        is_photo=True,
+        cover_url="https://img/old.jpg",
+        latest_media={"active": True, "title": "Old Track", "is_playing": False},
+    )
 
     def send_cmd(action, **kw):
-        app.latest_media_state = {"active": True, "title": "New Track", "is_playing": False}
+        app.player_state.latest_media = {"active": True, "title": "New Track", "is_playing": False}
         return True
 
     app.mqtt.send_media_command.side_effect = send_cmd
     assert route_player_callback(app, "player_toggle_play", 123, 555, "cb1") is True
-    assert app.active_player_is_photo is False
-    assert app.latest_media_state["title"] == "New Track"
-    assert app.latest_media_state["is_playing"] is True
+    assert app.player_state.is_photo is False
+    assert app.player_state.latest_media["title"] == "New Track"
+    assert app.player_state.latest_media["is_playing"] is True
     assert route_player_callback(app, "player_next", 123, 555, "cb2") is True
 
 
 def test_player_manager_ignores_non_dict_and_guards_cover_url_under_lock():
     from vds_bot.bot import PcControlBotApp
+    from vds_bot.bot_state import PlayerCardState
 
     ui = MagicMock()
-    ui.player_card_markup.return_value = {"inline_keyboard": []}
-    ui.player_card_caption.return_value = "Caption"
+    ui.templates.player_card_markup.return_value = {"inline_keyboard": []}
+    ui.templates.player_card_caption.return_value = "Caption"
     app = PcControlBotApp.create_for_tests(
         ui=ui,
         mqtt=MagicMock(),
         allowed_user_id=123,
-        active_player_message_id=77,
-        active_player_chat_id=123,
-        active_player_is_photo=True,
-        active_player_cover_url="https://old.jpg",
+        player_state=PlayerCardState(
+            message_id=77,
+            chat_id=123,
+            is_photo=True,
+            cover_url="https://old.jpg",
+        ),
     )
 
     app.player.handle_media_status_event("not-a-dict")
     ui.edit_message_media.assert_not_called()
 
     def replace_active_card(*_args, **_kwargs):
-        app.active_player_message_id = 88
-        app.active_player_cover_url = "https://newer-card.jpg"
+        app.player_state.message_id = 88
+        app.player_state.cover_url = "https://newer-card.jpg"
         return {"message_id": 77}
 
     ui.edit_message_media.side_effect = replace_active_card
     app.player.render_and_send_player(123, 77, {"title": "T", "cover_url": "https://stale.jpg"})
-    assert app.active_player_cover_url == "https://newer-card.jpg"
+    assert app.player_state.cover_url == "https://newer-card.jpg"
 
 
 def test_delete_old_player_card_preserves_id_on_failure_and_updates_replaced_text_card_id():
     """Verify failed deletion keeps old card tracking and fallback replacement updates active_player_message_id."""
     from vds_bot.bot import PcControlBotApp
+    from vds_bot.bot_state import PlayerCardState
 
     ui = MagicMock()
     ui.delete_message.return_value = False
-    ui.player_card_markup.return_value = {"inline_keyboard": []}
-    ui.player_card_text.return_value = "Updated Player"
+    ui.templates.player_card_markup.return_value = {"inline_keyboard": []}
+    ui.templates.player_card_text.return_value = "Updated Player"
     ui.send_message.return_value = {"message_id": 902}
 
     app = PcControlBotApp.create_for_tests(
         ui=ui,
         mqtt=MagicMock(),
         allowed_user_id=123,
-        active_player_message_id=901,
-        active_player_chat_id=123,
-        active_player_is_photo=False,
+        player_state=PlayerCardState(message_id=901, chat_id=123, is_photo=False),
     )
     app.save_state = MagicMock()
 
     assert app.player.delete_old_player_card() is False
-    assert app.active_player_message_id == 901
+    assert app.player_state.message_id == 901
 
     app.player.render_and_send_player(123, 901, {"active": True, "title": "New Song"})
-    assert app.active_player_message_id == 902
+    assert app.player_state.message_id == 902
     assert app.save_state.called

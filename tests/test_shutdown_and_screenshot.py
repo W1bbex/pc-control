@@ -14,6 +14,7 @@ class FakeUi:
         self.messages = []
         self.photos = []
         self.callbacks = []
+        self.templates = self
 
     def send_message(self, chat_id, text, reply_markup=None, message_id=None):
         self.messages.append((chat_id, text, reply_markup, message_id))
@@ -60,8 +61,8 @@ class FakeMqtt:
         self.actions.append(("system", action, args, cmd_id))
         return cmd_id
 
-    def publish_desktop_action(self, action, args=None):
-        cmd_id = f"desk-{len(self.actions) + 1}"
+    def publish_desktop_action(self, action, args=None, timeout=30, command_id=None):
+        cmd_id = command_id or f"desk-{len(self.actions) + 1}"
         self.actions.append(("desktop", action, args, cmd_id))
         return cmd_id
 
@@ -121,18 +122,18 @@ def test_screenshot_round_trip_and_timeout(tmp_path, monkeypatch):
     app = make_app(monkeypatch, tmp_path / "state.json")
     app.handle_callback(callback("screenshot"))
     cmd_id = app.mqtt.actions[-1][3]
-    assert cmd_id in app.pending_screenshots
+    assert cmd_id in app.pending.screenshots
 
     header = json.dumps({"id": cmd_id, "format": "jpeg", "width": 100, "height": 50}).encode()
     jpeg = b"\xff\xd8test-image\xff\xd9"
     app.mqtt_dispatcher.on_mqtt_event("screenshot_image", len(header).to_bytes(4, "big") + header + jpeg)
     assert app.ui.photos[0][1] == jpeg
     assert app.ui.photos[0][3] == "pc-screenshot.jpg"
-    assert cmd_id not in app.pending_screenshots
+    assert cmd_id not in app.pending.screenshots
 
-    app.pending_screenshots["late"] = {"chat_id": 12345, "requested_at": 10.0}
+    app.pending.screenshots["late"] = {"chat_id": 12345, "requested_at": 10.0}
     app.scheduler.scheduler_tick(now=46.0)
-    assert "late" not in app.pending_screenshots
+    assert "late" not in app.pending.screenshots
     assert "35 секунд" in app.ui.messages[-1][1]
 
 
@@ -146,16 +147,16 @@ def test_schedule_persists_dispatches_and_confirms_offline(tmp_path, monkeypatch
 
     restarted = make_app(monkeypatch, state_path)
     restarted.load_state()
-    assert restarted.scheduled_shutdown_ts == target
+    assert restarted.shutdown.scheduled_ts == target
 
     app.scheduler.scheduler_tick(now=target + 1)
     assert app.mqtt.actions[-1][1] == "shutdown"
-    assert app.scheduled_shutdown_ts is None
-    cmd_id = app.pending_shutdown_cmd_id
+    assert app.shutdown.scheduled_ts is None
+    cmd_id = app.shutdown.pending_cmd_id
     assert cmd_id
 
     app.mqtt_dispatcher.on_mqtt_event("ack", {"id": cmd_id, "result": "executed", "data": {}})
-    assert app.shutdown_acknowledged is True
+    assert app.shutdown.acknowledged is True
     assert "Windows приняла" in app.ui.messages[-1][1]
 
     app.mqtt.system_status = "offline"
@@ -164,22 +165,22 @@ def test_schedule_persists_dispatches_and_confirms_offline(tmp_path, monkeypatch
     app.mqtt.health.update("windows_desktop", "offline")
 
     app.scheduler.scheduler_tick(now=target + 2)
-    assert app.pending_shutdown_cmd_id is not None
+    assert app.shutdown.pending_cmd_id is not None
 
     app.scheduler.scheduler_tick(now=target + 12)
-    assert app.pending_shutdown_cmd_id is not None
+    assert app.shutdown.pending_cmd_id is not None
 
     app.scheduler.scheduler_tick(now=target + 23)
-    assert app.pending_shutdown_cmd_id is None
+    assert app.shutdown.pending_cmd_id is None
     assert "ПК перестал отвечать" in app.ui.messages[-1][1]
     assert app.mqtt.health.evaluate_pc_state().state == "SHUTDOWN_OBSERVED"
 
 
 def test_exact_moscow_time_requires_confirmation(tmp_path, monkeypatch):
     app = make_app(monkeypatch, tmp_path / "state.json")
-    app.awaiting_shutdown_time_chat_id = 12345
+    app.shutdown.awaiting_time_chat_id = 12345
     app.handle_message({"chat": {"id": 12345}, "text": "23:45"})
-    assert app.shutdown_candidate_ts is not None
+    assert app.shutdown.candidate_ts is not None
     markup = app.ui.messages[-1][2]
     confirm_data = markup["inline_keyboard"][0][0]["callback_data"]
     assert confirm_data.startswith("shutdown_schedule_confirm:")

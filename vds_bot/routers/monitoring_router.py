@@ -13,16 +13,18 @@ from vds_bot.action_helpers import (
     apply_led_preset,
     led_brightness_percent,
 )
-from vds_bot.bot_state import (
-    cancel_pending_activity,
-    clear_pending_activity,
+from vds_bot.bot_state import get_app_state_lock
+from vds_bot.card_ownership import (
     discard_card_lease,
     navigate_card,
     record_card_lease,
+)
+from vds_bot.pending_activity import (
+    cancel_pending_activity,
+    clear_pending_activity,
     register_pending_activity,
 )
 from vds_bot.power_flow import PowerFlowStage
-from vds_bot.power_scheduler import get_app_state_lock
 from vds_bot.telegram_ui import ICONS
 from vds_bot.tz import MOSCOW
 
@@ -57,8 +59,8 @@ def _get_chart_render_state(app):
 
 def _handle_main_menu(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     with get_app_state_lock(app):
-        app.awaiting_shutdown_time_chat_id = None
-        app.console_active_chat_id = None
+        app.shutdown.awaiting_time_chat_id = None
+        app.console_state.active_chat_id = None
         clear_pending_activity(app)
     app.ui.answer_callback(callback_id)
     if hasattr(app, "power_flow") and getattr(app.power_flow, "stage", None) in (
@@ -85,7 +87,7 @@ def _handle_settings_menu(app, data: str, chat_id: int, message_id: int, callbac
     gear_icon = ICONS.get("gear")
     prefix = f'<tg-emoji emoji-id="{gear_icon}">⚙️</tg-emoji> ' if gear_icon else ""
     text = f"{prefix}<b>Настройки и сервисы</b>\n\nВыбери нужный раздел:"
-    app.ui.send_message(chat_id, text, reply_markup=app.ui.settings_menu_markup(), message_id=message_id)
+    app.ui.send_message(chat_id, text, reply_markup=app.ui.templates.settings_menu_markup(), message_id=message_id)
     return True
 
 
@@ -96,7 +98,7 @@ def _handle_monitoring_menu(app, data: str, chat_id: int, message_id: int, callb
     app.ui.send_message(
         chat_id,
         app.monitoring.dashboard_text(),
-        reply_markup=app.ui.monitoring_menu_markup(),
+        reply_markup=app.ui.templates.monitoring_menu_markup(),
         message_id=message_id,
     )
     return True
@@ -108,7 +110,7 @@ def _handle_menu_activity(app, data: str, chat_id: int, message_id: int, callbac
         app.ui.send_message(
             chat_id,
             "⚠️ <b>Desktop-агент не в сети</b>\nСтатистика активности недоступна при выключенном ПК.",
-            reply_markup={"inline_keyboard": [app.ui.back_button("menu")]},
+            reply_markup={"inline_keyboard": [app.ui.templates.back_button("menu")]},
             message_id=message_id,
         )
         return True
@@ -119,7 +121,7 @@ def _handle_menu_activity(app, data: str, chat_id: int, message_id: int, callbac
     app.ui.send_message(
         chat_id,
         f"📊 Запрашиваю статистику за {today_str}...",
-        reply_markup={"inline_keyboard": [app.ui.back_button("menu")]},
+        reply_markup={"inline_keyboard": [app.ui.templates.back_button("menu")]},
         message_id=message_id,
     )
     req_id = f"act-{uuid.uuid4().hex[:12]}"
@@ -142,7 +144,7 @@ def _handle_menu_activity(app, data: str, chat_id: int, message_id: int, callbac
         app.ui.send_message(
             chat_id,
             "❌ <b>Не удалось запросить активность:</b> MQTT недоступен.",
-            reply_markup={"inline_keyboard": [app.ui.back_button("menu")]},
+            reply_markup={"inline_keyboard": [app.ui.templates.back_button("menu")]},
             message_id=message_id,
         )
         return True
@@ -157,25 +159,22 @@ def _handle_screenshot(app, data: str, chat_id: int, message_id: int, callback_i
     app.ui.answer_callback(callback_id, "Делаю скриншот...")
     app_lock = get_app_state_lock(app)
     gen_id = getattr(type(app.mqtt), "generate_command_id", None)
-    if callable(gen_id):
-        cmd_id = app.mqtt.generate_command_id("desk")
+    cmd_id = app.mqtt.generate_command_id("desk") if callable(gen_id) else None
+    if cmd_id:
         with app_lock:
-            app.pending_screenshots[cmd_id] = {"chat_id": chat_id, "requested_at": time.time()}
+            app.pending.screenshots[cmd_id] = {"chat_id": chat_id, "requested_at": time.time()}
         sent_id = app.mqtt.publish_desktop_action("screenshot", timeout=35, command_id=cmd_id)
         if not sent_id:
             with app_lock:
-                app.pending_screenshots.pop(cmd_id, None)
+                app.pending.screenshots.pop(cmd_id, None)
             app.ui.send_message(chat_id, "❌ Не удалось отправить запрос скриншота: MQTT недоступен.")
         return True
-    try:
-        cmd_id = app.mqtt.publish_desktop_action("screenshot", timeout=35)
-    except TypeError:
-        cmd_id = app.mqtt.publish_desktop_action("screenshot")
+    cmd_id = app.mqtt.publish_desktop_action("screenshot", timeout=35)
     if not cmd_id:
         app.ui.send_message(chat_id, "❌ Не удалось отправить запрос скриншота: MQTT недоступен.")
         return True
     with app_lock:
-        app.pending_screenshots[cmd_id] = {"chat_id": chat_id, "requested_at": time.time()}
+        app.pending.screenshots[cmd_id] = {"chat_id": chat_id, "requested_at": time.time()}
     return True
 
 
@@ -184,8 +183,8 @@ def _handle_history_menu(app, data: str, chat_id: int, message_id: int, callback
         navigate_card(app, "history_menu", chat_id=chat_id, message_id=message_id)
     app.ui.answer_callback(callback_id)
     stats = app.monitoring.history.stats()
-    text = app.ui.history_menu_text(count=stats.get("count", 0))
-    app.ui.send_message(chat_id, text, reply_markup=app.ui.history_menu_markup(), message_id=message_id)
+    text = app.ui.templates.history_menu_text(count=stats.get("count", 0))
+    app.ui.send_message(chat_id, text, reply_markup=app.ui.templates.history_menu_markup(), message_id=message_id)
     return True
 
 
@@ -222,7 +221,7 @@ def _run_chart_worker(app, chat_id: int, chart_lock, slot: dict, worker_token: o
                 app.ui.send_message(
                     chat_id,
                     err_text,
-                    reply_markup=app.ui.history_menu_markup(),
+                    reply_markup=app.ui.templates.history_menu_markup(),
                     message_id=cur_msg_id,
                 )
                 continue
@@ -238,7 +237,7 @@ def _run_chart_worker(app, chat_id: int, chart_lock, slot: dict, worker_token: o
                 app.ui.send_message(
                     chat_id,
                     "<b>Графики</b>\n\nНе удалось отправить график. Попробуй ещё раз.",
-                    reply_markup=app.ui.history_menu_markup(),
+                    reply_markup=app.ui.templates.history_menu_markup(),
                     message_id=cur_msg_id,
                 )
     finally:
@@ -296,23 +295,19 @@ def _handle_telemetry_now(app, data: str, chat_id: int, message_id: int, callbac
         return True
     cmd_id = f"desk-{uuid.uuid4().hex}"
     with get_app_state_lock(app):
-        app.pending_telemetry_cmd_ids[cmd_id] = (chat_id, message_id)
+        app.pending.telemetry_cmd_ids[cmd_id] = (chat_id, message_id)
         lease = record_card_lease(app, cmd_id, chat_id=chat_id, message_id=message_id)
-        if not isinstance(getattr(app, "pending_telemetry_views", None), dict):
-            app.pending_telemetry_views = {}
-        app.pending_telemetry_views[cmd_id] = lease.revision
-        if not hasattr(app, "pending_cmd_timestamps"):
-            app.pending_cmd_timestamps = {}
-        app.pending_cmd_timestamps[cmd_id] = time.time()
+        app.pending.telemetry_views[cmd_id] = lease.revision
+        app.pending.timestamps[cmd_id] = time.time()
     sent_id = app.mqtt.publish_desktop_action("telemetry", command_id=cmd_id)
     if sent_id:
         app.ui.answer_callback(callback_id, "Обновляю состояние...")
     else:
         with get_app_state_lock(app):
-            app.pending_telemetry_cmd_ids.pop(cmd_id, None)
-            getattr(app, "pending_telemetry_views", {}).pop(cmd_id, None)
+            app.pending.telemetry_cmd_ids.pop(cmd_id, None)
+            app.pending.telemetry_views.pop(cmd_id, None)
             discard_card_lease(app, cmd_id)
-            app.pending_cmd_timestamps.pop(cmd_id, None)
+            app.pending.timestamps.pop(cmd_id, None)
         app.ui.answer_callback(callback_id, "❌ Не удалось запросить телеметрию: сбой MQTT", alert=True)
     return True
 
@@ -330,7 +325,7 @@ def _handle_led_menu(app, data: str, chat_id: int, message_id: int, callback_id:
         "📸 <b>Для фото:</b> <code>228, 245, 255</code> (Под сенсор камеры)\n\n"
         "<i>Для тонкой настройки оттенков нажмите «Все оттенки (1..12)».</i>"
     )
-    app.ui.send_message(chat_id, text, reply_markup=app.ui.led_menu_markup(), message_id=message_id)
+    app.ui.send_message(chat_id, text, reply_markup=app.ui.templates.led_menu_markup(), message_id=message_id)
     return True
 
 
@@ -355,7 +350,7 @@ def _handle_led_palette(app, data: str, chat_id: int, message_id: int, callback_
         "1️⃣2️⃣ <code>255, 120, 75</code> — Тёплый ламповый\n\n"
         "<i>Нажимай кнопки 1..12 ниже — оттенок меняется мгновенно!</i>"
     )
-    app.ui.send_message(chat_id, text, reply_markup=app.ui.led_palette_markup(), message_id=message_id)
+    app.ui.send_message(chat_id, text, reply_markup=app.ui.templates.led_palette_markup(), message_id=message_id)
     return True
 
 

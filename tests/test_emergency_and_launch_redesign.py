@@ -21,12 +21,15 @@ class MockApp:
         self.power_flow.message_id = 1001
         self.power_flow.chat_id = 123456
         self.save_state = MagicMock()
+        from vds_bot.bot_state import PendingCommands
+
+        self.pending = PendingCommands()
 
 
 def test_launch_card_text_and_live_log_formatting():
     ui = TelegramBotApi('mock_token')
 
-    text = ui.launch_card_text(
+    text = ui.templates.launch_card_text(
         stage='POWERING_ON',
         elapsed_seconds=15,
         session_status='unknown',
@@ -42,7 +45,7 @@ def test_launch_card_text_and_live_log_formatting():
     assert 'Загрузка Windows (⏱ 15с)' in text
     assert '--:-- · Экран входа Windows' in text
 
-    text_online = ui.launch_card_text(
+    text_online = ui.templates.launch_card_text(
         stage='UNLOCKING',
         elapsed_seconds=28,
         session_status='login_screen',
@@ -60,7 +63,7 @@ def test_launch_card_text_and_live_log_formatting():
     assert 'Рабочий сетап (INCY VPN)' in text_online
     assert 'Запуск начнётся сразу после разблокировки' in text_online
 
-    text_delayed = ui.launch_card_text(
+    text_delayed = ui.templates.launch_card_text(
         stage='POWERING_ON',
         elapsed_seconds=65,
         session_status='unknown',
@@ -72,9 +75,9 @@ def test_launch_card_text_and_live_log_formatting():
 
 
 def test_launch_card_markup_hero_layout_and_emergency():
-    ui = TelegramBotApi('mock_token')
+    from vds_bot.power_ui import launch_card_markup
 
-    markup = ui.launch_card_markup(stage='POWERING_ON', target_mode=None, show_emergency=False)
+    markup = launch_card_markup(stage='POWERING_ON', target_mode=None, show_emergency=False)
     rows = markup['inline_keyboard']
     assert len(rows) == 3
     assert rows[0][0]['text'] == 'Разблок + Сетап'
@@ -84,7 +87,7 @@ def test_launch_card_markup_hero_layout_and_emergency():
     assert rows[2][0]['text'] == 'Без разблокировки'
     assert rows[2][0]['style'] == 'danger'
 
-    markup_delayed = ui.launch_card_markup(stage='POWERING_ON', target_mode=None, show_emergency=True)
+    markup_delayed = launch_card_markup(stage='POWERING_ON', target_mode=None, show_emergency=True)
     rows_delayed = markup_delayed['inline_keyboard']
     assert len(rows_delayed) == 4
     assert rows_delayed[3][0]['text'] == 'Аварийное выключение'
@@ -95,19 +98,19 @@ def test_launch_card_markup_hero_layout_and_emergency():
 def test_power_menu_markup_contextual_emergency():
     ui = TelegramBotApi('mock_token')
 
-    normal_markup = ui.power_menu_markup(session='unlocked', system_status='online')
+    normal_markup = ui.templates.power_menu_markup(session='unlocked', system_status='online')
     normal_callbacks = [btn['callback_data'] for row in normal_markup['inline_keyboard'] for btn in row]
     assert 'emergency_power_off' not in normal_callbacks
 
     unreachable_state = MagicMock()
     unreachable_state.state = 'UNREACHABLE'
-    unreach_markup = ui.power_menu_markup(pc_state=unreachable_state, session='unknown', system_status='offline')
+    unreach_markup = ui.templates.power_menu_markup(pc_state=unreachable_state, session='unknown', system_status='offline')
     unreach_callbacks = [btn['callback_data'] for row in unreach_markup['inline_keyboard'] for btn in row]
     assert 'emergency_power_off' in unreach_callbacks
 
     booting_state = MagicMock()
     booting_state.state = 'BOOTING'
-    booting_markup = ui.power_menu_markup(pc_state=booting_state, session='unknown', system_status='offline')
+    booting_markup = ui.templates.power_menu_markup(pc_state=booting_state, session='unknown', system_status='offline')
     booting_callbacks = [btn['callback_data'] for row in booting_markup['inline_keyboard'] for btn in row]
     assert 'emergency_power_off' in booting_callbacks
 
@@ -139,13 +142,15 @@ def test_emergency_power_off_callback_flow():
         pending_text = app.ui.send_message.call_args[0][1]
         assert 'Ожидаю подтверждения' in pending_text
 
+        from vds_bot.bot_state import PendingCommands
+
         bot_app = PcControlBotApp.create_for_tests(
             ui=app.ui,
             mqtt=app.mqtt,
             power_flow=app.power_flow,
             physical_btn=MagicMock(),
             allowed_user_id=123456,
-            pending_force_off=app.pending_force_off,
+            pending=PendingCommands(force_off=app.pending.force_off),
         )
         bot_app.mqtt_dispatcher.on_mqtt_event('ack', {'id': 'esp-fo-1', 'result': 'executed'})
         assert 'LED_OFF' in [c[0][0] for c in app.mqtt.publish_esp_action.call_args_list]

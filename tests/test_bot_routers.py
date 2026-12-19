@@ -3,6 +3,7 @@
 import json
 import re
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -15,13 +16,11 @@ from vds_bot.routers.power_router import route_power_callback
 from vds_bot.routers.workspace_router import route_workspace_callback
 from vds_bot.telegram_ui import EMOJI_PREFIX_RE, TelegramBotApi
 from vds_bot.ui_markups import UiMarkupsMixin
-from vds_bot.ui_templates import UiTemplatesMixin
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 
 
 def test_player_cards_tolerate_null_position_and_duration():
-    ui = TelegramBotApi("123456:FAKE_TOKEN")
     null_state = {
         "active": True,
         "title": "Song",
@@ -30,15 +29,18 @@ def test_player_cards_tolerate_null_position_and_duration():
         "duration": None,
         "is_playing": False,
     }
-    assert "Song" in ui.player_card_text(null_state)
-    assert "Song" in ui.player_card_caption(null_state)
+    from vds_bot.player_ui import player_card_caption, player_card_text
+
+    assert "Song" in player_card_text(null_state)
+    assert "Song" in player_card_caption(null_state)
 
 
 
 def test_player_card_caption_matches_player_card_text():
-    ui = UiTemplatesMixin()
+    from vds_bot.player_ui import player_card_caption, player_card_text
+
     state = {"active": True, "title": "Song", "artist": "Artist", "position": 10, "duration": 100}
-    assert ui.player_card_caption(state) == ui.player_card_text(state)
+    assert player_card_caption(state) == player_card_text(state)
 
 
 
@@ -132,8 +134,8 @@ def test_standard_ui_markups_have_no_leading_unicode_emojis():
         mixin.power_menu_markup(session="unlocked", system_status="online", stealth_active=True),
         mixin.stealth_menu_markup(active=True),
         mixin.stealth_menu_markup(active=False),
-        mixin.emergency_power_off_confirm_markup(),
-        mixin.antigravity_card_markup({"accounts": [{"id": "1", "email": "test@gmail.com", "is_active": True}]}),
+        __import__("vds_bot.power_ui", fromlist=["emergency_power_off_confirm_markup"]).emergency_power_off_confirm_markup(),
+        __import__("vds_bot.antigravity_ui", fromlist=["antigravity_card_markup"]).antigravity_card_markup({"accounts": [{"id": "1", "email": "test@gmail.com", "is_active": True}]}),
     ]
 
     for m in menus:
@@ -145,8 +147,9 @@ def test_standard_ui_markups_have_no_leading_unicode_emojis():
 
 
 def test_antigravity_card_back_button_routes_to_main_menu():
-    ui = UiMarkupsMixin()
-    markup = ui.antigravity_card_markup({"accounts": []})
+    from vds_bot.antigravity_ui import antigravity_card_markup
+
+    markup = antigravity_card_markup({"accounts": []})
     all_callbacks = [btn.get("callback_data") for row in markup.get("inline_keyboard", []) for btn in row]
     assert "menu" in all_callbacks
     assert "main_menu" not in all_callbacks
@@ -154,7 +157,8 @@ def test_antigravity_card_back_button_routes_to_main_menu():
 
 
 def test_antigravity_card_wraps_tg_emoji_and_handles_nulls():
-    ui = UiTemplatesMixin()
+    from vds_bot.antigravity_ui import antigravity_card_text
+
     null_data = {
         "accounts": [
             {"email": None, "name": None, "is_active": True},
@@ -163,7 +167,7 @@ def test_antigravity_card_wraps_tg_emoji_and_handles_nulls():
         "active": {"email": None, "name": None, "reset_time": None},
         "is_running": False,
     }
-    card = ui.antigravity_card_text(null_data)
+    card = antigravity_card_text(null_data)
     assert "Antigravity · Аккаунты и квоты" in card
     assert "Без имени" in card or "—" in card
     if "<tg-emoji" in card:
@@ -183,8 +187,10 @@ def test_main_menu_markup_shows_shutdown_when_online_unlocked():
 
 
 def test_reboot_menu_markup_returns_valid_2d_keyboard():
+    from vds_bot.power_ui import reboot_menu_markup
+
     ui = TelegramBotApi("123:test_token")
-    keyboard = ui.reboot_menu_markup().get("inline_keyboard", [])
+    keyboard = reboot_menu_markup(ui.templates.back_button).get("inline_keyboard", [])
     assert isinstance(keyboard, list)
     for row in keyboard:
         assert isinstance(row, list)
@@ -197,7 +203,7 @@ def test_reboot_menu_markup_returns_valid_2d_keyboard():
 def test_workspace_router_offline_fallback_returns_2d_keyboard():
     app = MagicMock()
     app.mqtt.health.evaluate_pc_state.return_value = MagicMock(state="OFFLINE", label="Выключен", reason="ПК выключен")
-    app.ui.workspace_vpn_choice_markup = TelegramBotApi("123:test_token").workspace_vpn_choice_markup
+    app.ui.templates.workspace_vpn_choice_markup = TelegramBotApi("123:test_token").templates.workspace_vpn_choice_markup
 
     route_workspace_callback(
         app=app,
@@ -228,7 +234,7 @@ def test_workspace_router_escapes_html_in_state_message():
     pc_state.label = "Bad <Tag> & Label"
     pc_state.reason = "Crash <Error>"
     app.mqtt.health.evaluate_pc_state = MagicMock(return_value=pc_state)
-    app.ui.back_button = MagicMock(return_value=[])
+    app.ui.templates.back_button = MagicMock(return_value=[])
 
     assert route_workspace_callback(app, "game_start_direct", chat_id=123, message_id=456, callback_id="cb_1") is True
     sent_text = app.ui.send_message.call_args[0][1]
@@ -300,10 +306,10 @@ def test_command_router_esc_requires_slash_command_token():
 def test_command_router_scheduled_shutdown_preempts_console_input():
     app = MagicMock()
     app.allowed_user_id = 12345
-    app.awaiting_shutdown_time_chat_id = 12345
-    app.console_active_chat_id = 12345
-    app.console_target = "host"
-    app.console_shell = "powershell"
+    app.shutdown.awaiting_time_chat_id = 12345
+    app.console_state.active_chat_id = 12345
+    app.console_state.target = "host"
+    app.console_state.shell = "powershell"
 
     route_message(app, {"chat": {"id": 12345}, "from": {"id": 12345}, "text": "23:45", "message_id": 99})
     assert app.scheduler.show_shutdown_schedule_confirmation.called
@@ -313,12 +319,12 @@ def test_command_router_scheduled_shutdown_preempts_console_input():
 
 def test_command_router_plain_shutdown_opens_shutdown_menu():
     app = MagicMock()
-    app.ui.shutdown_menu_markup.return_value = {"inline_keyboard": []}
-    app.scheduled_shutdown_ts = None
-    app.awaiting_shutdown_time_chat_id = None
+    app.ui.templates.shutdown_menu_markup.return_value = {"inline_keyboard": []}
+    app.shutdown.scheduled_ts = None
+    app.shutdown.awaiting_time_chat_id = None
     app.active_stealth_card = None
     app.allowed_user_id = 12345
-    app.console_active_chat_id = None
+    app.console_state.active_chat_id = None
 
     route_message(app, {"chat": {"id": 12345}, "text": "/shutdown", "message_id": 42})
     app.ui.send_message.assert_called_once()
@@ -341,7 +347,7 @@ def test_command_router_handles_antigravity_command():
     app = MagicMock()
     app.allowed_user_id = 12345
     app.ui = MagicMock()
-    app.latest_media_state = None
+    app.player_state.latest_media = None
     app.latest_antigravity_data = None
     app.mqtt = MagicMock()
     app.mqtt.desktop_status = "offline"
@@ -357,11 +363,11 @@ def test_command_router_handles_antigravity_command():
 def test_command_router_cancels_shutdown_time_input():
     app = MagicMock()
     app.allowed_user_id = 123
-    app.awaiting_shutdown_time_chat_id = 123
+    app.shutdown.awaiting_time_chat_id = 123
     app._main_menu_markup = MagicMock(return_value={})
 
     route_message(app, {"chat": {"id": 123}, "text": "отмена", "from": {"id": 123}})
-    assert app.awaiting_shutdown_time_chat_id is None
+    assert app.shutdown.awaiting_time_chat_id is None
     app.ui.send_message.assert_called_with(123, "Ввод времени отменён.", reply_markup={})
 
 
@@ -369,18 +375,18 @@ def test_command_router_cancels_shutdown_time_input():
 def test_player_router_aborts_optimistic_update_when_mqtt_fails():
     app = MagicMock()
     app.allowed_user_id = 123
-    app.player_edit_lock = threading.Lock()
-    app.latest_media_state = {"active": True, "is_playing": True, "is_liked": False, "title": "Song", "artist": "Art"}
+    app.player_state.edit_lock = threading.Lock()
+    app.player_state.latest_media = {"active": True, "is_playing": True, "is_liked": False, "title": "Song", "artist": "Art"}
     app.mqtt.send_media_command.return_value = None
 
     with patch("vds_bot.routers.player_router.time.sleep"):
         route_player_callback(app, "player_toggle_play", 123, 77, "cb1")
-    assert app.latest_media_state["is_playing"] is True
+    assert app.player_state.latest_media["is_playing"] is True
     app.ui.send_message.assert_not_called()
     assert "не доставлена" in app.ui.answer_callback.call_args[0][1]
     assert app.ui.answer_callback.call_args.kwargs.get("alert") is True
 
-    app.latest_media_state = {"active": False}
+    app.player_state.latest_media = {"active": False}
     route_player_callback(app, "player_toggle_like", 123, 77, "cb2")
     assert app.mqtt.send_media_command.call_count == 2
     assert "MQTT недоступен" in app.ui.answer_callback.call_args.kwargs["text"]
@@ -389,16 +395,19 @@ def test_player_router_aborts_optimistic_update_when_mqtt_fails():
 
 def test_player_router_optimistic_update_and_business_id():
     """Verify route_player_callback stays private via callback alert on failure and merges optimistic updates."""
+    from vds_bot.bot_state import PlayerCardState
     from vds_bot.routers.player_router import route_player_callback
 
     app = SimpleNamespace()
     app.allowed_user_id = 99999
-    app.active_player_message_id = None
-    app.active_player_chat_id = None
-    app.active_player_business_connection_id = None
-    app.player_edit_lock = threading.Lock()
-    app.latest_media_state = {"active": True, "title": "Song", "is_playing": True}
-    app.last_player_edit_time = 0.0
+    app.player_state = PlayerCardState(
+        message_id=None,
+        chat_id=None,
+        business_connection_id=None,
+        edit_lock=threading.Lock(),
+        latest_media={"active": True, "title": "Song", "is_playing": True},
+        last_edit_time=0.0,
+    )
     app.player = SimpleNamespace(render_and_send_player=MagicMock())
     app.ui = SimpleNamespace(answer_callback=MagicMock(), send_message=MagicMock())
     app.mqtt = SimpleNamespace(
@@ -409,9 +418,9 @@ def test_player_router_optimistic_update_and_business_id():
     # Success case: toggle_play updates is_playing optimistically while keeping title
     res = route_player_callback(app, "player_toggle_play", chat_id=111, message_id=222, callback_id="cb_play", business_connection_id="biz_1")
     assert res is True
-    assert app.latest_media_state["is_playing"] is False
-    assert app.latest_media_state["title"] == "Song"
-    assert app.active_player_business_connection_id == "biz_1"
+    assert app.player_state.latest_media["is_playing"] is False
+    assert app.player_state.latest_media["title"] == "Song"
+    assert app.player_state.business_connection_id == "biz_1"
     app.player.render_and_send_player.assert_called_once()
 
     # Failure case: publish fails -> answers privately with alert=True and does NOT leak to third-party business chat
@@ -429,7 +438,7 @@ def test_apply_stealth_state_preserves_message_id_in_menu():
 
     app = MagicMock()
     app.mqtt.desktop_status = "online"
-    app.ui.stealth_menu_markup.return_value = {"inline_keyboard": []}
+    app.ui.templates.stealth_menu_markup.return_value = {"inline_keyboard": []}
     app.ui.send_message.return_value = {"message_id": 999}
 
     apply_stealth_state(app, chat_id=123, state="on", message_id=999)
@@ -449,8 +458,8 @@ def test_command_router_boundaries_activity_order_and_shutdown_time_reset():
     app.allowed_user_id = 123
     app.state_lock = threading.RLock()
     app.mqtt.desktop_status = "online"
-    app.console_active_chat_id = None
-    app.awaiting_shutdown_time_chat_id = 123
+    app.console_state.active_chat_id = None
+    app.shutdown.awaiting_time_chat_id = 123
 
     # /cmdfoo must not execute /cmd
     route_message(app, {"chat": {"id": 123, "type": "private"}, "from": {"id": 123}, "text": "/cmdfoo echo 1"})
@@ -458,15 +467,15 @@ def test_command_router_boundaries_activity_order_and_shutdown_time_reset():
 
     # console_open clears awaiting_shutdown_time_chat_id
     route_console_callback(app, "console_open", 123, 10, "cb1")
-    assert app.awaiting_shutdown_time_chat_id is None
+    assert app.shutdown.awaiting_time_chat_id is None
 
     # /activity sends placeholder before publishing query_activity
     events = []
     app.ui.send_message.side_effect = lambda *a, **kw: events.append("send_message") or {"message_id": 777}
-    app.mqtt.query_activity.side_effect = lambda *a, **kw: events.append(("query_activity", app.pending_activity_msg_id)) or True
-    app.awaiting_shutdown_time_chat_id = 123
+    app.mqtt.query_activity.side_effect = lambda *a, **kw: events.append(("query_activity", app.pending_activity_store.latest.msg_id if app.pending_activity_store.latest else None)) or True
+    app.shutdown.awaiting_time_chat_id = 123
     route_message(app, {"chat": {"id": 123, "type": "private"}, "from": {"id": 123}, "text": "/activity"})
-    assert app.awaiting_shutdown_time_chat_id is None
+    assert app.shutdown.awaiting_time_chat_id is None
     assert events == ["send_message", ("query_activity", 777)]
 
 
@@ -488,7 +497,7 @@ def test_heal_antigravity_skips_optimistic_message_when_mqtt_offline():
 def test_activity_response_shows_error_card_with_retry_button():
 
     ui = MagicMock()
-    ui.back_button.return_value = [{"text": "Назад", "callback_data": "menu"}]
+    ui.templates.back_button.return_value = [{"text": "Назад", "callback_data": "menu"}]
     app = PcControlBotApp.create_for_tests(
         ui=ui,
         mqtt=MagicMock(),
@@ -496,10 +505,8 @@ def test_activity_response_shows_error_card_with_retry_button():
         physical_btn=MagicMock(),
         monitoring=MagicMock(),
         allowed_user_id=123,
-        pending_activity_chat_id=123,
-        pending_activity_msg_id=55,
-        pending_activity_req_id="act-1",
     )
+    app.pending_activity_store.register("act-1", 123, 55, time.time())
 
     app.mqtt_dispatcher.handle_activity_response_event({
         "req": {"id": "act-1", "type": "summary", "val": "2026-12-07"},
@@ -507,7 +514,7 @@ def test_activity_response_shows_error_card_with_retry_button():
         "error": "database is locked",
     })
 
-    ui.activity_card_text.assert_not_called()
+    ui.templates.activity_card_text.assert_not_called()
     ui.send_message.assert_called_once()
     msg_text = ui.send_message.call_args[0][1]
     assert "Не удалось получить статистику" in msg_text
@@ -519,11 +526,13 @@ def test_activity_response_shows_error_card_with_retry_button():
 
 
 def test_activity_routers_pass_request_id_and_moscow_day_bounds():
+    from vds_bot.pending_activity import PendingActivityStore
+
     app = MagicMock()
     app.allowed_user_id = 123
     app.state_lock = threading.RLock()
     app.mqtt.desktop_status = "online"
-    app.pending_activity_req_id = None
+    app.pending_activity_store = PendingActivityStore()
 
     observed = []
 
@@ -535,7 +544,8 @@ def test_activity_routers_pass_request_id_and_moscow_day_bounds():
 
     def capture_query(*args, **kwargs):
         order.append(("query_activity", kwargs["request_id"]))
-        observed.append((args, kwargs, app.pending_activity_req_id))
+        latest = app.pending_activity_store.latest
+        observed.append((args, kwargs, latest.req_id if latest else None))
         return True
 
     app.ui.send_message.side_effect = capture_send
@@ -555,12 +565,11 @@ def test_activity_routers_pass_request_id_and_moscow_day_bounds():
         assert kwargs["request_id"] == pre_req_id
         assert kwargs["day_end_ts"] - kwargs["day_start_ts"] == 86400.0
 
-    # Failure clears pending_activity_req_id cleanly
+    # Failure clears the failed pending activity entry cleanly
     app.mqtt.query_activity.side_effect = None
     app.mqtt.query_activity.return_value = False
     route_monitoring_callback(app, "menu_activity", chat_id=123, message_id=99, callback_id="cb-act-fail")
-    assert app.pending_activity_req_id is None
-    assert app.pending_activity_chat_id is None
+    assert app.pending_activity_store.latest is None
 
 
 
@@ -651,19 +660,19 @@ def test_player_router_preserves_photo_flag_and_alerts_volume_failure():
     ui = MagicMock()
     mqtt = MagicMock()
     mqtt.publish_desktop_action.return_value = None
+    from vds_bot.bot_state import PlayerCardState
+
     app = PcControlBotApp.create_for_tests(
         ui=ui,
         mqtt=mqtt,
         allowed_user_id=123,
-        active_player_message_id=10,
-        active_player_is_photo=True,
-        active_player_cover_url="https://img/cover.jpg",
+        player_state=PlayerCardState(message_id=10, is_photo=True, cover_url="https://img/cover.jpg"),
     )
     app.player = MagicMock()
 
     assert route_player_callback(app, "player_toggle_play", 123, 10, "cb-play") is True
-    assert app.active_player_is_photo is True
-    assert app.active_player_cover_url == "https://img/cover.jpg"
+    assert app.player_state.is_photo is True
+    assert app.player_state.cover_url == "https://img/cover.jpg"
 
     assert route_player_callback(app, "volume:50", 123, 10, "cb-vol") is True
     ui.answer_callback.assert_called_with("cb-vol", "Не удалось изменить громкость: MQTT недоступен.", alert=True)
@@ -678,7 +687,7 @@ def test_antigravity_router_resolves_non_dict_safely_and_sends_slash_waiting_car
 
     ui = MagicMock()
     ui.send_message.return_value = {"message_id": 88}
-    ui.back_button.return_value = [{"text": "Назад", "callback_data": "menu"}]
+    ui.templates.back_button.return_value = [{"text": "Назад", "callback_data": "menu"}]
     mqtt = MagicMock(desktop_status="online")
     mqtt.publish_desktop_action.side_effect = lambda _a, _args=None, command_id=None: command_id or "desk-ag-1"
     app = PcControlBotApp.create_for_tests(
@@ -692,7 +701,7 @@ def test_antigravity_router_resolves_non_dict_safely_and_sends_slash_waiting_car
     assert route_antigravity_command(app, 123, "/ag auto") is True
     assert ui.send_message.called
     sent_cmd_id = mqtt.publish_desktop_action.call_args.kwargs["command_id"]
-    assert app.pending_antigravity_cmd_ids[sent_cmd_id] == (123, 88, "switch")
+    assert app.pending.antigravity_cmd_ids[sent_cmd_id] == (123, 88, "switch")
 
 
 def test_heal_antigravity_uses_120s_timeout_and_survives_60s_scheduler_sweep(monkeypatch):
@@ -703,7 +712,7 @@ def test_heal_antigravity_uses_120s_timeout_and_survives_60s_scheduler_sweep(mon
     monkeypatch.setattr("vds_bot.routers.antigravity_router.time.time", lambda: clock[0])
     monkeypatch.setattr("vds_bot.power_scheduler.time.time", lambda: clock[0])
     ui = MagicMock()
-    ui.back_button.side_effect = lambda target: [{"text": "Назад", "callback_data": target}]
+    ui.templates.back_button.side_effect = lambda target: [{"text": "Назад", "callback_data": target}]
     mqtt = MagicMock(desktop_status="online", system_status="online", esp_status="online")
     mqtt.publish_desktop_action.side_effect = lambda _a, _args=None, timeout=30, command_id=None: command_id or "desk-heal-1"
     app = PcControlBotApp.create_for_tests(ui=ui, mqtt=mqtt, allowed_user_id=123)
@@ -715,8 +724,8 @@ def test_heal_antigravity_uses_120s_timeout_and_survives_60s_scheduler_sweep(mon
     # After 70s, heal command must NOT be dropped by the default 60s cleanup
     clock[0] = 1070.0
     PowerScheduler(app).scheduler_tick()
-    assert cmd_id in app.pending_antigravity_cmd_ids
-    assert cmd_id in app.pending_cmd_timestamps
+    assert cmd_id in app.pending.antigravity_cmd_ids
+    assert cmd_id in app.pending.timestamps
 
 
 
@@ -736,16 +745,16 @@ def test_concurrent_activity_queries_correlate_independently():
     route_message(app, {"chat": {"id": 123, "type": "private"}, "from": {"id": 123}, "text": "/activity"})
     assert len(sent_req_ids) == 2
     req1, req2 = sent_req_ids
-    assert req1 in app.pending_activity_requests and req2 in app.pending_activity_requests
+    assert req1 in app.pending_activity_store and req2 in app.pending_activity_store
 
     app.mqtt_dispatcher.handle_activity_response_event({"req": {"id": req1, "val": "2026-12-14"}, "total_seconds": 120})
     edited_mids = [call.kwargs.get("message_id") for call in ui.send_message.call_args_list if call.kwargs.get("message_id")]
     assert 501 in edited_mids
-    assert req1 not in app.pending_activity_requests and req2 in app.pending_activity_requests
+    assert req1 not in app.pending_activity_store and req2 in app.pending_activity_store
 
 
 def test_pending_activity_store_lifecycle():
-    from vds_bot.bot_state import PendingActivityStore
+    from vds_bot.pending_activity import PendingActivityStore
 
     store = PendingActivityStore()
     e1 = store.register("req-1", chat_id=10, msg_id=101, now=100.0)

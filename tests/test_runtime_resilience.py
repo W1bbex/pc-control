@@ -203,6 +203,7 @@ def test_command_router_null_text_safety():
 def test_power_scheduler_stale_status_shutdown_detection():
     from types import SimpleNamespace
 
+    from vds_bot.bot_state import ShutdownState
     from vds_bot.power_scheduler import PowerScheduler
 
     mqtt = MagicMock()
@@ -212,10 +213,12 @@ def test_power_scheduler_stale_status_shutdown_detection():
     monitoring = MagicMock()
     monitoring.telemetry_age.return_value = 30.0
     app = SimpleNamespace(
-        pending_shutdown_cmd_id="cmd-123",
-        shutdown_acknowledged=True,
-        shutdown_offline_detected_at=None,
-        pending_shutdown_started_at=100.0,
+        shutdown=ShutdownState(
+            pending_cmd_id="cmd-123",
+            acknowledged=True,
+            offline_detected_at=None,
+            pending_started_at=100.0,
+        ),
         mqtt=mqtt,
         monitoring=monitoring,
         ui=MagicMock(),
@@ -225,7 +228,7 @@ def test_power_scheduler_stale_status_shutdown_detection():
     sched.check_shutdown_confirmation(now=105.0)
 
     # Criteria should be met and sustain window started
-    assert app.shutdown_offline_detected_at == 105.0
+    assert app.shutdown.offline_detected_at == 105.0
 
 
 def test_mqtt_gateway_progress_ack_extends_ttl():

@@ -4,8 +4,10 @@
 import logging
 import math
 import time
-from contextlib import nullcontext
 from typing import Any
+
+from vds_bot.bot_state import get_app_state_lock
+from vds_bot.card_ownership import navigate_card
 
 LOG = logging.getLogger("pc-control-bot.routers.player")
 
@@ -30,12 +32,8 @@ def _safe_float(val, default=0.0):
     return parsed if math.isfinite(parsed) else default
 
 
-def _optional_lock(app):
-    return getattr(app, "player_edit_lock", None) or nullcontext()
-
-
 def _snapshot_media_state(app) -> dict[str, Any]:
-    return dict(getattr(app, "latest_media_state", None) or getattr(app.mqtt, "last_media_state", {}) or {})
+    return dict(app.player_state.latest_media or getattr(app.mqtt, "last_media_state", {}) or {})
 
 
 def _claim_active_player_card(
@@ -44,14 +42,14 @@ def _claim_active_player_card(
     message_id: int,
     business_connection_id: str | None,
 ) -> dict[str, Any]:
-    with _optional_lock(app):
-        prev_msg_id = getattr(app, "active_player_message_id", None)
+    with app.player_state.edit_lock:
+        prev_msg_id = app.player_state.message_id
         if message_id and prev_msg_id and message_id != prev_msg_id:
-            app.active_player_is_photo = False
-            app.active_player_cover_url = None
-        app.active_player_message_id = message_id
-        app.active_player_chat_id = chat_id
-        app.active_player_business_connection_id = None if chat_id == app.allowed_user_id else business_connection_id
+            app.player_state.is_photo = False
+            app.player_state.cover_url = None
+        app.player_state.message_id = message_id
+        app.player_state.chat_id = chat_id
+        app.player_state.business_connection_id = None if chat_id == app.allowed_user_id else business_connection_id
         return _snapshot_media_state(app)
 
 
@@ -83,8 +81,8 @@ def _dispatch_player_command(app, action: str, media_state: dict[str, Any], is_a
 
     sent_ok = bool(app.mqtt.send_media_command(action))
     if sent_ok:
-        with _optional_lock(app):
-            app.last_player_edit_time = 0.0
+        with app.player_state.edit_lock:
+            app.player_state.last_edit_time = 0.0
     return sent_ok, optimistic_patch
 
 
@@ -117,11 +115,11 @@ def _answer_player_callback(
 
 
 def _apply_optimistic_player_patch(app, chat_id: int, message_id: int, optimistic_patch: dict[str, Any]) -> None:
-    with _optional_lock(app):
+    with app.player_state.edit_lock:
         current = _snapshot_media_state(app)
         current.update(optimistic_patch)
-        app.latest_media_state = current
-        app.last_player_edit_time = time.time()
+        app.player_state.latest_media = current
+        app.player_state.last_edit_time = time.time()
         render_state = dict(current)
     app.player.render_and_send_player(chat_id, message_id, render_state)
 
@@ -148,15 +146,16 @@ def _handle_player_action(
 
 
 def _handle_sound_menu(app, chat_id: int, message_id: int, callback_id: str) -> None:
-    app.current_menu_view = "sound_menu"
+    with get_app_state_lock(app):
+        navigate_card(app, "sound_menu", chat_id=chat_id, message_id=message_id)
     app.ui.answer_callback(callback_id)
     vol = None
     if hasattr(app, "monitoring") and app.monitoring.latest_telemetry:
         vol = app.monitoring.latest_telemetry.get("volume")
     app.ui.send_message(
         chat_id,
-        app.ui.sound_menu_text(volume=vol),
-        reply_markup=app.ui.sound_menu_markup(),
+        app.ui.templates.sound_menu_text(volume=vol),
+        reply_markup=app.ui.templates.sound_menu_markup(),
         message_id=message_id,
     )
 

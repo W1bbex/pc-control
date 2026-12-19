@@ -203,18 +203,12 @@ class WorkspaceRunner:
         if not pf:
             return
         if op_token is not None:
-            try:
-                pf.reset_flow(expected_token=op_token)
-                return
-            except TypeError:
-                pass
+            pf.reset_flow(expected_token=op_token)
+            return
         if ws_id is None:
             pf.reset_flow()
             return
-        try:
-            pf.reset_flow(expected_workspace_id=ws_id)
-        except TypeError:
-            pf.reset_flow()
+        pf.reset_flow(expected_workspace_id=ws_id)
 
     def stop_workspace_if_locked(self, chat_id, message_id, *, ws_id=None, op_token: Optional[OperationToken] = None):
         app = self.app
@@ -367,7 +361,7 @@ class WorkspaceRunner:
     ) -> bool:
         app = self.app
         pf = getattr(app, "power_flow", None)
-        dispatch_lock = getattr(pf, "_workspace_dispatch_lock", None) or self._dispatch_lock
+        dispatch_lock = getattr(pf, "workspace_dispatch_lock", None) or self._dispatch_lock
         cmd_id = f"desk-{uuid.uuid4().hex}"
         with dispatch_lock:
             if self._is_operation_cancelled(op_token):
@@ -526,7 +520,10 @@ class WorkspaceRunner:
         app.workspace_card_msg_id = msg_id
         app.workspace_card_chat_id = chat_id
         if hasattr(app, "power_flow") and app.power_flow:
-            with getattr(app.power_flow, "_lock", threading.Lock()):
+            setter = getattr(app.power_flow, "set_workspace_card_message_id", None)
+            if callable(setter):
+                setter(msg_id)
+            else:
                 if not getattr(app.power_flow, "message_id", None):
                     app.power_flow.message_id = msg_id
                 app.power_flow.workspace_card_msg_id = msg_id

@@ -319,10 +319,12 @@ def test_component_state_boot_id_change_accepts_reset_timestamp():
 
 
 def test_mqtt_dispatcher_screenshot_upload_offloaded_to_executor():
+    from vds_bot.bot_state import PendingCommands
+
     app = SimpleNamespace(
         ui=MagicMock(),
         executor=MagicMock(),
-        pending_screenshots={"cmd-1": {"chat_id": 12345}},
+        pending=PendingCommands(screenshots={"cmd-1": {"chat_id": 12345}}),
     )
     dispatcher = MqttDispatcher(app)
 
@@ -346,27 +348,33 @@ def test_mqtt_dispatcher_resolves_private_executor():
 
 
 def test_mqtt_dispatcher_command_timeout_evicts_pending_telemetry():
+    from vds_bot.bot_state import ConsoleState, PendingCommands, ShutdownState
+
     app = SimpleNamespace(
         ui=MagicMock(),
         allowed_user_id=12345,
         power_flow=MagicMock(),
         physical_btn=MagicMock(),
-        pending_screenshots={},
-        pending_telemetry_cmd_ids={"cmd-telem-1": 1000.0},
-        pending_shutdown_cmd_id=None,
-        pending_console_cmds={},
+        pending=PendingCommands(telemetry_cmd_ids={"cmd-telem-1": 1000.0}),
+        shutdown=ShutdownState(),
+        console_state=ConsoleState(),
     )
     dispatcher = MqttDispatcher(app)
 
     dispatcher.on_mqtt_event("command_timeout", {"id": "cmd-telem-1", "action": "refresh_telemetry"})
-    assert "cmd-telem-1" not in app.pending_telemetry_cmd_ids
+    assert "cmd-telem-1" not in app.pending.telemetry_cmd_ids
 
 
 def test_mqtt_dispatcher_records_workspace_executed_ack_and_event():
+    from vds_bot.bot_state import ConsoleState, PendingCommands, ShutdownState
+
     app = SimpleNamespace(
         power_flow=MagicMock(),
         physical_btn=MagicMock(),
         save_state=MagicMock(),
+        console_state=ConsoleState(),
+        pending=PendingCommands(),
+        shutdown=ShutdownState(),
         active_workspace_cmd_id="cmd-123",
         workspace_execution_result=None,
         workspace_executed_event=threading.Event(),

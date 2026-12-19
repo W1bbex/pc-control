@@ -3,15 +3,22 @@
 
 from __future__ import annotations
 
-import hashlib
 import html
 import logging
 from typing import Any, Optional
 
-from .antigravity_ui import mask_email, tg_icon
-from .bot_state import (
+from .antigravity_ui import (
+    antigravity_card_markup,
+    antigravity_card_text,
+    antigravity_settings_markup,
+    antigravity_settings_text,
+    hash_account_id,
+    mask_email,
+    tg_icon,
+)
+from .bot_state import get_app_state_lock
+from .card_ownership import (
     capture_card_lease,
-    get_app_state_lock,
     is_card_owner,
     navigate_card,
     pop_card_lease,
@@ -27,7 +34,7 @@ def store_antigravity_id_hashes(app: Any, ack_data: dict) -> None:
     for acc in (ack_data.get("accounts") or []):
         if isinstance(acc, dict) and acc.get("id"):
             raw_id = str(acc["id"])
-            new_hashes[hashlib.sha256(raw_id.encode("utf-8")).hexdigest()[:16]] = raw_id
+            new_hashes[hash_account_id(raw_id)] = raw_id
     if not new_hashes:
         return
     with get_app_state_lock(app):
@@ -90,10 +97,10 @@ def _render_overview_or_notice(
         send_card_guarded(
             app,
             req_chat_id,
-            app.ui.antigravity_card_text(overview, notice=notice),
+            antigravity_card_text(overview, notice=notice),
             lease=render_lease,
             lock=app_lock,
-            reply_markup=app.ui.antigravity_card_markup(overview),
+            reply_markup=antigravity_card_markup(overview),
             message_id=req_msg_id,
         )
         return
@@ -116,10 +123,10 @@ def _ack_ag_list(app: Any, req_chat_id: int, req_msg_id: Optional[int], result: 
         send_card_guarded(
             app,
             req_chat_id,
-            app.ui.antigravity_card_text(ack_data),
+            antigravity_card_text(ack_data),
             lease=lease,
             lock=app_lock,
-            reply_markup=app.ui.antigravity_card_markup(ack_data),
+            reply_markup=antigravity_card_markup(ack_data),
             message_id=req_msg_id,
         )
         return
@@ -237,10 +244,10 @@ def _ack_ag_settings(app: Any, req_chat_id: int, req_msg_id: Optional[int], resu
             send_card_guarded(
                 app,
                 req_chat_id,
-                app.ui.antigravity_settings_text(overview, notice=notice),
+                antigravity_settings_text(overview, notice=notice),
                 lease=render_lease,
                 lock=app_lock,
-                reply_markup=app.ui.antigravity_settings_markup(overview),
+                reply_markup=antigravity_settings_markup(overview),
                 message_id=req_msg_id,
             )
             return
@@ -305,9 +312,9 @@ def _ack_ag_export(app: Any, req_chat_id: int, req_msg_id: Optional[int], result
 def _ack_ag_heal(app: Any, req_chat_id: int, req_msg_id: Optional[int], result: Any, ack_data: Any, *, lease=None) -> None:
     app_lock = get_app_state_lock(app)
     back_markup = None
-    if req_msg_id and hasattr(app.ui, "back_button"):
+    if req_msg_id and hasattr(app.ui.templates, "back_button"):
         back_target = "apps_menu" if getattr(app, "current_menu_view", None) == "apps_menu" else "antigravity_menu"
-        back_markup = {"inline_keyboard": [app.ui.back_button(back_target)]}
+        back_markup = {"inline_keyboard": [app.ui.templates.back_button(back_target)]}
     if result == "executed" and isinstance(ack_data, dict):
         srv = html.escape(str(ack_data.get("server", "—")))
         lat = ack_data.get("latency", 0)
@@ -364,13 +371,12 @@ _AG_ACK_HANDLERS = {
 def handle_antigravity_ack(app: Any, cmd_id: Any, result: Any, ack_data: Any) -> None:
     """Process final Antigravity command ACKs and render or cache overviews safely."""
     with get_app_state_lock(app):
-        pending_ag = getattr(app, "pending_antigravity_cmd_ids", {})
-        target = pending_ag.pop(cmd_id, None)
+        target = app.pending.antigravity_cmd_ids.pop(cmd_id, None)
         if target is not None:
             lease = pop_card_lease(app, cmd_id)
             owns_card = (lease is None) or is_card_owner(app, lease)
-            getattr(app, "pending_cmd_timestamps", {}).pop(cmd_id, None)
-            getattr(app, "pending_cmd_deadlines", {}).pop(cmd_id, None)
+            app.pending.timestamps.pop(cmd_id, None)
+            app.pending.deadlines.pop(cmd_id, None)
         else:
             lease = None
             owns_card = False

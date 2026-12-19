@@ -29,8 +29,8 @@ def test_shutdown_releases_pending_id_when_signing_fails(monkeypatch, caplog):
     app.save_state = MagicMock(return_value=True)
 
     assert app.scheduler.request_shutdown(123, "manual") is False
-    assert app.pending_shutdown_cmd_id is None
-    assert app.pending_shutdown_started_at is None
+    assert app.shutdown.pending_cmd_id is None
+    assert app.shutdown.pending_started_at is None
     assert not mqtt.pending_commands
     mqtt.publish.assert_not_called()
     app.save_state.assert_called_once()
@@ -38,7 +38,7 @@ def test_shutdown_releases_pending_id_when_signing_fails(monkeypatch, caplog):
 
     monkeypatch.setenv("MQTT_HMAC_SECRET", "test-key")
     assert app.scheduler.request_shutdown(123, "manual") is True
-    assert app.pending_shutdown_cmd_id in mqtt.pending_commands
+    assert app.shutdown.pending_cmd_id in mqtt.pending_commands
     assert [call.args[0] for call in mqtt.publish.call_args_list] == [TOPIC_SYSTEM_COMMAND, TOPIC_ESP_COMMAND]
 
 
@@ -130,40 +130,43 @@ def test_power_scheduler_evicts_stale_telemetry_and_antigravity_cmd_ids():
     mqtt.system_status = "online"
     monitoring = MagicMock()
     monitoring.telemetry_age = MagicMock(return_value=1.0)
+    from vds_bot.bot_state import ConsoleState, PendingCommands, ShutdownState
+
     app = SimpleNamespace(
         running=True,
         monitoring=monitoring,
         mqtt=mqtt,
-        pending_screenshots={},
-        pending_shutdown_cmd_id=None,
-        scheduled_shutdown_ts=None,
-        pending_telemetry_cmd_ids={
-            None: (123, 456),
-            "stale_telem": (123, 456),
-            "fresh_telem": (123, 456),
-        },
-        pending_antigravity_cmd_ids={
-            None: (123, 456, "list"),
-            "stale_ag": (123, 456, "list"),
-            "fresh_ag": (123, 456, "list"),
-        },
-        pending_cmd_timestamps={
-            "stale_telem": time.time() - 120.0,
-            "fresh_telem": time.time() - 5.0,
-            "stale_ag": time.time() - 120.0,
-            "fresh_ag": time.time() - 5.0,
-        },
+        shutdown=ShutdownState(),
+        console_state=ConsoleState(),
+        pending=PendingCommands(
+            telemetry_cmd_ids={
+                None: (123, 456),
+                "stale_telem": (123, 456),
+                "fresh_telem": (123, 456),
+            },
+            antigravity_cmd_ids={
+                None: (123, 456, "list"),
+                "stale_ag": (123, 456, "list"),
+                "fresh_ag": (123, 456, "list"),
+            },
+            timestamps={
+                "stale_telem": time.time() - 120.0,
+                "fresh_telem": time.time() - 5.0,
+                "stale_ag": time.time() - 120.0,
+                "fresh_ag": time.time() - 5.0,
+            },
+        ),
     )
 
     PowerScheduler(app).scheduler_tick()
 
-    assert None not in app.pending_telemetry_cmd_ids
-    assert "stale_telem" not in app.pending_telemetry_cmd_ids
-    assert "fresh_telem" in app.pending_telemetry_cmd_ids
+    assert None not in app.pending.telemetry_cmd_ids
+    assert "stale_telem" not in app.pending.telemetry_cmd_ids
+    assert "fresh_telem" in app.pending.telemetry_cmd_ids
 
-    assert None not in app.pending_antigravity_cmd_ids
-    assert "stale_ag" not in app.pending_antigravity_cmd_ids
-    assert "fresh_ag" in app.pending_antigravity_cmd_ids
+    assert None not in app.pending.antigravity_cmd_ids
+    assert "stale_ag" not in app.pending.antigravity_cmd_ids
+    assert "fresh_ag" in app.pending.antigravity_cmd_ids
 
 
 def test_unlock_failed_recovers_to_waiting_workspace_decision():
@@ -197,7 +200,7 @@ def test_on_unlock_success_prompts_workspace_decision_when_disabled():
     with patch.object(PowerFlowManager, "load_state"), patch.object(PowerFlowManager, "save_state"):
         flow = PowerFlowManager(mock_ui, MagicMock())
         ws_started = []
-        flow.on_workspace_start_cb = lambda cid, card_message_id=None, workspace_id=None: ws_started.append(cid)
+        flow.on_workspace_start_cb = lambda cid, card_message_id=None, workspace_id=None, vpn=None: ws_started.append(cid)
         flow.auto_launch_workspace = False
         flow.stage = PowerFlowStage.UNLOCKING
 
@@ -217,18 +220,22 @@ def test_shutdown_sustain_requires_full_20_seconds():
 
     monitoring = MagicMock()
     monitoring.telemetry_age.return_value = 25.0
+    from vds_bot.bot_state import ShutdownState
+
     app = PcControlBotApp.create_for_tests(
         ui=MagicMock(),
         mqtt=mqtt,
         monitoring=monitoring,
-        pending_shutdown_cmd_id="sys-shutdown-1",
-        pending_shutdown_started_at=1000.0,
-        shutdown_acknowledged=True,
-        shutdown_offline_detected_at=None,
+        shutdown=ShutdownState(
+            pending_cmd_id="sys-shutdown-1",
+            pending_started_at=1000.0,
+            acknowledged=True,
+            offline_detected_at=None,
+        ),
     )
 
     assert app.scheduler.check_shutdown_confirmation(now=1005.0) is False
-    assert app.shutdown_offline_detected_at == 1005.0
+    assert app.shutdown.offline_detected_at == 1005.0
     assert app.scheduler.check_shutdown_confirmation(now=1020.0) is False
     assert app.scheduler.check_shutdown_confirmation(now=1025.5) is True
     assert mqtt.health.evaluate_pc_state(now=1025.5).state == PCState.SHUTDOWN_OBSERVED
@@ -376,13 +383,17 @@ def test_shutdown_confirmation_is_claimed_once_by_concurrent_checks():
 
     monitoring.telemetry_age.side_effect = telemetry_age
     monitoring.latest_received_at = 90.0
+    from vds_bot.bot_state import ShutdownState
+
     app = PcControlBotApp.create_for_tests(
         monitoring=monitoring,
         mqtt=MagicMock(system_status="offline", desktop_status="offline", mqtt_online=True),
-        pending_shutdown_cmd_id="shutdown-1",
-        pending_shutdown_started_at=1000.0 if False else 100.0,
-        shutdown_acknowledged=True,
-        shutdown_offline_detected_at=110.0,
+        shutdown=ShutdownState(
+            pending_cmd_id="shutdown-1",
+            pending_started_at=100.0,
+            acknowledged=True,
+            offline_detected_at=110.0,
+        ),
     )
     app.save_state = MagicMock()
     results = []
@@ -456,14 +467,18 @@ def test_check_shutdown_confirmation_accepts_unknown_desktop_status():
     monitoring = MagicMock()
     monitoring.telemetry_age.return_value = 40.0
     monitoring.latest_received_at = 100.0
+    from vds_bot.bot_state import ShutdownState
+
     app = PcControlBotApp.create_for_tests(
         ui=MagicMock(),
         mqtt=mqtt,
         monitoring=monitoring,
-        pending_shutdown_cmd_id="sd-cmd-1",
-        pending_shutdown_started_at=110.0,
-        shutdown_acknowledged=True,
-        shutdown_offline_detected_at=120.0,
+        shutdown=ShutdownState(
+            pending_cmd_id="sd-cmd-1",
+            pending_started_at=110.0,
+            acknowledged=True,
+            offline_detected_at=120.0,
+        ),
     )
     app._main_menu_markup = MagicMock(return_value={"inline_keyboard": []})
     app.save_state = MagicMock()
@@ -471,7 +486,7 @@ def test_check_shutdown_confirmation_accepts_unknown_desktop_status():
     confirmed = app.scheduler.check_shutdown_confirmation(now=145.0)
     assert confirmed is True
     app.mqtt.health.set_shutdown_observed.assert_called_once()
-    assert app.pending_shutdown_cmd_id is None
+    assert app.shutdown.pending_cmd_id is None
 
 
 def test_mqtt_dispatcher_ignores_none_shutdown_cmd_and_non_dict_ack_data():
@@ -495,10 +510,13 @@ def test_mqtt_dispatcher_ignores_none_shutdown_cmd_and_non_dict_ack_data():
 
 def test_power_scheduler_tick_triggers_when_desktop_online():
     """Verify scheduler_tick sends shutdown when desktop agent is online even if system is offline."""
+    from vds_bot.bot_state import ConsoleState, PendingCommands, ShutdownState
+
     app = SimpleNamespace(
         running=False,
-        scheduled_shutdown_ts=time.time() - 5,
-        last_schedule_attempt_at=0.0,
+        shutdown=ShutdownState(scheduled_ts=time.time() - 5, last_schedule_attempt_at=0.0),
+        console_state=ConsoleState(),
+        pending=PendingCommands(),
         monitoring=SimpleNamespace(telemetry_age=lambda: 5.0),
         mqtt=SimpleNamespace(
             system_status="offline",
@@ -532,8 +550,8 @@ def test_scheduled_shutdown_dispatch_consumes_schedule_before_cancel():
     app.save_state = MagicMock(return_value=True)
     app._power_menu_markup = MagicMock(return_value={"inline_keyboard": []})
     now = time.time()
-    app.scheduled_shutdown_ts = now - 1.0
-    app._scheduled_shutdown_seq = 5
+    app.shutdown.scheduled_ts = now - 1.0
+    app.shutdown.seq = 5
 
     # Simulate _dispatch_shutdown_command consuming schedule atomically
     ok = app.scheduler._dispatch_shutdown_command(
@@ -542,12 +560,12 @@ def test_scheduled_shutdown_dispatch_consumes_schedule_before_cancel():
         "schedule",
         now,
         None,
-        (app.scheduled_shutdown_ts, 5),
+        (app.shutdown.scheduled_ts, 5),
         {"inline_keyboard": []},
     )
     assert ok is True
-    assert app.scheduled_shutdown_ts is None
-    assert app.pending_shutdown_cmd_id == "sys-sched-race"
+    assert app.shutdown.scheduled_ts is None
+    assert app.shutdown.pending_cmd_id == "sys-sched-race"
 
     # Concurrent user cancel click must report that timer already fired rather than "cancelled"
     assert route_power_callback(app, "shutdown_schedule_cancel", 123, 77, "cb-cancel") is True
@@ -556,7 +574,7 @@ def test_scheduled_shutdown_dispatch_consumes_schedule_before_cancel():
 
 
 def test_sync_auto_led_serializes_concurrent_calls():
-    """Verify _AUTO_LED_SEND_LOCK prevents out-of-order OFF -> ON publish interleaving."""
+    """Verify AUTO_LED_SEND_LOCK prevents out-of-order OFF -> ON publish interleaving."""
     from vds_bot.power_scheduler import sync_auto_led
 
     active_publishes = []
@@ -591,7 +609,7 @@ def test_sync_auto_led_serializes_concurrent_calls():
 def test_scheduler_tick_notifies_user_when_stale_schedule_discarded():
     """Verify discarding a >10m expired scheduled shutdown notifies the user once."""
     ui = MagicMock()
-    ui.shutdown_menu_markup.return_value = {"inline_keyboard": []}
+    ui.templates.shutdown_menu_markup.return_value = {"inline_keyboard": []}
     app = PcControlBotApp.create_for_tests(
         ui=ui,
         mqtt=MagicMock(),
@@ -602,10 +620,10 @@ def test_scheduler_tick_notifies_user_when_stale_schedule_discarded():
     )
     app.save_state = MagicMock()
     now = time.time()
-    app.scheduled_shutdown_ts = now - 700.0
+    app.shutdown.scheduled_ts = now - 700.0
 
     app.scheduler.scheduler_tick(now=now)
-    assert app.scheduled_shutdown_ts is None
+    assert app.shutdown.scheduled_ts is None
     assert ui.send_message.called
     assert "просрочен" in ui.send_message.call_args[0][1].lower()
 
@@ -643,9 +661,11 @@ def test_dashboard_auto_refresh_aborts_if_screen_changes_before_delivery():
     release = threading.Event()
 
     def _blocking_nav():
+        from vds_bot.card_ownership import navigate_card
+
         in_flight.set()
         release.wait(timeout=2.0)
-        app.current_menu_view = "monitoring_menu"
+        navigate_card(app, "monitoring_menu", message_id=42)
 
     ui.delivery.submit(12345, _blocking_nav)
     assert in_flight.wait(timeout=2.0)

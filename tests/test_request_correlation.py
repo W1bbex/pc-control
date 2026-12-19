@@ -25,7 +25,7 @@ from vds_bot.routers.monitoring_router import route_monitoring_callback
 def app():
     ui = MagicMock()
     ui.send_message.return_value = {"message_id": 555}
-    ui.back_button.return_value = [{"text": "Назад", "callback_data": "menu"}]
+    ui.templates.back_button.return_value = [{"text": "Назад", "callback_data": "menu"}]
     mqtt = MqttGateway("offline", "offline")
     mqtt.mqtt_online = True
     now = time.time()
@@ -67,14 +67,14 @@ def test_console_fast_real_ack_is_delivered_once(app, target):
     app.console.handle_console_ack = MagicMock()
     app.console.execute_console_command(123, "echo offline", target=target, shell="cmd")
     app.console.handle_console_ack.assert_called_once()
-    assert app.pending_console_cmds == {}
+    assert app.console_state.pending_cmds == {}
     assert app.mqtt.pending_commands == {}
 
 
 def test_console_publish_failure_clears_registered_request(app):
     app.mqtt.publish = MagicMock(return_value=False)
     app.console.execute_console_command(123, "echo offline", target="desktop", shell="cmd")
-    assert app.pending_console_cmds == {}
+    assert app.console_state.pending_cmds == {}
     assert app.mqtt.pending_commands == {}
 
 
@@ -88,34 +88,34 @@ def test_screenshot_fast_reply_is_not_discarded(app):
     app.mqtt.publish = publish
     assert route_monitoring_callback(app, "screenshot", 123, 555, "callback")
     app.ui.send_photo.assert_called_once()
-    assert app.pending_screenshots == {}
+    assert app.pending.screenshots == {}
 
 
 def test_screenshot_publish_failure_clears_registered_request(app):
     app.mqtt.publish = MagicMock(return_value=False)
     assert route_monitoring_callback(app, "screenshot", 123, 555, "callback")
-    assert app.pending_screenshots == {}
+    assert app.pending.screenshots == {}
 
 
 def test_telemetry_reply_during_publish_is_delivered(app):
-    app.pending_telemetry_cmd_ids = {}
-    app.pending_cmd_timestamps = {}
+    app.pending.telemetry_cmd_ids = {}
+    app.pending.timestamps = {}
     app.monitoring.process_telemetry.return_value = []
     app.mqtt.publish = reply_from_publish(app)
     assert route_monitoring_callback(app, "telemetry_now", 123, 555, "callback")
     app.monitoring.process_telemetry.assert_called_once()
-    assert app.pending_telemetry_cmd_ids == {}
-    assert app.pending_cmd_timestamps == {}
+    assert app.pending.telemetry_cmd_ids == {}
+    assert app.pending.timestamps == {}
 
 
 def test_antigravity_reply_during_publish_is_delivered(app):
-    app.pending_antigravity_cmd_ids = {}
-    app.pending_cmd_timestamps = {}
+    app.pending.antigravity_cmd_ids = {}
+    app.pending.timestamps = {}
     app.mqtt.publish = reply_from_publish(app)
     open_antigravity_menu(app, 123, 555)
-    app.ui.antigravity_card_text.assert_called_once()
-    assert app.pending_antigravity_cmd_ids == {}
-    assert app.pending_cmd_timestamps == {}
+    app.ui.send_message.assert_called_once()
+    assert app.pending.antigravity_cmd_ids == {}
+    assert app.pending.timestamps == {}
 
 
 @pytest.mark.parametrize("operation", [
@@ -126,22 +126,22 @@ def test_antigravity_reply_during_publish_is_delivered(app):
     lambda app: heal_antigravity(app, 123, 555),
 ])
 def test_antigravity_publish_failure_clears_registration(app, operation):
-    app.pending_antigravity_cmd_ids = {}
-    app.pending_cmd_timestamps = {}
+    app.pending.antigravity_cmd_ids = {}
+    app.pending.timestamps = {}
     app.mqtt.publish = MagicMock(return_value=False)
     operation(app)
-    assert app.pending_antigravity_cmd_ids == {}
-    assert app.pending_cmd_timestamps == {}
+    assert app.pending.antigravity_cmd_ids == {}
+    assert app.pending.timestamps == {}
     assert app.mqtt.pending_commands == {}
 
 
 def test_telemetry_publish_failure_clears_registration(app):
-    app.pending_telemetry_cmd_ids = {}
-    app.pending_cmd_timestamps = {}
+    app.pending.telemetry_cmd_ids = {}
+    app.pending.timestamps = {}
     app.mqtt.publish = MagicMock(return_value=False)
     assert route_monitoring_callback(app, "telemetry_now", 123, 555, "callback")
-    assert app.pending_telemetry_cmd_ids == {}
-    assert app.pending_cmd_timestamps == {}
+    assert app.pending.telemetry_cmd_ids == {}
+    assert app.pending.timestamps == {}
     assert app.mqtt.pending_commands == {}
 
 
@@ -184,7 +184,7 @@ def test_physical_publish_failure_clears_registration(app):
 def test_unlock_ack_during_publish_is_processed_once(app, monkeypatch):
     manager = PowerFlowManager(app.ui, app.mqtt)
     monkeypatch.setattr(manager, "save_state", lambda: None)
-    monkeypatch.setattr(manager, "_update_launch_card", lambda **kwargs: None)
+    monkeypatch.setattr(manager, "update_launch_card", lambda **kwargs: None)
     manager.stage = PowerFlowStage.UNLOCKING
     manager.chat_id = 123
     app.mqtt.health.update("windows_system", "online", ts=time.time())
@@ -205,24 +205,24 @@ def test_unlock_ack_during_publish_is_processed_once(app, monkeypatch):
 def test_shutdown_fast_ack_remains_acknowledged(app):
     app.mqtt.publish = reply_from_publish(app)
     assert app.scheduler.request_shutdown(123, "manual")
-    assert app.shutdown_acknowledged is True
+    assert app.shutdown.acknowledged is True
 
 
 def test_shutdown_fast_rejection_does_not_restore_pending(app):
     app.mqtt.publish = reply_from_publish(app, result="failed")
     app.scheduler.request_shutdown(123, "manual")
-    assert app.pending_shutdown_cmd_id is None
-    assert app.shutdown_acknowledged is False
+    assert app.shutdown.pending_cmd_id is None
+    assert app.shutdown.acknowledged is False
 
 
 def test_shutdown_publish_failure_clears_registered_request(app):
     app.mqtt.publish = MagicMock(return_value=False)
     assert not app.scheduler.request_shutdown(123, "manual")
-    assert app.pending_shutdown_cmd_id is None
+    assert app.shutdown.pending_cmd_id is None
 
 
 def test_antigravity_heal_ack_and_timeout_edit_req_msg_id_and_handle_null_error(app):
-    app.pending_antigravity_cmd_ids = {"cmd-heal-ok": (123, 555, "heal")}
+    app.pending.antigravity_cmd_ids = {"cmd-heal-ok": (123, 555, "heal")}
     app.mqtt_dispatcher.on_mqtt_event(
         "ack",
         {"id": "cmd-heal-ok", "result": "executed", "data": {"server": "DE", "latency": 42}},
@@ -230,7 +230,7 @@ def test_antigravity_heal_ack_and_timeout_edit_req_msg_id_and_handle_null_error(
     assert app.ui.send_message.call_args.kwargs.get("message_id") == 555
 
     app.ui.send_message.reset_mock()
-    app.pending_antigravity_cmd_ids = {"cmd-heal-null-err": (123, 556, "heal")}
+    app.pending.antigravity_cmd_ids = {"cmd-heal-null-err": (123, 556, "heal")}
     app.mqtt_dispatcher.on_mqtt_event(
         "ack",
         {"id": "cmd-heal-null-err", "result": "failed", "data": {"error": None}},
@@ -239,7 +239,7 @@ def test_antigravity_heal_ack_and_timeout_edit_req_msg_id_and_handle_null_error(
     assert "None" not in app.ui.send_message.call_args[0][1]
 
     app.ui.send_message.reset_mock()
-    app.pending_antigravity_cmd_ids = {"cmd-ag-to": (123, 557, "list")}
+    app.pending.antigravity_cmd_ids = {"cmd-ag-to": (123, 557, "list")}
     app.mqtt_dispatcher.on_mqtt_event("command_timeout", {"id": "cmd-ag-to"})
     assert app.ui.send_message.call_args.kwargs.get("message_id") == 557
 

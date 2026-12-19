@@ -3,15 +3,27 @@
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import time
 import uuid
 from typing import Optional
 
-from vds_bot.antigravity_ui import tg_icon
-from vds_bot.bot_state import discard_card_lease, navigate_card, record_card_lease
-from vds_bot.power_scheduler import get_app_state_lock
+from vds_bot.antigravity_ui import (
+    antigravity_account_markup,
+    antigravity_account_text,
+    antigravity_card_markup,
+    antigravity_card_text,
+    antigravity_settings_markup,
+    antigravity_settings_text,
+    hash_account_id,
+    tg_icon,
+)
+from vds_bot.bot_state import get_app_state_lock
+from vds_bot.card_ownership import (
+    discard_card_lease,
+    navigate_card,
+    record_card_lease,
+)
 
 LOG = logging.getLogger("pc-control-bot.routers.antigravity")
 
@@ -28,15 +40,9 @@ def _register_ag_cmd(
 ) -> None:
     now = time.time()
     with get_app_state_lock(app):
-        if not hasattr(app, "pending_antigravity_cmd_ids"):
-            app.pending_antigravity_cmd_ids = {}
-        if not hasattr(app, "pending_cmd_timestamps"):
-            app.pending_cmd_timestamps = {}
-        if not hasattr(app, "pending_cmd_deadlines"):
-            app.pending_cmd_deadlines = {}
-        app.pending_antigravity_cmd_ids[cmd_id] = item
-        app.pending_cmd_timestamps[cmd_id] = now
-        app.pending_cmd_deadlines[cmd_id] = now + float(ttl)
+        app.pending.antigravity_cmd_ids[cmd_id] = item
+        app.pending.timestamps[cmd_id] = now
+        app.pending.deadlines[cmd_id] = now + float(ttl)
         if capture_lease and len(item) >= 2 and item[1] is not None:
             record_card_lease(app, cmd_id, chat_id=item[0], message_id=item[1])
 
@@ -59,9 +65,9 @@ def _publish_ag_cmd(
         sent_id = app.mqtt.publish_desktop_action(action, args, command_id=cmd_id)
     if not sent_id:
         with get_app_state_lock(app):
-            app.pending_antigravity_cmd_ids.pop(cmd_id, None)
-            app.pending_cmd_timestamps.pop(cmd_id, None)
-            app.pending_cmd_deadlines.pop(cmd_id, None)
+            app.pending.antigravity_cmd_ids.pop(cmd_id, None)
+            app.pending.timestamps.pop(cmd_id, None)
+            app.pending.deadlines.pop(cmd_id, None)
             discard_card_lease(app, cmd_id)
     return sent_id
 
@@ -78,7 +84,7 @@ def _resolve_account_id(app, account_ref: str) -> str:
             if not isinstance(acc, dict):
                 continue
             raw_id = str(acc.get("id", ""))
-            if hashlib.sha256(raw_id.encode("utf-8")).hexdigest()[:16] == target_hash:
+            if hash_account_id(raw_id) == target_hash:
                 return raw_id
     saved_hashes = getattr(app, "antigravity_id_hashes", None)
     if isinstance(saved_hashes, dict) and target_hash in saved_hashes:
@@ -103,8 +109,8 @@ def _find_account_email(app, account_ref: str) -> Optional[str]:
 
 
 def _back_markup(app, target: str) -> dict:
-    if hasattr(app.ui, "back_button"):
-        return {"inline_keyboard": [app.ui.back_button(target)]}
+    if hasattr(app.ui.templates, "back_button"):
+        return {"inline_keyboard": [app.ui.templates.back_button(target)]}
     return {"inline_keyboard": [[{"text": "Назад", "callback_data": target}]]}
 
 
@@ -172,8 +178,8 @@ def route_antigravity_callback(app, data: str, chat_id: int, message_id: int, ca
                 navigate_card(app, "antigravity_menu", chat_id=chat_id, message_id=message_id)
             app.ui.send_message(
                 chat_id,
-                app.ui.antigravity_card_text(cached),
-                reply_markup=app.ui.antigravity_card_markup(cached),
+                antigravity_card_text(cached),
+                reply_markup=antigravity_card_markup(cached),
                 message_id=message_id,
             )
         else:
@@ -189,8 +195,8 @@ def route_antigravity_callback(app, data: str, chat_id: int, message_id: int, ca
                 navigate_card(app, "antigravity_account", chat_id=chat_id, message_id=message_id)
             app.ui.send_message(
                 chat_id,
-                app.ui.antigravity_account_text(cached, acc_ref),
-                reply_markup=app.ui.antigravity_account_markup(cached, acc_ref),
+                antigravity_account_text(cached, acc_ref),
+                reply_markup=antigravity_account_markup(cached, acc_ref),
                 message_id=message_id,
             )
         else:
@@ -230,8 +236,8 @@ def route_antigravity_callback(app, data: str, chat_id: int, message_id: int, ca
                 navigate_card(app, "antigravity_settings", chat_id=chat_id, message_id=message_id)
             app.ui.send_message(
                 chat_id,
-                app.ui.antigravity_settings_text(cached),
-                reply_markup=app.ui.antigravity_settings_markup(cached),
+                antigravity_settings_text(cached),
+                reply_markup=antigravity_settings_markup(cached),
                 message_id=message_id,
             )
         else:
@@ -267,8 +273,6 @@ def open_antigravity_menu(
     """Request account overview from desktop agent and render/update card."""
     with get_app_state_lock(app):
         navigate_card(app, "antigravity_menu", chat_id=chat_id, message_id=message_id)
-    if not hasattr(app, "pending_antigravity_cmd_ids"):
-        app.pending_antigravity_cmd_ids = {}
 
     if getattr(app.mqtt, "desktop_status", None) != "online":
         cached = getattr(app, "latest_antigravity_data", None)
@@ -276,8 +280,8 @@ def open_antigravity_menu(
             notice = "ПК не в сети — показан сохраненный кэш квот."
             app.ui.send_message(
                 chat_id,
-                app.ui.antigravity_card_text(cached, notice=notice),
-                reply_markup=app.ui.antigravity_card_markup(cached),
+                antigravity_card_text(cached, notice=notice),
+                reply_markup=antigravity_card_markup(cached),
                 message_id=message_id,
             )
             return
@@ -327,8 +331,6 @@ def switch_antigravity_account(
     target: Optional[str] = None,
 ) -> None:
     """Send switch command to desktop agent."""
-    if not hasattr(app, "pending_antigravity_cmd_ids"):
-        app.pending_antigravity_cmd_ids = {}
 
     resolved_id = _resolve_account_id(app, account_id)
     back_markup = _back_markup(app, "antigravity_menu" if message_id else "menu")
@@ -379,8 +381,6 @@ def warmup_antigravity(
     message_id: Optional[int] = None,
 ) -> None:
     """Trigger manual warmup ping cycle on desktop agent."""
-    if not hasattr(app, "pending_antigravity_cmd_ids"):
-        app.pending_antigravity_cmd_ids = {}
 
     back_markup = _back_markup(app, "antigravity_menu" if message_id else "menu")
     if getattr(app.mqtt, "desktop_status", None) != "online":
@@ -428,8 +428,6 @@ def update_antigravity_setting(
     message_id: Optional[int] = None,
 ) -> None:
     """Toggle or cycle an Antigravity setting via desktop agent."""
-    if not hasattr(app, "pending_antigravity_cmd_ids"):
-        app.pending_antigravity_cmd_ids = {}
 
     back_markup = _back_markup(app, "ag_back_list")
     if getattr(app.mqtt, "desktop_status", None) != "online":
@@ -459,8 +457,6 @@ def update_antigravity_setting(
 
 def restart_antigravity_ide(app, chat_id: int, message_id: Optional[int] = None) -> None:
     """Send restart IDE command to desktop agent."""
-    if not hasattr(app, "pending_antigravity_cmd_ids"):
-        app.pending_antigravity_cmd_ids = {}
 
     back_markup = _back_markup(app, "antigravity_menu" if message_id else "menu")
     if getattr(app.mqtt, "desktop_status", None) != "online":
@@ -500,8 +496,6 @@ def restart_antigravity_ide(app, chat_id: int, message_id: Optional[int] = None)
 
 def export_antigravity_accounts(app, chat_id: int) -> None:
     """Export accounts locally on desktop agent."""
-    if not hasattr(app, "pending_antigravity_cmd_ids"):
-        app.pending_antigravity_cmd_ids = {}
 
     if getattr(app.mqtt, "desktop_status", None) != "online":
         app.ui.send_message(chat_id, f"{tg_icon('cross')} Desktop-агент не в сети.", reply_markup=_back_markup(app, "menu"))
@@ -528,8 +522,6 @@ def export_antigravity_accounts(app, chat_id: int) -> None:
 
 def heal_antigravity(app, chat_id: int, message_id: Optional[int] = None) -> None:
     """Send heal/fix command to desktop agent to rotate VPN and restart Antigravity."""
-    if not hasattr(app, "pending_antigravity_cmd_ids"):
-        app.pending_antigravity_cmd_ids = {}
 
     back_target = "apps_menu" if getattr(app, "current_menu_view", None) == "apps_menu" else ("antigravity_menu" if message_id else "menu")
     back_markup = _back_markup(app, back_target)

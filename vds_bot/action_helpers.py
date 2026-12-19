@@ -3,7 +3,7 @@
 
 import logging
 
-from .power_scheduler import get_app_state_lock
+from .bot_state import get_app_state_lock
 
 LOG = logging.getLogger("pc-control-bot.action_helpers")
 
@@ -113,7 +113,7 @@ def apply_stealth_state(app, chat_id: int, state: str, message_id=None, is_comma
             "• Системный звук заглушен\n\n"
             f"{hint}"
         )
-        kwargs = {"reply_markup": app.ui.stealth_menu_markup(active=True)}
+        kwargs = {"reply_markup": app.ui.templates.stealth_menu_markup(active=True)}
         if message_id is not None:
             kwargs["message_id"] = message_id
         msg = app.ui.send_message(chat_id, text, **kwargs)
@@ -139,7 +139,7 @@ def apply_stealth_state(app, chat_id: int, state: str, message_id=None, is_comma
             "• Поглощение ввода снято\n"
             "• Звук восстановлен"
         )
-        kwargs = {"reply_markup": app.ui.stealth_menu_markup(active=False)}
+        kwargs = {"reply_markup": app.ui.templates.stealth_menu_markup(active=False)}
         if message_id is not None:
             kwargs["message_id"] = message_id
         return app.ui.send_message(chat_id, text, **kwargs)
@@ -152,7 +152,7 @@ def apply_stealth_state(app, chat_id: int, state: str, message_id=None, is_comma
         "Режим гасит мониторы, заглушает звук и поглощает все клики мыши и нажатия клавиш («Черная дыра»).\n"
         "Локальный выход доступен по комбинации <code>Win+W+1</code>."
     )
-    msg = app.ui.send_message(chat_id, text, reply_markup=app.ui.stealth_menu_markup(active=is_active))
+    msg = app.ui.send_message(chat_id, text, reply_markup=app.ui.templates.stealth_menu_markup(active=is_active))
     if is_active and isinstance(msg, dict) and msg.get("message_id"):
         app.active_stealth_card = (chat_id, msg["message_id"])
     return msg

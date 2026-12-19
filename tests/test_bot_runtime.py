@@ -18,7 +18,6 @@ from vds_bot.history import TelemetryHistory
 from vds_bot.physical_button import PhysicalButtonManager
 from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
 from vds_bot.telegram_ui import TelegramBotApi
-from vds_bot.ui_markups import UiMarkupsMixin
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 
@@ -142,7 +141,9 @@ def test_poll_updates_continues_remaining_updates_after_exception():
 
 
 def test_bot_ignores_group_commands_from_unauthorized_users():
-    bot = PcControlBotApp.create_for_tests(ui=MagicMock(), mqtt=MagicMock(), latest_media_state=None)
+    from vds_bot.bot_state import PlayerCardState
+
+    bot = PcControlBotApp.create_for_tests(ui=MagicMock(), mqtt=MagicMock(), player_state=PlayerCardState())
     bot.player.send_player_card = MagicMock()
 
     bot.handle_message({
@@ -193,13 +194,15 @@ def test_bot_handle_callback_tolerates_none_message(monkeypatch):
 
 
 def test_scheduler_tick_discards_stale_scheduled_shutdown():
+    from vds_bot.bot_state import ShutdownState
+
     monitoring = MagicMock()
     monitoring.telemetry_age.return_value = 100.0
     bot = PcControlBotApp.create_for_tests(
         ui=MagicMock(),
         mqtt=MagicMock(),
         monitoring=monitoring,
-        scheduled_shutdown_ts=time.time() - 700.0,
+        shutdown=ShutdownState(scheduled_ts=time.time() - 700.0),
         last_dashboard_refresh_at=time.time(),
         dashboard_refresh_interval=60.0,
     )
@@ -207,7 +210,7 @@ def test_scheduler_tick_discards_stale_scheduled_shutdown():
     bot.scheduler.request_shutdown = MagicMock()
 
     bot.scheduler.scheduler_tick()
-    assert bot.scheduled_shutdown_ts is None
+    assert bot.shutdown.scheduled_ts is None
     bot.save_state.assert_called_once()
     bot.scheduler.request_shutdown.assert_not_called()
 
@@ -298,35 +301,35 @@ def test_telegram_api_call_raw_and_call_redact_token_on_exception():
 def test_dynamic_main_and_power_menu_buttons_by_pc_state():
     ui = TelegramBotApi("123456:TEST_TOKEN")
 
-    unlocked_bottom = ui.main_menu_markup(session="unlocked")["inline_keyboard"][-1][0]
+    unlocked_bottom = ui.templates.main_menu_markup(session="unlocked")["inline_keyboard"][-1][0]
     assert unlocked_bottom["callback_data"] == "shutdown_pc"
     assert "Выключить" in unlocked_bottom["text"]
 
-    locked_bottom = ui.main_menu_markup(session="locked")["inline_keyboard"][-1][0]
+    locked_bottom = ui.templates.main_menu_markup(session="locked")["inline_keyboard"][-1][0]
     assert locked_bottom["callback_data"] == "unlock_windows_manual"
     assert "Разблокировать" in locked_bottom["text"]
 
-    login_bottom = ui.main_menu_markup(session="login_screen")["inline_keyboard"][-1][0]
+    login_bottom = ui.templates.main_menu_markup(session="login_screen")["inline_keyboard"][-1][0]
     assert login_bottom["callback_data"] == "unlock_windows_manual"
     assert "Разблокировать" in login_bottom["text"]
 
-    offline_bottom = ui.main_menu_markup(system_status="offline")["inline_keyboard"][-1][0]
+    offline_bottom = ui.templates.main_menu_markup(system_status="offline")["inline_keyboard"][-1][0]
     assert offline_bottom["callback_data"] == "power_on"
     assert "Включить" in offline_bottom["text"]
 
-    main_callbacks = [btn["callback_data"] for row in ui.main_menu_markup(session="unlocked")["inline_keyboard"] for btn in row]
+    main_callbacks = [btn["callback_data"] for row in ui.templates.main_menu_markup(session="unlocked")["inline_keyboard"] for btn in row]
     assert "workspace_start_direct" not in main_callbacks
 
-    apps_first = ui.apps_menu_markup()["inline_keyboard"][0][0]
+    apps_first = ui.templates.apps_menu_markup()["inline_keyboard"][0][0]
     assert apps_first["callback_data"] == "workspace_start_direct"
     assert "рабочий сетап" in apps_first["text"].lower()
 
-    pm_offline = ui.power_menu_markup(system_status="offline")
+    pm_offline = ui.templates.power_menu_markup(system_status="offline")
     assert [btn["callback_data"] for row in pm_offline["inline_keyboard"] for btn in row] == ["power_on", "menu"]
     assert pm_offline["inline_keyboard"][0][0]["text"] == "Включить ПК"
     assert pm_offline["inline_keyboard"][0][0]["style"] == "success"
 
-    pm_unlocked = ui.power_menu_markup(session="unlocked", system_status="online")
+    pm_unlocked = ui.templates.power_menu_markup(session="unlocked", system_status="online")
     pm_unlocked_cbs = [btn["callback_data"] for row in pm_unlocked["inline_keyboard"] for btn in row]
     assert "shutdown_pc" in pm_unlocked_cbs
     assert "lock_windows" in pm_unlocked_cbs
@@ -334,7 +337,7 @@ def test_dynamic_main_and_power_menu_buttons_by_pc_state():
     assert "unlock_windows_manual" not in pm_unlocked_cbs
     assert pm_unlocked["inline_keyboard"][0][0]["callback_data"] == "shutdown_pc"
 
-    pm_locked = ui.power_menu_markup(session="locked", system_status="online")
+    pm_locked = ui.templates.power_menu_markup(session="locked", system_status="online")
     pm_locked_cbs = [btn["callback_data"] for row in pm_locked["inline_keyboard"] for btn in row]
     assert "shutdown_pc" in pm_locked_cbs
     assert "unlock_windows_manual" in pm_locked_cbs
@@ -345,7 +348,7 @@ def test_dynamic_main_and_power_menu_buttons_by_pc_state():
     mock_state.state = PCState.SHUTDOWN_OBSERVED
     mock_state.session_status = "offline"
     mock_state.system_status = "offline"
-    obs_bottom = ui.main_menu_markup(pc_state=mock_state)["inline_keyboard"][-1][0]
+    obs_bottom = ui.templates.main_menu_markup(pc_state=mock_state)["inline_keyboard"][-1][0]
     assert obs_bottom["callback_data"] == "power_on"
     assert "Включить" in obs_bottom["text"]
 
@@ -519,6 +522,7 @@ def test_vds_imports_succeed_without_cryptography_or_wintypes():
 
 def test_duplicate_ignored_ack_preserves_pending_state(tmp_path):
     from vds_bot.bot import PcControlBotApp
+    from vds_bot.bot_state import ShutdownState
     from vds_bot.mqtt_gateway import MqttGateway
 
     gw = MqttGateway.__new__(MqttGateway)
@@ -538,9 +542,11 @@ def test_duplicate_ignored_ack_preserves_pending_state(tmp_path):
         monitoring=MagicMock(),
         power_flow=PowerFlowManager(ui, mqtt),
         physical_btn=PhysicalButtonManager(ui, mqtt),
-        pending_shutdown_cmd_id="cmd-shut",
-        pending_shutdown_started_at=time.time(),
-        shutdown_acknowledged=False,
+        shutdown=ShutdownState(
+            pending_cmd_id="cmd-shut",
+            pending_started_at=time.time(),
+            acknowledged=False,
+        ),
     )
     app.save_state = MagicMock()
     app.scheduler.clear_pending_shutdown = MagicMock()
@@ -550,7 +556,7 @@ def test_duplicate_ignored_ack_preserves_pending_state(tmp_path):
     app.physical_btn.pending_command_id = "cmd-esp"
 
     app.mqtt_dispatcher.on_mqtt_event("ack", {"id": "cmd-shut", "result": "duplicate_ignored"})
-    assert app.pending_shutdown_cmd_id == "cmd-shut"
+    assert app.shutdown.pending_cmd_id == "cmd-shut"
     app.scheduler.clear_pending_shutdown.assert_not_called()
     app.ui.send_message.assert_not_called()
 
@@ -572,12 +578,12 @@ def test_bot_is_shutting_down_handles_malformed_timestamp_safely(tmp_path):
     mon = MonitoringManager(ui, mqtt, history_db_path=tmp_path / "h.db")
     app = PcControlBotApp.create_for_tests(ui=ui, mqtt=mqtt, monitoring=mon)
     try:
-        app.pending_shutdown_cmd_id = "cmd-123"
-        app.pending_shutdown_started_at = "corrupted_timestamp"
+        app.shutdown.pending_cmd_id = "cmd-123"
+        app.shutdown.pending_started_at = "corrupted_timestamp"
 
         assert app.monitoring.is_shutting_down() is False
 
-        app.pending_shutdown_started_at = time.time()
+        app.shutdown.pending_started_at = time.time()
         assert app.monitoring.is_shutting_down() is True
     finally:
         app.stop()
@@ -724,8 +730,8 @@ def test_activity_response_ignores_stale_request_id_and_accepts_matching():
     from vds_bot.bot import PcControlBotApp
 
     ui = MagicMock()
-    ui.activity_card_text.return_value = "ACTIVITY_OK"
-    ui.back_button.return_value = [{"text": "Назад", "callback_data": "menu"}]
+    ui.templates.activity_card_text.return_value = "ACTIVITY_OK"
+    ui.templates.back_button.return_value = [{"text": "Назад", "callback_data": "menu"}]
     app = PcControlBotApp.create_for_tests(
         ui=ui,
         mqtt=MagicMock(),
@@ -733,19 +739,17 @@ def test_activity_response_ignores_stale_request_id_and_accepts_matching():
         physical_btn=MagicMock(),
         monitoring=MagicMock(),
         allowed_user_id=123,
-        pending_activity_chat_id=123,
-        pending_activity_msg_id=77,
-        pending_activity_requested_at=time.time(),
-        pending_activity_req_id="act-new",
     )
+    app.pending_activity_store.register("act-new", 123, 77, time.time())
 
     # Stale response must be ignored without clearing pending state
     app.mqtt_dispatcher.handle_activity_response_event({
         "req": {"id": "act-old", "type": "summary", "val": "2026-12-06"},
         "result": [{"app_name": "Old.exe", "total_duration": 10.0}],
     })
-    assert app.pending_activity_req_id == "act-new"
-    assert app.pending_activity_chat_id == 123
+    assert app.pending_activity_store.latest is not None
+    assert app.pending_activity_store.latest.req_id == "act-new"
+    assert app.pending_activity_store.latest.chat_id == 123
     ui.send_message.assert_not_called()
 
     # Matching response must render card and clear pending state
@@ -753,9 +757,9 @@ def test_activity_response_ignores_stale_request_id_and_accepts_matching():
         "req": {"id": "act-new", "type": "summary", "val": "2026-12-07"},
         "result": [{"app_name": "Code.exe", "total_duration": 60.0}],
     })
-    assert app.pending_activity_req_id is None
-    assert app.pending_activity_chat_id is None
-    ui.activity_card_text.assert_called_once()
+    assert len(app.pending_activity_store) == 0
+    assert app.pending_activity_store.latest is None
+    ui.templates.activity_card_text.assert_called_once()
     ui.send_message.assert_called_once()
 
 
@@ -772,7 +776,8 @@ def test_antigravity_short_hash_persists_across_bot_restart(tmp_path, monkeypatc
     ack_data = {"accounts": [{"id": long_id, "email": "u@example.com"}]}
 
     cb_data = None
-    markup = UiMarkupsMixin().antigravity_card_markup(ack_data)
+    from vds_bot.antigravity_ui import antigravity_card_markup
+    markup = antigravity_card_markup(ack_data)
     for row in markup["inline_keyboard"]:
         for btn in row:
             cb = btn.get("callback_data", "")
@@ -788,7 +793,7 @@ def test_antigravity_short_hash_persists_across_bot_restart(tmp_path, monkeypatc
         physical_btn=SimpleNamespace(handle_ack=MagicMock()),
         allowed_user_id=123,
     )
-    app.pending_antigravity_cmd_ids = {"cmd-1": (123, None, "list")}
+    app.pending.antigravity_cmd_ids = {"cmd-1": (123, None, "list")}
     app.mqtt_dispatcher.on_mqtt_event("ack", {"id": "cmd-1", "result": "executed", "data": ack_data})
 
     restarted = PcControlBotApp.create_for_tests(ui=MagicMock(), mqtt=MagicMock(), allowed_user_id=123)
@@ -941,7 +946,7 @@ def test_save_app_state_uses_0600_mode_and_aborts_on_chmod_failure(tmp_path, mon
         if state_file.stem in str(path) and ".tmp." in str(path):
             raise PermissionError("chmod blocked")
 
-    monkeypatch.setattr(bot_state_mod.os, "chmod", fail_chmod)
+    monkeypatch.setattr("os.chmod", fail_chmod)
     ok = bot_state_mod.save_app_state(app, state_file, threading.RLock())
     assert ok is False
     assert json.loads(state_file.read_text(encoding="utf-8")) == {"telegram_offset": 7}
@@ -954,12 +959,14 @@ def test_group_player_callback_preserves_private_menu_view():
     ui = MagicMock()
     mqtt = MagicMock()
     mqtt.send_media_command.return_value = True
+    from vds_bot.bot_state import PlayerCardState
+
     app = PcControlBotApp.create_for_tests(
         ui=ui,
         mqtt=mqtt,
         allowed_user_id=100,
         current_menu_view="main",
-        latest_media_state={"active": True, "title": "Song", "artist": "Artist"},
+        player_state=PlayerCardState(latest_media={"active": True, "title": "Song", "artist": "Artist"}),
     )
     app.handle_callback({
         "id": "cb-grp-player",

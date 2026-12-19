@@ -8,10 +8,12 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Any
 
-from vds_bot.power_scheduler import get_app_state_lock
+from vds_bot.bot_state import get_app_state_lock
+from vds_bot.card_ownership import navigate_card
+from vds_bot.power_ui import emergency_power_off_confirm_markup, reboot_menu_markup
 from vds_bot.tz import MOSCOW
 
-from .workspace_router import GAME_INFO
+from ..workspace_runner import GAME_INFO
 
 LOG = logging.getLogger("pc-control-bot.routers.power")
 
@@ -48,13 +50,10 @@ def _set_power_flow_selecting_mode(app, value: bool, *, require_msg_id: int | No
     pf = getattr(app, "power_flow", None)
     if pf is None:
         return
-    if require_msg_id is not None and (not require_msg_id or getattr(pf, "message_id", None) != require_msg_id):
-        return
-    pf_lock = getattr(pf, "_lock", None)
-    if pf_lock is not None:
-        with pf_lock:
-            pf.selecting_mode = value
-    else:
+    setter = getattr(pf, "set_selecting_mode", None)
+    if callable(setter):
+        setter(value, require_msg_id=require_msg_id)
+    elif require_msg_id is None or (require_msg_id and getattr(pf, "message_id", None) == require_msg_id):
         pf.selecting_mode = value
 
 
@@ -70,7 +69,7 @@ def _trigger_reboot(app, chat_id: int, message_id: int, callback_id: str, *, unl
         app.ui.send_message(
             chat_id,
             "Не удалось отправить команду перезагрузки. MQTT недоступен.",
-            reply_markup={"inline_keyboard": [app.ui.back_button("power_menu")]},
+            reply_markup={"inline_keyboard": [app.ui.templates.back_button("power_menu")]},
             message_id=message_id,
         )
         return
@@ -91,41 +90,34 @@ def _trigger_reboot(app, chat_id: int, message_id: int, callback_id: str, *, unl
         sent_id = app.mqtt.publish_desktop_action("restart", command_id=cmd_id)
 
     if not sent_id:
-        if hasattr(app.power_flow, "reset_flow"):
-            app.power_flow.reset_flow()
+        app.power_flow.reset_flow()
         app.ui.answer_callback(callback_id, "Не удалось отправить команду перезагрузки.", alert=True)
         app.ui.send_message(
             chat_id,
             "Не удалось отправить команду перезагрузки. MQTT недоступен.",
-            reply_markup={"inline_keyboard": [app.ui.back_button("power_menu")]},
+            reply_markup={"inline_keyboard": [app.ui.templates.back_button("power_menu")]},
             message_id=message_id,
         )
         return
 
-    if hasattr(app.power_flow, "send_rebooting_card"):
-        app.power_flow.send_rebooting_card(flow_id)
+    app.power_flow.send_rebooting_card(flow_id)
     toast = "Перезагружаю с авторазблоком..." if unlock else "Перезагружаю..."
     app.ui.answer_callback(callback_id, toast)
-    if hasattr(app.mqtt, "publish_esp_action"):
-        app.mqtt.publish_esp_action("LED_OFF")
+    app.mqtt.publish_esp_action("LED_OFF")
 
 
 def _handle_power_menu(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     with get_app_state_lock(app):
-        app.current_menu_view = "power_menu"
-        app.awaiting_shutdown_time_chat_id = None
+        navigate_card(app, "power_menu", chat_id=chat_id, message_id=message_id)
+        app.shutdown.awaiting_time_chat_id = None
     _set_power_flow_selecting_mode(app, False)
     app.ui.answer_callback(callback_id)
     pc_state = app.mqtt.health.evaluate_pc_state(app.monitoring.telemetry_age())
-    text = (
-        app.ui.power_menu_text(
-            pc_state=pc_state,
-            session=app.mqtt.system_session,
-            desktop_status=app.mqtt.desktop_status,
-            esp_status=app.mqtt.esp_status,
-        )
-        if hasattr(app.ui, "power_menu_text")
-        else ""
+    text = app.ui.templates.power_menu_text(
+        pc_state=pc_state,
+        session=app.mqtt.system_session,
+        desktop_status=app.mqtt.desktop_status,
+        esp_status=app.mqtt.esp_status,
     )
     if not isinstance(text, str) or not text:
         text = f"<b>ПК и экран</b>\n\n<b>Состояние:</b> {getattr(pc_state, 'label', 'Готов к работе')}"
@@ -174,12 +166,13 @@ def _handle_power_on(app, data: str, chat_id: int, message_id: int, callback_id:
         return True
 
     if data == "power_on":
-        app.current_menu_view = "power_menu"
+        with get_app_state_lock(app):
+            navigate_card(app, "power_menu", chat_id=chat_id, message_id=message_id)
         app.ui.answer_callback(callback_id)
         app.ui.send_message(
             chat_id,
             "<b>Включение ПК</b>\n\nВыберите VPN для рабочего сетапа, игру или только включение.",
-            reply_markup=app.ui.startup_options_markup(power_on=True),
+            reply_markup=app.ui.templates.startup_options_markup(power_on=True),
             message_id=message_id,
         )
         return True
@@ -207,12 +200,13 @@ def _handle_unlock_manual(app, data: str, chat_id: int, message_id: int, callbac
         app.ui.answer_callback(callback_id, "ПК недоступен. Сначала включи его.", alert=True)
         return True
     if data == "unlock_windows_manual":
-        app.current_menu_view = "power_menu"
+        with get_app_state_lock(app):
+            navigate_card(app, "power_menu", chat_id=chat_id, message_id=message_id)
         app.ui.answer_callback(callback_id)
         app.ui.send_message(
             chat_id,
             "<b>Разблокировка Windows</b>\n\nВыберите VPN для рабочего сетапа, игру или только разблокировку.",
-            reply_markup=app.ui.startup_options_markup(power_on=False),
+            reply_markup=app.ui.templates.startup_options_markup(power_on=False),
             message_id=message_id,
         )
         return True
@@ -321,26 +315,26 @@ def _handle_sleep_confirm(app, data: str, chat_id: int, message_id: int, callbac
         app.ui.answer_callback(callback_id, "Не удалось отправить команду сна. MQTT недоступен.", alert=True)
         return True
     app.ui.answer_callback(callback_id, "Команда сна отправлена.")
-    if hasattr(app.mqtt, "publish_esp_action"):
-        app.mqtt.publish_esp_action("LED_OFF")
+    app.mqtt.publish_esp_action("LED_OFF")
     app.ui.send_message(
         chat_id,
         "<b>💤 Команда сна отправлена.</b>\n\nПК переходит в спящий режим…",
-        reply_markup={"inline_keyboard": [app.ui.back_button("power_menu")]},
+        reply_markup={"inline_keyboard": [app.ui.templates.back_button("power_menu")]},
         message_id=message_id,
     )
     return True
 
 
 def _handle_reboot_menu(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
-    app.current_menu_view = "reboot_menu"
+    with get_app_state_lock(app):
+        navigate_card(app, "reboot_menu", chat_id=chat_id, message_id=message_id)
     app.ui.answer_callback(callback_id)
     app.ui.send_message(
         chat_id,
         "<b>🔄 Перезагрузка ПК</b>\n\nВыберите тип перезагрузки:\n\n"
         "• <b>Перезагрузка + Разблок</b> — бот войдёт в Windows после перезагрузки. VPN для рабочего сетапа можно выбрать заранее.\n"
         "• <b>Только перезагрузка</b> — обычный рестарт без авторазблокировки.",
-        reply_markup=app.ui.reboot_menu_markup(),
+        reply_markup=reboot_menu_markup(app.ui.templates.back_button),
         message_id=message_id,
     )
     return True
@@ -356,7 +350,7 @@ def _handle_reboot_ask(app, data: str, chat_id: int, message_id: int, callback_i
             chat_id,
             "<b>Перезагрузка с авторазблокировкой</b>\n\n"
             "Выберите VPN для рабочего сетапа или отложите выбор до входа. Нажатие подтвердит перезагрузку.",
-            reply_markup=app.ui.reboot_unlock_confirmation_markup(),
+            reply_markup=app.ui.templates.reboot_unlock_confirmation_markup(),
             message_id=message_id,
         )
     else:
@@ -395,13 +389,14 @@ def _handle_flow_reboot_cancel(app, data: str, chat_id: int, message_id: int, ca
 
 
 def _handle_shutdown_pc(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
-    app.current_menu_view = "shutdown_menu"
-    app.awaiting_shutdown_time_chat_id = None
+    with get_app_state_lock(app):
+        navigate_card(app, "shutdown_menu", chat_id=chat_id, message_id=message_id)
+        app.shutdown.awaiting_time_chat_id = None
     app.ui.answer_callback(callback_id)
     app.ui.send_message(
         chat_id,
         "<b>Выключение ПК</b>\n\nВыключить сейчас или запланировать по московскому времени?",
-        reply_markup=app.ui.shutdown_menu_markup(app.scheduled_shutdown_ts),
+        reply_markup=app.ui.templates.shutdown_menu_markup(app.shutdown.scheduled_ts),
         message_id=message_id,
     )
     return True
@@ -429,12 +424,12 @@ def _handle_shutdown_now_confirm(app, data: str, chat_id: int, message_id: int, 
 def _handle_shutdown_at_time(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     app.ui.answer_callback(callback_id)
     with get_app_state_lock(app):
-        app.awaiting_shutdown_time_chat_id = chat_id
-        app.console_active_chat_id = None
+        app.shutdown.awaiting_time_chat_id = chat_id
+        app.console_state.active_chat_id = None
     app.ui.send_message(
         chat_id,
         "<b>Выключение по времени</b>\n\nОтправь время в формате <code>HH:MM</code>. Часовой пояс — Москва.\nНапример: <code>23:45</code>",
-        reply_markup={"inline_keyboard": [app.ui.back_button("shutdown_pc")]},
+        reply_markup={"inline_keyboard": [app.ui.templates.back_button("shutdown_pc")]},
         message_id=message_id,
     )
     return True
@@ -475,17 +470,17 @@ def _handle_shutdown_schedule_confirm(app, data: str, chat_id: int, message_id: 
 
 def _handle_shutdown_schedule_cancel(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     with get_app_state_lock(app):
-        had_schedule = getattr(app, "scheduled_shutdown_ts", None) is not None or getattr(app, "shutdown_candidate_ts", None) is not None
-        already_dispatched = bool(not had_schedule and getattr(app, "pending_shutdown_cmd_id", None))
-        app.scheduled_shutdown_ts = None
-        app.shutdown_candidate_ts = None
-        app._scheduled_shutdown_seq = getattr(app, "_scheduled_shutdown_seq", 0) + 1
+        had_schedule = app.shutdown.scheduled_ts is not None or app.shutdown.candidate_ts is not None
+        already_dispatched = bool(not had_schedule and app.shutdown.pending_cmd_id)
+        app.shutdown.scheduled_ts = None
+        app.shutdown.candidate_ts = None
+        app.shutdown.seq += 1
     if already_dispatched:
         app.ui.answer_callback(callback_id, "Таймер уже сработал, команда выключения отправлена", alert=True)
         app.ui.send_message(
             chat_id,
             "<b>⏳ Таймер уже сработал, команда выключения отправлена.</b>\n\nОтменить его через таймер больше нельзя.",
-            reply_markup=app.ui.shutdown_menu_markup(),
+            reply_markup=app.ui.templates.shutdown_menu_markup(),
             message_id=message_id,
         )
         return True
@@ -496,7 +491,7 @@ def _handle_shutdown_schedule_cancel(app, data: str, chat_id: int, message_id: i
             chat_id,
             "<b>⚠️ Таймер отменён в памяти, но не удалось сохранить state.json.</b>\n\n"
             "Пока бот работает, ПК не выключится, но после перезапуска бота старый таймер может восстановиться.",
-            reply_markup=app.ui.shutdown_menu_markup(),
+            reply_markup=app.ui.templates.shutdown_menu_markup(),
             message_id=message_id,
         )
         return True
@@ -504,7 +499,7 @@ def _handle_shutdown_schedule_cancel(app, data: str, chat_id: int, message_id: i
     app.ui.send_message(
         chat_id,
         "<b>Таймер выключения отменён.</b>",
-        reply_markup=app.ui.shutdown_menu_markup(),
+        reply_markup=app.ui.templates.shutdown_menu_markup(),
         message_id=message_id,
     )
     return True
@@ -517,21 +512,8 @@ def _handle_emergency_power_off(app, data: str, chat_id: int, message_id: int, c
 
     _set_power_flow_selecting_mode(app, True, require_msg_id=message_id)
     app.ui.answer_callback(callback_id)
-    text = (
-        app.ui.emergency_power_off_confirm_text()
-        if hasattr(app.ui, "emergency_power_off_confirm_text")
-        else "<b>⚠️ Аварийное выключение ПК</b>\n\nЗажать кнопку питания на 5 секунд через ESP8266?"
-    )
-    markup = (
-        app.ui.emergency_power_off_confirm_markup()
-        if hasattr(app.ui, "emergency_power_off_confirm_markup")
-        else {
-            "inline_keyboard": [
-                [{"text": "⚡ Да, выключить принудительно", "style": "danger", "callback_data": "emergency_power_off_confirm"}],
-                [{"text": "Отмена", "callback_data": "power_menu"}],
-            ]
-        }
-    )
+    text = app.ui.templates.emergency_power_off_confirm_text()
+    markup = emergency_power_off_confirm_markup()
     app.ui.send_message(chat_id, text, reply_markup=markup, message_id=message_id)
     return True
 
@@ -546,9 +528,7 @@ def _handle_emergency_power_off_confirm(app, data: str, chat_id: int, message_id
     cmd_id = _next_command_id(app.mqtt, "esp")
     app_lock = get_app_state_lock(app)
     with app_lock:
-        if not isinstance(getattr(app, "pending_force_off", None), dict):
-            app.pending_force_off = {}
-        app.pending_force_off[cmd_id] = {
+        app.pending.force_off[cmd_id] = {
             "chat_id": chat_id,
             "message_id": message_id,
             "ts": time.time(),
@@ -557,14 +537,14 @@ def _handle_emergency_power_off_confirm(app, data: str, chat_id: int, message_id
     sent_id = app.mqtt.publish_esp_action("FORCE_OFF", command_id=cmd_id)
     if not sent_id:
         with app_lock:
-            app.pending_force_off.pop(cmd_id, None)
+            app.pending.force_off.pop(cmd_id, None)
         app.ui.answer_callback(callback_id, "❌ Сбой отправки команды на ESP8266: MQTT недоступен", alert=True)
         return True
 
     app.ui.answer_callback(callback_id, "Отправляю аварийное выключение на ESP8266...")
 
     with app_lock:
-        still_pending = cmd_id in app.pending_force_off
+        still_pending = cmd_id in app.pending.force_off
 
     if still_pending:
         text = (
@@ -572,7 +552,7 @@ def _handle_emergency_power_off_confirm(app, data: str, chat_id: int, message_id
             "Команда удержания кнопки питания (5 секунд) отправлена на ESP8266.\n"
             "Ожидаю подтверждения от контроллера..."
         )
-        back_markup = {"inline_keyboard": [app.ui.back_button("power_menu")]}
+        back_markup = {"inline_keyboard": [app.ui.templates.back_button("power_menu")]}
         app.ui.send_message(chat_id, text, reply_markup=back_markup, message_id=message_id)
     return True
 

@@ -7,7 +7,7 @@ import os
 import time
 from datetime import datetime
 
-from .auto_led import _AUTO_LED_SEND_LOCK, is_pc_online_for_auto_led, sync_auto_led
+from .auto_led import is_pc_online_for_auto_led, sync_auto_led
 from .bot_state import get_app_state_lock
 from .dashboard_refresher import (
     check_dashboard_auto_refresh as _check_dashboard_auto_refresh,
@@ -38,9 +38,7 @@ __all__ = [
     "ALLOWED_USER_ID",
     "SCREENSHOT_TIMEOUT_SECONDS",
     "SHUTDOWN_CONFIRM_TIMEOUT_SECONDS",
-    "_AUTO_LED_SEND_LOCK",
     "PowerScheduler",
-    "get_app_state_lock",
     "is_pc_online_for_auto_led",
     "sync_auto_led",
 ]
@@ -70,22 +68,22 @@ class PowerScheduler:
         with get_app_state_lock(app):
             if (
                 pending_id
-                and app.pending_shutdown_cmd_id == pending_id
-                and app.shutdown_offline_detected_at == s_offline
+                and app.shutdown.pending_cmd_id == pending_id
+                and app.shutdown.offline_detected_at == s_offline
                 and s_offline is not None
             ):
                 LOG.info("Shutdown criteria broken, resetting sustain window")
-                app.shutdown_offline_detected_at = None
+                app.shutdown.offline_detected_at = None
 
     def _confirm_shutdown_observed_locked(self, pending_id, p_started, s_offline, now: float) -> bool:
         app = self.app
         with get_app_state_lock(app):
             if (
                 not pending_id
-                or getattr(app, "pending_shutdown_cmd_id", None) != pending_id
-                or app.pending_shutdown_started_at != p_started
-                or not app.shutdown_acknowledged
-                or app.shutdown_offline_detected_at != s_offline
+                or app.shutdown.pending_cmd_id != pending_id
+                or app.shutdown.pending_started_at != p_started
+                or not app.shutdown.acknowledged
+                or app.shutdown.offline_detected_at != s_offline
             ):
                 return False
             LOG.info("Shutdown criteria sustained for >= 20s. Confirming SHUTDOWN_OBSERVED.")
@@ -96,16 +94,16 @@ class PowerScheduler:
     def check_shutdown_confirmation(self, now=None):
         app = self.app
         now = time.time() if now is None else float(now)
-        if not getattr(app, "pending_shutdown_cmd_id", None):
+        if not app.shutdown.pending_cmd_id:
             return False
 
         telem_age = app.monitoring.telemetry_age()
         app_lock = get_app_state_lock(app)
         with app_lock:
-            pending_id = getattr(app, "pending_shutdown_cmd_id", None)
-            p_started = getattr(app, "pending_shutdown_started_at", None)
-            s_offline = getattr(app, "shutdown_offline_detected_at", None)
-            ack = getattr(app, "shutdown_acknowledged", False)
+            pending_id = app.shutdown.pending_cmd_id
+            p_started = app.shutdown.pending_started_at
+            s_offline = app.shutdown.offline_detected_at
+            ack = app.shutdown.acknowledged
 
         if not self._is_shutdown_criteria_met(p_started, telem_age, ack):
             self._reset_shutdown_sustain_window(pending_id, s_offline)
@@ -115,11 +113,11 @@ class PowerScheduler:
             with app_lock:
                 if (
                     pending_id
-                    and app.pending_shutdown_cmd_id == pending_id
-                    and app.shutdown_offline_detected_at is None
-                    and app.shutdown_acknowledged
+                    and app.shutdown.pending_cmd_id == pending_id
+                    and app.shutdown.offline_detected_at is None
+                    and app.shutdown.acknowledged
                 ):
-                    app.shutdown_offline_detected_at = now
+                    app.shutdown.offline_detected_at = now
             LOG.info("Shutdown criteria met, starting sustain window (20s) at %s", now)
             return False
 
@@ -141,47 +139,47 @@ class PowerScheduler:
 
     def show_shutdown_schedule_confirmation(self, chat_id, target, message_id=None):
         app = self.app
-        app.shutdown_candidate_ts = target.timestamp()
+        app.shutdown.candidate_ts = target.timestamp()
         target_text = target.astimezone(MOSCOW).strftime("%d.%m.%Y в %H:%M МСК")
-        text, markup = get_shutdown_schedule_confirm_card(target_text, app.shutdown_candidate_ts)
+        text, markup = get_shutdown_schedule_confirm_card(target_text, app.shutdown.candidate_ts)
         app.ui.send_message(chat_id, text, reply_markup=markup, message_id=message_id)
 
     def set_shutdown_schedule(self, chat_id, target_ts, message_id=None):
         app = self.app
         if isinstance(target_ts, bool) or not isinstance(target_ts, (int, float)):
-            app.ui.send_message(chat_id, "❌ Некорректное время выключения.", reply_markup=app.ui.shutdown_menu_markup(), message_id=message_id)
+            app.ui.send_message(chat_id, "❌ Некорректное время выключения.", reply_markup=app.ui.templates.shutdown_menu_markup(), message_id=message_id)
             return False
         target_ts = float(target_ts)
         if not math.isfinite(target_ts) or target_ts > 4_102_444_800:
-            app.ui.send_message(chat_id, "❌ Некорректное время выключения.", reply_markup=app.ui.shutdown_menu_markup(), message_id=message_id)
+            app.ui.send_message(chat_id, "❌ Некорректное время выключения.", reply_markup=app.ui.templates.shutdown_menu_markup(), message_id=message_id)
             return False
         if target_ts <= time.time():
-            app.ui.send_message(chat_id, "❌ Это время уже прошло. Выбери новое.", reply_markup=app.ui.shutdown_menu_markup(), message_id=message_id)
+            app.ui.send_message(chat_id, "❌ Это время уже прошло. Выбери новое.", reply_markup=app.ui.templates.shutdown_menu_markup(), message_id=message_id)
             return False
 
         app_lock = get_app_state_lock(app)
         with app_lock:
-            prev_ts = getattr(app, "scheduled_shutdown_ts", None)
-            prev_candidate = getattr(app, "shutdown_candidate_ts", None)
-            prev_attempt = getattr(app, "last_schedule_attempt_at", 0.0)
-            new_seq = getattr(app, "_scheduled_shutdown_seq", 0) + 1
-            app.scheduled_shutdown_ts = target_ts
-            app.shutdown_candidate_ts = None
-            app.last_schedule_attempt_at = 0.0
-            app._scheduled_shutdown_seq = new_seq
+            prev_ts = app.shutdown.scheduled_ts
+            prev_candidate = app.shutdown.candidate_ts
+            prev_attempt = app.shutdown.last_schedule_attempt_at
+            new_seq = app.shutdown.seq + 1
+            app.shutdown.scheduled_ts = target_ts
+            app.shutdown.candidate_ts = None
+            app.shutdown.last_schedule_attempt_at = 0.0
+            app.shutdown.seq = new_seq
 
         if app.save_state() is False:
             with app_lock:
-                if getattr(app, "_scheduled_shutdown_seq", 0) == new_seq:
-                    app.scheduled_shutdown_ts = prev_ts
-                    app.shutdown_candidate_ts = prev_candidate
-                    app.last_schedule_attempt_at = prev_attempt
-                    app._scheduled_shutdown_seq = new_seq + 1
-                current_ts = getattr(app, "scheduled_shutdown_ts", None)
+                if app.shutdown.seq == new_seq:
+                    app.shutdown.scheduled_ts = prev_ts
+                    app.shutdown.candidate_ts = prev_candidate
+                    app.shutdown.last_schedule_attempt_at = prev_attempt
+                    app.shutdown.seq = new_seq + 1
+                current_ts = app.shutdown.scheduled_ts
             app.ui.send_message(
                 chat_id,
                 get_shutdown_schedule_save_error_text(),
-                reply_markup=app.ui.shutdown_menu_markup(current_ts),
+                reply_markup=app.ui.templates.shutdown_menu_markup(current_ts),
                 message_id=message_id,
             )
             return False
@@ -190,7 +188,7 @@ class PowerScheduler:
         app.ui.send_message(
             chat_id,
             get_shutdown_schedule_set_text(target_text),
-            reply_markup=app.ui.shutdown_menu_markup(app.scheduled_shutdown_ts),
+            reply_markup=app.ui.templates.shutdown_menu_markup(app.shutdown.scheduled_ts),
             message_id=message_id,
         )
         return True
@@ -200,10 +198,7 @@ class PowerScheduler:
             return True
         app = self.app
         exp_ts, exp_seq = expected_schedule
-        return (
-            getattr(app, "scheduled_shutdown_ts", None) == exp_ts
-            and getattr(app, "_scheduled_shutdown_seq", 0) == exp_seq
-        )
+        return app.shutdown.scheduled_ts == exp_ts and app.shutdown.seq == exp_seq
 
     def _resolve_shutdown_target(self, chat_id, message_id, back_markup, now):
         app = self.app
@@ -229,11 +224,11 @@ class PowerScheduler:
     def request_shutdown(self, chat_id, source, now=None, message_id=None, expected_schedule=None):
         app = self.app
         now = time.time() if now is None else float(now)
-        back_markup = {"inline_keyboard": [app.ui.back_button("power_menu")]}
+        back_markup = {"inline_keyboard": [app.ui.templates.back_button("power_menu")]}
         with get_app_state_lock(app):
             if not self._matches_expected_schedule(source, expected_schedule):
                 return False
-            already_pending = bool(getattr(app, "pending_shutdown_cmd_id", None))
+            already_pending = bool(app.shutdown.pending_cmd_id)
         if already_pending:
             app.ui.send_message(chat_id, "⏳ Команда выключения уже отправлена. Ожидаю подтверждение.", reply_markup=back_markup, message_id=message_id)
             return False
@@ -249,14 +244,14 @@ class PowerScheduler:
         return True
 
     def _set_pending_shutdown_locked(self, cmd_id: str, now: float, source: str, expected_schedule) -> None:
-        app = self.app
-        app.pending_shutdown_cmd_id = cmd_id
-        app.pending_shutdown_started_at = now
-        app.shutdown_acknowledged = False
-        app.shutdown_offline_detected_at = None
+        sd = self.app.shutdown
+        sd.pending_cmd_id = cmd_id
+        sd.pending_started_at = now
+        sd.acknowledged = False
+        sd.offline_detected_at = None
         if source == "schedule" and expected_schedule is not None:
-            app.scheduled_shutdown_ts = None
-            app._scheduled_shutdown_seq = int(expected_schedule[1]) + 1
+            sd.scheduled_ts = None
+            sd.seq = int(expected_schedule[1]) + 1
 
     def _notify_shutdown_publish_failure(self, chat_id, message_id, back_markup, *, queued_text: str) -> None:
         app = self.app
@@ -271,7 +266,7 @@ class PowerScheduler:
         with app_lock:
             if not self._matches_expected_schedule(source, expected_schedule):
                 return False
-            already_pending = bool(getattr(app, "pending_shutdown_cmd_id", None))
+            already_pending = bool(app.shutdown.pending_cmd_id)
             if not already_pending:
                 self._set_pending_shutdown_locked(cmd_id, now, source, expected_schedule)
         if already_pending:
@@ -282,7 +277,7 @@ class PowerScheduler:
             uncertain = getattr(app.mqtt, "last_publish_outcome", "rejected") == "queued_uncertain"
             if not uncertain:
                 with app_lock:
-                    if getattr(app, "pending_shutdown_cmd_id", None) == cmd_id:
+                    if app.shutdown.pending_cmd_id == cmd_id:
                         self._clear_pending_shutdown_locked()
             app.save_state()
             self._notify_shutdown_publish_failure(
@@ -296,7 +291,7 @@ class PowerScheduler:
         if hasattr(app.mqtt, "publish_esp_action"):
             app.mqtt.publish_esp_action("LED_OFF")
         with app_lock:
-            should_save = getattr(app, "pending_shutdown_cmd_id", None) == cmd_id
+            should_save = app.shutdown.pending_cmd_id == cmd_id
         if should_save:
             app.save_state()
         return True
@@ -308,8 +303,8 @@ class PowerScheduler:
             if not self._matches_expected_schedule(source, expected_schedule):
                 return False
             if source == "schedule" and expected_schedule is not None:
-                app.scheduled_shutdown_ts = None
-                app._scheduled_shutdown_seq = int(expected_schedule[1]) + 1
+                app.shutdown.scheduled_ts = None
+                app.shutdown.seq = int(expected_schedule[1]) + 1
 
         cmd_id = self._publish_shutdown(publish_target)
         if not cmd_id:
@@ -343,11 +338,11 @@ class PowerScheduler:
             return None
 
     def _clear_pending_shutdown_locked(self):
-        app = self.app
-        app.pending_shutdown_cmd_id = None
-        app.pending_shutdown_started_at = None
-        app.shutdown_acknowledged = False
-        app.shutdown_offline_detected_at = None
+        sd = self.app.shutdown
+        sd.pending_cmd_id = None
+        sd.pending_started_at = None
+        sd.acknowledged = False
+        sd.offline_detected_at = None
 
     def clear_pending_shutdown(self):
         app = self.app
@@ -384,8 +379,8 @@ class PowerScheduler:
             cleared = False
             with app_lock:
                 if self._matches_expected_schedule("schedule", expected_schedule):
-                    app.scheduled_shutdown_ts = None
-                    app._scheduled_shutdown_seq = sched_seq + 1
+                    app.shutdown.scheduled_ts = None
+                    app.shutdown.seq = sched_seq + 1
                     cleared = True
             if cleared:
                 app.save_state()
@@ -396,8 +391,8 @@ class PowerScheduler:
         if self.request_shutdown(target_user, source="schedule", now=now, expected_schedule=expected_schedule):
             with app_lock:
                 if self._matches_expected_schedule("schedule", expected_schedule):
-                    app.scheduled_shutdown_ts = None
-                    app._scheduled_shutdown_seq = sched_seq + 1
+                    app.shutdown.scheduled_ts = None
+                    app.shutdown.seq = sched_seq + 1
             app.save_state()
 
     def _tick_power_flow(self, now: float) -> None:
@@ -415,20 +410,21 @@ class PowerScheduler:
     def _collect_tick_snapshot_locked(self, now: float):
         app = self.app
         expired_items = self._collect_expired_pending_locked(now)
-        p_cmd = getattr(app, "pending_shutdown_cmd_id", None)
-        p_started = getattr(app, "pending_shutdown_started_at", None)
-        sched_ts = getattr(app, "scheduled_shutdown_ts", None)
-        sched_seq = getattr(app, "_scheduled_shutdown_seq", 0)
-        last_attempt = getattr(app, "last_schedule_attempt_at", 0.0)
+        sd = app.shutdown
+        p_cmd = sd.pending_cmd_id
+        p_started = sd.pending_started_at
+        sched_ts = sd.scheduled_ts
+        sched_seq = sd.seq
+        last_attempt = sd.last_schedule_attempt_at
         schedule_action = None
         if sched_ts and now >= sched_ts:
             if now - sched_ts > 600.0:
                 LOG.info("Discarding stale scheduled shutdown (scheduled_at=%s, now=%s)", sched_ts, now)
-                app.scheduled_shutdown_ts = None
-                app._scheduled_shutdown_seq = sched_seq + 1
+                sd.scheduled_ts = None
+                sd.seq = sched_seq + 1
                 schedule_action = "save_stale"
             elif now - last_attempt >= 15:
-                app.last_schedule_attempt_at = now
+                sd.last_schedule_attempt_at = now
                 schedule_action = "evaluate"
         return expired_items, p_cmd, p_started, sched_ts, sched_seq, schedule_action
 
@@ -444,8 +440,8 @@ class PowerScheduler:
         timeout_acknowledged = None
         cleared_timeout = False
         with get_app_state_lock(app):
-            if getattr(app, "pending_shutdown_cmd_id", None) == p_cmd:
-                timeout_acknowledged = getattr(app, "shutdown_acknowledged", False)
+            if app.shutdown.pending_cmd_id == p_cmd:
+                timeout_acknowledged = app.shutdown.acknowledged
                 self._clear_pending_shutdown_locked()
                 cleared_timeout = True
         if cleared_timeout:
@@ -475,7 +471,7 @@ class PowerScheduler:
         if shutdown_confirmed_notify:
             self.notify_shutdown_confirmed()
         if shutdown_timeout_acknowledged is not None:
-            text, timeout_markup = get_shutdown_timeout_card(bool(shutdown_timeout_acknowledged), app.ui.back_button)
+            text, timeout_markup = get_shutdown_timeout_card(bool(shutdown_timeout_acknowledged), app.ui.templates.back_button)
             app.ui.send_message(target_user, text, reply_markup=timeout_markup)
 
         if schedule_action == "save_stale":
@@ -483,7 +479,7 @@ class PowerScheduler:
             app.ui.send_message(
                 target_user,
                 "ℹ️ Таймер выключения просрочен (агент был недоступен более 10 минут) и отменён.",
-                reply_markup=app.ui.shutdown_menu_markup(),
+                reply_markup=app.ui.templates.shutdown_menu_markup(),
             )
         elif schedule_action == "evaluate":
             self._evaluate_scheduled_shutdown(now, target_user, sched_ts, sched_seq)

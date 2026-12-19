@@ -112,8 +112,18 @@ def test_diagnostic_errors_reported_with_variant():
 
 
 def test_bot_reports_failed_variant_and_exit_code():
-    app = SimpleNamespace(allowed_user_id=42, ui=MagicMock(), power_flow=MagicMock(),
-                          physical_btn=MagicMock(), save_state=MagicMock())
+    from vds_bot.bot_state import ConsoleState, PendingCommands, ShutdownState
+
+    app = SimpleNamespace(
+        allowed_user_id=42,
+        ui=MagicMock(),
+        power_flow=MagicMock(),
+        physical_btn=MagicMock(),
+        save_state=MagicMock(),
+        console_state=ConsoleState(),
+        pending=PendingCommands(),
+        shutdown=ShutdownState(),
+    )
     MqttDispatcher(app).on_mqtt_event("ack", {
         "id": "command", "result": "executed",
         "data": {"codex_diagnostic": True, "variant": "1", "state": "not_started", "exit_code": 15},

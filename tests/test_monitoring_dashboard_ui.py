@@ -206,7 +206,9 @@ def test_dashboard_auto_refresh_every_10s():
     assert app.ui.send_message.call_count == 1
 
     app.scheduler.is_user_in_telegram_on_pc.return_value = True
-    app.current_menu_view = "settings_menu"
+    from vds_bot.card_ownership import navigate_card
+
+    navigate_card(app, "settings_menu", message_id=999)
     app.scheduler.check_dashboard_auto_refresh(135.0)
     assert app.ui.send_message.call_count == 1
 
@@ -716,7 +718,7 @@ def test_monitoring_ack_updates_metrics_without_overwriting_navigated_screen():
     app.save_state = MagicMock()
 
     assert route_monitoring_callback(app, "telemetry_now", 123, 50, "cb-telem") is True
-    cmd_id = next(iter(app.pending_telemetry_cmd_ids))
+    cmd_id = next(iter(app.pending.telemetry_cmd_ids))
 
     # User presses Back -> returns to main menu before telemetry ACK arrives
     app.handle_callback({
@@ -760,7 +762,7 @@ def test_dashboard_auto_refresh_persists_replaced_message_id():
 
 
 def test_card_ownership_unit_and_stale_lease_rejection():
-    from vds_bot.bot_state import (
+    from vds_bot.card_ownership import (
         CardOwnership,
         capture_card_lease,
         is_card_owner,
@@ -822,7 +824,7 @@ def test_stale_antigravity_ack_and_timeout_do_not_clobber_navigated_menu():
     app.save_state = MagicMock()
 
     assert route_antigravity_callback(app, "ag_refresh_live", 123, 50, "cb-ag") is True
-    cmd_id = next(iter(app.pending_antigravity_cmd_ids))
+    cmd_id = next(iter(app.pending.antigravity_cmd_ids))
 
     # User navigates back to main menu before Antigravity ACK arrives
     app.handle_callback({
@@ -842,7 +844,7 @@ def test_stale_antigravity_ack_and_timeout_do_not_clobber_navigated_menu():
 
     # Stale timeout (both command_timeout and scheduler_tick) must not overwrite navigated view
     assert route_antigravity_callback(app, "ag_refresh_live", 123, 50, "cb-ag2") is True
-    cmd_to = next(iter(app.pending_antigravity_cmd_ids))
+    cmd_to = next(iter(app.pending.antigravity_cmd_ids))
     app.handle_callback({
         "id": "cb-menu2",
         "data": "menu",
@@ -854,9 +856,9 @@ def test_stale_antigravity_ack_and_timeout_do_not_clobber_navigated_menu():
     ui.send_message.assert_not_called()
 
     assert route_antigravity_callback(app, "ag_refresh_live", 123, 50, "cb-ag3") is True
-    cmd_sched = next(iter(app.pending_antigravity_cmd_ids))
-    app.pending_cmd_timestamps[cmd_sched] = time.time() - 100.0
-    app.pending_cmd_deadlines[cmd_sched] = time.time() - 10.0
+    cmd_sched = next(iter(app.pending.antigravity_cmd_ids))
+    app.pending.timestamps[cmd_sched] = time.time() - 100.0
+    app.pending.deadlines[cmd_sched] = time.time() - 10.0
     app.handle_callback({
         "id": "cb-menu3",
         "data": "menu",
@@ -871,7 +873,7 @@ def test_stale_antigravity_ack_and_timeout_do_not_clobber_navigated_menu():
 def test_stale_inline_activity_and_queued_media_update_skip_navigated_card():
     from concurrent.futures import ThreadPoolExecutor
 
-    from vds_bot.bot_state import navigate_card
+    from vds_bot.card_ownership import navigate_card
     from vds_bot.routers.monitoring_router import route_monitoring_callback
 
     ui = MagicMock()
@@ -894,8 +896,8 @@ def test_stale_inline_activity_and_queued_media_update_skip_navigated_card():
 
     # Request inline activity, then navigate to settings_menu (not "menu", so pending store wasn't cleared)
     assert route_monitoring_callback(app, "menu_activity", 123, 50, "cb-act") is True
-    req_id = app.pending_activity_req_id
-    assert req_id
+    assert app.pending_activity_store.latest is not None
+    req_id = app.pending_activity_store.latest.req_id
     assert route_monitoring_callback(app, "settings_menu", 123, 50, "cb-set") is True
     ui.send_message.reset_mock()
 
@@ -943,17 +945,17 @@ def test_stale_inline_activity_timeout_skips_navigated_card():
     app.save_state = MagicMock()
 
     assert route_monitoring_callback(app, "menu_activity", 123, 50, "cb-act-to") is True
-    assert app.pending_activity_req_id
+    assert app.pending_activity_store.latest is not None
     assert route_monitoring_callback(app, "settings_menu", 123, 50, "cb-set-to") is True
     ui.send_message.reset_mock()
 
     app.scheduler.scheduler_tick(now=time.time() + 20.0)
-    assert app.pending_activity_requests == {}
+    assert len(app.pending_activity_store) == 0
     ui.send_message.assert_not_called()
 
 
 def test_delivery_queue_guard_drops_stale_mqtt_card_edits_at_send_time():
-    from vds_bot.bot_state import navigate_card
+    from vds_bot.card_ownership import navigate_card
     from vds_bot.monitoring import MonitoringManager
     from vds_bot.routers.antigravity_router import route_antigravity_callback
     from vds_bot.routers.monitoring_router import route_monitoring_callback
@@ -981,7 +983,7 @@ def test_delivery_queue_guard_drops_stale_mqtt_card_edits_at_send_time():
     try:
         # 1. Stale telemetry ACK already queued in TelegramDelivery is dropped at send time
         assert route_monitoring_callback(app, "telemetry_now", 123, 50, "cb-telem") is True
-        telem_cmd_id = next(iter(app.pending_telemetry_cmd_ids))
+        telem_cmd_id = next(iter(app.pending.telemetry_cmd_ids))
         ui.call_raw.reset_mock()
 
         blocked = threading.Event()
@@ -1007,7 +1009,7 @@ def test_delivery_queue_guard_drops_stale_mqtt_card_edits_at_send_time():
 
         # 2. Stale Antigravity ACK queued in TelegramDelivery is dropped at send time
         assert route_antigravity_callback(app, "ag_refresh_live", 123, 50, "cb-ag") is True
-        ag_cmd_id = next(iter(app.pending_antigravity_cmd_ids))
+        ag_cmd_id = next(iter(app.pending.antigravity_cmd_ids))
         ui.call_raw.reset_mock()
 
         blocked2 = threading.Event()

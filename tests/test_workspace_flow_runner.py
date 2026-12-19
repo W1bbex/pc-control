@@ -26,6 +26,7 @@ class MockTelegramUi:
         self.edited_messages = []
         self.photos = []
         self.callback_answers = []
+        self.templates = self
 
     def send_message(self, chat_id, text, reply_markup=None, message_id=None):
         msg = {
@@ -425,7 +426,7 @@ def test_telemetry_refresh_ack_edits_original_card(tmp_path, monkeypatch):
 
     assert len(mqtt.published_messages) == 1
     cmd_id = mqtt.published_messages[0][3]
-    assert app.pending_telemetry_cmd_ids[cmd_id] == (12345, 888)
+    assert app.pending.telemetry_cmd_ids[cmd_id] == (12345, 888)
 
     app.mqtt_dispatcher.on_mqtt_event("ack", {
         "id": cmd_id,

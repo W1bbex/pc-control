@@ -211,9 +211,7 @@ def test_router_and_mqtt_dispatcher_in_place_updates():
     )
     ui.send_message.assert_called_once()
     assert ui.send_message.call_args.kwargs["message_id"] == 777
-    assert ui.antigravity_card_text.call_args.kwargs["notice"] == (
-        "Hot-swap Antigravity 2.0 -> bob@gmail.com (без рестарта)"
-    )
+    assert "Hot-swap Antigravity 2.0 -&gt; bob@gmail.com (без рестарта)" in ui.send_message.call_args.args[1]
 
     # Commands /ag live & /ag warmup dispatch correctly
     mqtt.reset_mock()

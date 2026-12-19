@@ -13,7 +13,7 @@ from vds_bot.telegram_ui import TelegramBotApi
 
 def test_main_menu_markup_excludes_player_and_activity():
     ui = TelegramBotApi("dummy_token")
-    markup = ui.main_menu_markup()
+    markup = ui.templates.main_menu_markup()
     callbacks = [btn["callback_data"] for row in markup["inline_keyboard"] for btn in row]
     assert "menu_player" not in callbacks
     assert "menu_activity" not in callbacks
@@ -23,7 +23,7 @@ def test_main_menu_markup_structure_and_custom_emojis():
     from vds_bot import ui_icons
 
     ui = TelegramBotApi("dummy_token")
-    markup = ui.main_menu_markup()
+    markup = ui.templates.main_menu_markup()
     rows = markup["inline_keyboard"]
     assert all(1 <= len(row) <= 2 for row in rows)
     buttons = {btn["callback_data"]: btn for row in rows for btn in row}
@@ -50,7 +50,7 @@ def test_main_menu_markup_structure_and_custom_emojis():
 
 def test_settings_menu_markup_contains_submenus():
     ui = TelegramBotApi("dummy_token")
-    markup = ui.settings_menu_markup()
+    markup = ui.templates.settings_menu_markup()
     callbacks = [btn["callback_data"] for row in markup["inline_keyboard"] for btn in row]
     assert "monitoring_menu" in callbacks
     assert "history_menu" in callbacks
@@ -60,7 +60,7 @@ def test_settings_menu_markup_contains_submenus():
 
 def test_sound_menu_markup_has_numeric_custom_emoji_ids():
     ui = TelegramBotApi("dummy_token")
-    markup = ui.sound_menu_markup()
+    markup = ui.templates.sound_menu_markup()
     buttons = [btn for row in markup["inline_keyboard"] for btn in row]
     for btn in buttons:
         if "icon_custom_emoji_id" in btn:
@@ -181,8 +181,9 @@ def test_apps_menu_navigation_prevents_dashboard_auto_refresh(monkeypatch):
 
 
 def test_antigravity_card_markup_handles_null_email_and_valid_styles():
-    ui = TelegramBotApi("dummy_token")
-    markup = ui.antigravity_card_markup({
+    from vds_bot.antigravity_ui import antigravity_card_markup
+
+    markup = antigravity_card_markup({
         "accounts": [
             {"id": "a1", "email": None, "name": None, "is_active": True, "min_quota": 90},
             {"id": "a2", "email": "user@example.com", "name": "", "is_active": False, "min_quota": 40},
@@ -202,18 +203,21 @@ def test_antigravity_card_markup_handles_null_email_and_valid_styles():
 
 def test_sound_menu_text_formats_dict_volume_and_mute():
     ui = TelegramBotApi("dummy_token")
-    text_unmuted = ui.sound_menu_text(volume={"percent": 65, "muted": False})
+    text_unmuted = ui.templates.sound_menu_text(volume={"percent": 65, "muted": False})
     assert "65%" in text_unmuted
     assert "{'percent'" not in text_unmuted
 
-    text_muted = ui.sound_menu_text(volume={"percent": 30, "muted": True})
+    text_muted = ui.templates.sound_menu_text(volume={"percent": 30, "muted": True})
     assert "30%" in text_muted
     assert "без звука" in text_muted
 
 
 def test_ui_templates_escape_html_clamp_limits_and_hash_long_callbacks():
+    from vds_bot.antigravity_ui import antigravity_card_markup, antigravity_card_text
+    from vds_bot.player_ui import player_card_caption
+
     api = TelegramBotApi("123:TOKEN")
-    cap = api.player_card_caption({
+    cap = player_card_caption({
         "active": True,
         "title": "X" * 900,
         "artist": "Y" * 400,
@@ -223,7 +227,7 @@ def test_ui_templates_escape_html_clamp_limits_and_hash_long_callbacks():
     assert len(cap) <= 1024
     assert "-0" not in cap
 
-    ag_text = api.antigravity_card_text({
+    ag_text = antigravity_card_text({
         "accounts": [
             {
                 "id": "a" * 80,
@@ -240,7 +244,7 @@ def test_ui_templates_escape_html_clamp_limits_and_hash_long_callbacks():
     assert "&lt;user&amp;1&gt;@example.com" in ag_text
 
     long_id = "account-" + ("z" * 80)
-    markup = api.antigravity_card_markup({
+    markup = antigravity_card_markup({
         "accounts": [{"id": long_id, "email": "user@example.com", "is_active": False}]
     })
     switch_cbs = [
@@ -262,7 +266,7 @@ def test_ui_templates_escape_html_clamp_limits_and_hash_long_callbacks():
 def test_ui_sound_menu_markup_has_two_by_two_grid():
     """Verify sound menu organizes volume options into 2 rows of 2 buttons for mobile ergonomics."""
     ui = TelegramBotApi("dummy_token")
-    markup = ui.sound_menu_markup()
+    markup = ui.templates.sound_menu_markup()
     keyboard = markup["inline_keyboard"]
 
     # Row 0: Toggle
@@ -280,9 +284,10 @@ def test_ui_sound_menu_markup_has_two_by_two_grid():
 
 def test_ui_antigravity_card_markup_caps_accounts():
     """Verify antigravity_card_markup caps accounts grid at 25 buttons to prevent Telegram 400 Bad Request."""
-    ui = TelegramBotApi("dummy_token")
+    from vds_bot.antigravity_ui import antigravity_card_markup
+
     large_account_list = [{"id": f"acc_{i}", "email": f"acc{i}@test.com", "min_quota": 80} for i in range(50)]
-    markup = ui.antigravity_card_markup({"accounts": large_account_list})
+    markup = antigravity_card_markup({"accounts": large_account_list})
     rows = markup["inline_keyboard"]
 
     # Filter account rows (containing ag_account:acc_ or ag_switch:...:acc_)
@@ -311,30 +316,28 @@ def test_monitoring_router_led_action_unknown_answers_callback():
 
 
 def test_monitoring_router_menu_clears_console_and_activity_state():
-    """Verify pressing 'menu' clears console_active_chat_id and pending_activity_*."""
+    """Verify pressing 'menu' clears console_active_chat_id and pending_activity_store."""
+    from vds_bot.pending_activity import PendingActivityStore
     from vds_bot.routers.monitoring_router import route_monitoring_callback
 
     app = MagicMock()
-    app.console_active_chat_id = 12345
-    app.pending_activity_chat_id = 12345
-    app.pending_activity_msg_id = 555
-    app.pending_activity_requested_at = time.time()
+    app.console_state.active_chat_id = 12345
+    app.pending_activity_store = PendingActivityStore()
+    app.pending_activity_store.register("act-menu-1", 12345, 555, time.time())
     app.monitoring.dashboard_text.return_value = "Dashboard"
     app._main_menu_markup.return_value = {}
 
     handled = route_monitoring_callback(app, "menu", chat_id=12345, message_id=888, callback_id="cb_menu")
     assert handled is True
-    assert app.console_active_chat_id is None
-    assert app.pending_activity_chat_id is None
-    assert app.pending_activity_msg_id is None
-    assert app.pending_activity_requested_at is None
+    assert app.console_state.active_chat_id is None
+    assert len(app.pending_activity_store) == 0
+    assert app.pending_activity_store.latest is None
 
 
 def test_ui_templates_antigravity_accounts_does_not_split_html_entities():
     """Verify antigravity_card_text trims whole lines to fit in 4000 chars without slicing HTML tags."""
-    from vds_bot.ui_templates import UiTemplatesMixin
+    from vds_bot.antigravity_ui import antigravity_card_text
 
-    ui = UiTemplatesMixin()
     # Create 80 dummy accounts with HTML names
     accounts = [
         {"id": f"acc_{i}", "email": f"user{i}@example.com", "name": f"<b>User {i}</b>", "min_quota": 80, "is_active": (i == 0)}
@@ -343,7 +346,7 @@ def test_ui_templates_antigravity_accounts_does_not_split_html_entities():
     active_acc = accounts[0]
     active_acc["models_quota"] = {f"model_{j}": {"percentage": 90} for j in range(10)}
 
-    text = ui.antigravity_card_text({"accounts": accounts, "active": active_acc, "is_running": True})
+    text = antigravity_card_text({"accounts": accounts, "active": active_acc, "is_running": True})
     assert len(text) <= 4000
     assert text.rstrip().endswith("</i>")
     assert "Выберите аккаунт" in text
@@ -442,7 +445,7 @@ def test_monitoring_router_led_palette_callback():
     from vds_bot.routers.monitoring_router import route_monitoring_callback
 
     mock_app = MagicMock()
-    mock_app.ui.led_palette_markup.return_value = {"inline_keyboard": []}
+    mock_app.ui.templates.led_palette_markup.return_value = {"inline_keyboard": []}
 
     handled = route_monitoring_callback(mock_app, "led_palette", 12345, 99, "42")
     assert handled is True
@@ -501,14 +504,13 @@ def test_power_ui_get_unlock_failed_markup_escapes_html():
 
 
 def test_antigravity_card_handles_null_accounts_bad_reset_time_and_overflow():
+    from vds_bot.antigravity_ui import antigravity_card_markup, antigravity_card_text
     from vds_bot.routers.antigravity_router import route_antigravity_callback
     from vds_bot.ui_markups import UiMarkupsMixin
-    from vds_bot.ui_templates import UiTemplatesMixin
 
-    tmpl = UiTemplatesMixin()
-    assert "Список аккаунтов пуст" in tmpl.antigravity_card_text({"accounts": None})
+    assert "Список аккаунтов пуст" in antigravity_card_text({"accounts": None})
 
-    text = tmpl.antigravity_card_text({
+    text = antigravity_card_text({
         "accounts": [
             {
                 "id": "a0",
@@ -527,7 +529,7 @@ def test_antigravity_card_handles_null_accounts_bad_reset_time_and_overflow():
 
     markups = UiMarkupsMixin()
     many_accounts = [{"id": f"id{i}", "email": f"u{i}@ex.com", "min_quota": 50} for i in range(30)]
-    kb = markups.antigravity_card_markup({"accounts": many_accounts})["inline_keyboard"]
+    kb = antigravity_card_markup({"accounts": many_accounts})["inline_keyboard"]
     assert any(b.get("callback_data") == "ag_overflow_info" for row in kb for b in row)
 
     app = MagicMock()
@@ -548,10 +550,9 @@ def test_chart_render_state_initializes_real_lock_for_magicmock_app():
 
 
 def test_antigravity_card_formats_idle_and_masked_email():
-    from vds_bot.ui_templates import UiTemplatesMixin
+    from vds_bot.antigravity_ui import antigravity_card_text
 
-    tmpl = UiTemplatesMixin()
-    text = tmpl.antigravity_card_text({
+    text = antigravity_card_text({
         "settings": {"email_display": "masked", "exact_percent": True},
         "accounts": [
             {

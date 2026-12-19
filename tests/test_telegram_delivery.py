@@ -212,7 +212,7 @@ def test_pending_power_card_uses_returned_id_for_later_update(monkeypatch):
     flow.chat_id = 123
     try:
         with ui.delivery.event_context():
-            flow._update_launch_card(force=True)
+            flow.update_launch_card(force=True)
             assert started.wait(2)
             flow.on_unlock_success(123)
         release.set()
@@ -251,7 +251,7 @@ def test_autostart_receives_pending_card_id_without_blocking_mqtt(monkeypatch, m
         callback = flow.on_game_start_cb = MagicMock()
     try:
         with ui.delivery.event_context():
-            flow._update_launch_card(force=True)
+            flow.update_launch_card(force=True)
             assert started.wait(2)
             flow.on_unlock_success(123)
             callback.assert_not_called()
@@ -393,12 +393,10 @@ def test_get_delivery_rejects_magicmock_and_bot_api_composes_templates():
         assert isinstance(get_delivery(api), TelegramDelivery)
         assert not isinstance(api, UiTemplatesMixin)
         assert isinstance(api.templates, UiTemplatesMixin)
-        assert isinstance(api.main_menu_markup(), dict)
+        assert isinstance(api.templates.main_menu_markup(), dict)
+        assert not hasattr(api, "main_menu_markup")
     finally:
         api.close_sessions()
-
-    uninit = TelegramBotApi.__new__(TelegramBotApi)
-    assert isinstance(uninit.workspace_vpn_choice_markup(), dict)
 
 
 def test_player_card_replacement_with_real_delivery_does_not_deadlock():
@@ -409,17 +407,17 @@ def test_player_card_replacement_with_real_delivery_does_not_deadlock():
     ui.send_photo = MagicMock(return_value={"message_id": 201})
     ui.send_message = MagicMock(return_value={"message_id": 202})
     ui.delete_message = MagicMock(return_value=True)
-    ui.player_card_markup = MagicMock(return_value={"inline_keyboard": []})
-    ui.player_card_caption = MagicMock(return_value="cap")
-    ui.player_card_text = MagicMock(return_value="txt")
+    ui.templates.player_card_markup = MagicMock(return_value={"inline_keyboard": []})
+    ui.templates.player_card_caption = MagicMock(return_value="cap")
+    ui.templates.player_card_text = MagicMock(return_value="txt")
+
+    from vds_bot.bot_state import PlayerCardState
 
     app = PcControlBotApp.create_for_tests(
         ui=ui,
         mqtt=MagicMock(),
         allowed_user_id=123,
-        active_player_message_id=200,
-        active_player_chat_id=123,
-        active_player_is_photo=False,
+        player_state=PlayerCardState(message_id=200, chat_id=123, is_photo=False),
     )
     app.save_state = MagicMock()
 

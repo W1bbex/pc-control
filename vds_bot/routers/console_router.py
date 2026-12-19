@@ -3,32 +3,42 @@
 
 import logging
 
-from vds_bot.bot_state import navigate_card
+from vds_bot.card_ownership import navigate_card
 
 LOG = logging.getLogger("pc-control-bot.routers.console")
+
+
+def _apply_console_changes(
+    app,
+    *,
+    active_chat_id=...,
+    target=...,
+    shell=...,
+    awaiting_shutdown_time_chat_id=...,
+    view=None,
+    chat_id=None,
+    message_id=None,
+    set_main: bool = False,
+) -> None:
+    if active_chat_id is not ...:
+        app.console_state.active_chat_id = active_chat_id
+    if target is not ...:
+        app.console_state.target = target
+    if shell is not ...:
+        app.console_state.shell = shell
+    if awaiting_shutdown_time_chat_id is not ...:
+        app.shutdown.awaiting_time_chat_id = awaiting_shutdown_time_chat_id
+    if view is not None:
+        navigate_card(app, view, chat_id=chat_id, message_id=message_id, set_main_menu_id=set_main)
 
 
 def _update_console_state(app, **changes) -> None:
     lock = getattr(app, "state_lock", None)
     if lock is not None:
         with lock:
-            view = changes.pop("current_menu_view", None)
-            chat_id = changes.pop("_nav_chat_id", None)
-            message_id = changes.pop("_nav_message_id", None)
-            set_main = bool(changes.pop("_nav_set_main", False))
-            for key, value in changes.items():
-                setattr(app, key, value)
-            if view is not None:
-                navigate_card(app, view, chat_id=chat_id, message_id=message_id, set_main_menu_id=set_main)
+            _apply_console_changes(app, **changes)
     else:
-        view = changes.pop("current_menu_view", None)
-        chat_id = changes.pop("_nav_chat_id", None)
-        message_id = changes.pop("_nav_message_id", None)
-        set_main = bool(changes.pop("_nav_set_main", False))
-        for key, value in changes.items():
-            setattr(app, key, value)
-        if view is not None:
-            navigate_card(app, view, chat_id=chat_id, message_id=message_id, set_main_menu_id=set_main)
+        _apply_console_changes(app, **changes)
 
 
 def route_console_callback(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
@@ -37,15 +47,15 @@ def route_console_callback(app, data: str, chat_id: int, message_id: int, callba
     if data == "console_open":
         _update_console_state(
             app,
-            console_active_chat_id=chat_id,
+            active_chat_id=chat_id,
             awaiting_shutdown_time_chat_id=None,
-            current_menu_view="console",
-            _nav_chat_id=chat_id,
-            _nav_message_id=message_id,
+            view="console",
+            chat_id=chat_id,
+            message_id=message_id,
         )
         app.ui.answer_callback(callback_id)
-        text = app.ui.console_card_text(target=app.console_target, shell=app.console_shell)
-        markup = app.ui.console_menu_markup(target=app.console_target, shell=app.console_shell)
+        text = app.ui.templates.console_card_text(target=app.console_state.target, shell=app.console_state.shell)
+        markup = app.ui.templates.console_menu_markup(target=app.console_state.target, shell=app.console_state.shell)
         app.ui.send_message(chat_id, text, reply_markup=markup, message_id=message_id)
         return True
 
@@ -53,11 +63,11 @@ def route_console_callback(app, data: str, chat_id: int, message_id: int, callba
     if data == "console_close":
         _update_console_state(
             app,
-            console_active_chat_id=None,
-            current_menu_view="main",
-            _nav_chat_id=chat_id,
-            _nav_message_id=message_id,
-            _nav_set_main=bool(message_id),
+            active_chat_id=None,
+            view="main",
+            chat_id=chat_id,
+            message_id=message_id,
+            set_main=bool(message_id),
         )
         app.ui.answer_callback(callback_id)
         if hasattr(app, "save_state"):
@@ -72,23 +82,23 @@ def route_console_callback(app, data: str, chat_id: int, message_id: int, callba
 
     # 3. Toggle Shell (CMD <-> PowerShell)
     if data == "console_toggle_shell":
-        new_shell = "cmd" if app.console_shell == "powershell" else "powershell"
-        _update_console_state(app, console_shell=new_shell)
+        new_shell = "cmd" if app.console_state.shell == "powershell" else "powershell"
+        _update_console_state(app, shell=new_shell)
         app.ui.answer_callback(callback_id)
         app.save_state()
-        text = app.ui.console_card_text(target=app.console_target, shell=app.console_shell)
-        markup = app.ui.console_menu_markup(target=app.console_target, shell=app.console_shell)
+        text = app.ui.templates.console_card_text(target=app.console_state.target, shell=app.console_state.shell)
+        markup = app.ui.templates.console_menu_markup(target=app.console_state.target, shell=app.console_state.shell)
         app.ui.send_message(chat_id, text, reply_markup=markup, message_id=message_id)
         return True
 
     # 4. Toggle Target (Desktop <-> SYSTEM)
     if data == "console_toggle_target":
-        new_target = "system" if app.console_target == "desktop" else "desktop"
-        _update_console_state(app, console_target=new_target)
+        new_target = "system" if app.console_state.target == "desktop" else "desktop"
+        _update_console_state(app, target=new_target)
         app.ui.answer_callback(callback_id)
         app.save_state()
-        text = app.ui.console_card_text(target=app.console_target, shell=app.console_shell)
-        markup = app.ui.console_menu_markup(target=app.console_target, shell=app.console_shell)
+        text = app.ui.templates.console_card_text(target=app.console_state.target, shell=app.console_state.shell)
+        markup = app.ui.templates.console_menu_markup(target=app.console_state.target, shell=app.console_state.shell)
         app.ui.send_message(chat_id, text, reply_markup=markup, message_id=message_id)
         return True
 
@@ -96,7 +106,7 @@ def route_console_callback(app, data: str, chat_id: int, message_id: int, callba
     if data.startswith("console_quick:"):
         q_cmd = data.split(":", 1)[1]
         app.ui.answer_callback(callback_id, f"Выполняю {q_cmd}...")
-        app.console.execute_console_command(chat_id, q_cmd, target=app.console_target, shell=app.console_shell)
+        app.console.execute_console_command(chat_id, q_cmd, target=app.console_state.target, shell=app.console_state.shell)
         return True
 
     return False

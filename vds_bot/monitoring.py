@@ -339,35 +339,34 @@ class MonitoringManager:
 
         return f'<tg-emoji emoji-id="{EMOJI_STATUS_INACTIVE}">🔴</tg-emoji> Офлайн', "н/д"
 
+    @staticmethod
+    def _match_os_label(value) -> str | None:
+        if not value:
+            return None
+        val = str(value).lower()
+        if "win" in val:
+            return "windows"
+        if "linux" in val:
+            return "linux"
+        return None
+
     def get_os_type(self, telemetry=None) -> str:
-        """Detect operating system ('windows', 'linux', or 'unknown') from telemetry or environment."""
+        """Detect operating system ('windows' or 'linux') from telemetry or default host."""
         telem = telemetry if telemetry is not None else (self.latest_telemetry or {})
 
         # 1. Explicit os / os_type / platform_system field
-        explicit_os = telem.get("os") or telem.get("os_type") or telem.get("platform_system")
-        if explicit_os:
-            val = str(explicit_os).lower()
-            if "win" in val:
-                return "windows"
-            if "linux" in val:
-                return "linux"
+        explicit = self._match_os_label(telem.get("os") or telem.get("os_type") or telem.get("platform_system"))
+        if explicit:
+            return explicit
 
-        # 2. Check "windows" field in telemetry (agent.py and boot_agent.py emit "windows": platform.platform())
-        win_field = telem.get("windows")
-        if win_field:
-            if isinstance(win_field, str) and ("win" in win_field.lower() or "10" in win_field or "11" in win_field):
-                return "windows"
-            elif bool(win_field):
-                return "windows"
+        # 2. "windows" field emitted by agent.py / boot_agent.py
+        if telem.get("windows"):
+            return "windows"
 
-        # 3. Check "platform" field
-        plat = telem.get("platform")
+        # 3. "platform" field
+        plat = self._match_os_label(telem.get("platform"))
         if plat:
-            val = str(plat).lower()
-            if "win" in val:
-                return "windows"
-            if "linux" in val:
-                return "linux"
+            return plat
 
         # 4. Check disk mountpoints or devices
         disks = telem.get("disks") or []
@@ -386,16 +385,11 @@ class MonitoringManager:
 
     def header_os_tag(self, telemetry=None) -> str:
         """Return adaptive custom emoji tag for OS in the header."""
-        os_type = self.get_os_type(telemetry)
-        if os_type == "windows":
-            eid = ICONS.get("windows") or EMOJI_OS_WINDOWS
-            return f'<tg-emoji emoji-id="{eid}">🪟</tg-emoji>'
-        elif os_type == "linux":
+        if self.get_os_type(telemetry) == "linux":
             eid = ICONS.get("linux") or EMOJI_OS_LINUX
             return f'<tg-emoji emoji-id="{eid}">🐧</tg-emoji>'
-        else:
-            eid = ICONS.get("pc") or EMOJI_HEADER_PC
-            return f'<tg-emoji emoji-id="{eid}">💻</tg-emoji>'
+        eid = ICONS.get("windows") or EMOJI_OS_WINDOWS
+        return f'<tg-emoji emoji-id="{eid}">🪟</tg-emoji>'
 
     def _format_offline_dashboard(self, pc_state) -> str:
         header = "⚪" if pc_state.state == "UNREACHABLE" else f'<tg-emoji emoji-id="{EMOJI_STATUS_INACTIVE}">🔴</tg-emoji>'

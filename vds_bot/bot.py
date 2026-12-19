@@ -20,13 +20,18 @@ import requests
 from core.command_auth import validate_hmac_configuration
 
 from .bot_state import (
+    ConsoleState,
+    PendingCommands,
+    PlayerCardState,
+    ShutdownState,
+    get_app_state_lock,
     init_app_runtime_state,
     load_app_state,
-    navigate_card,
     resolve_menu_view,
     sanitize_callback_for_log,
     save_app_state,
 )
+from .card_ownership import get_card_ownership, navigate_card
 from .console_service import ConsoleService
 from .instance_lock import AlreadyRunningError, ProcessInstanceLock
 from .monitoring import MonitoringManager
@@ -35,7 +40,7 @@ from .mqtt_gateway import MqttGateway
 from .physical_button import PhysicalButtonManager
 from .player_manager import PlayerManager
 from .power_flow import PowerFlowManager, PowerFlowStage
-from .power_scheduler import PowerScheduler, get_app_state_lock
+from .power_scheduler import PowerScheduler
 from .routers import (
     route_antigravity_callback,
     route_console_callback,
@@ -130,37 +135,21 @@ class PcControlBotApp:
     offset: int
     running: bool
     chosen_vpn: str
-    scheduled_shutdown_ts: Optional[float]
-    pending_shutdown_cmd_id: Optional[str]
-    pending_shutdown_started_at: Optional[float]
-    shutdown_acknowledged: bool
-    shutdown_offline_detected_at: Optional[float]
-    last_schedule_attempt_at: float
-    awaiting_shutdown_time_chat_id: Optional[int]
-    shutdown_candidate_ts: Optional[float]
+    shutdown: ShutdownState
+    player_state: PlayerCardState
+    console_state: ConsoleState
+    pending: PendingCommands
     last_dashboard_auto_refresh: float
     last_esp_status: Optional[str]
     last_auto_led_state: Optional[str]
     user_led_state: str
     user_led_color: str
     user_led_brightness: int
-    latest_media_state: dict[str, Any]
     latest_antigravity_data: Optional[dict[str, Any]]
     antigravity_id_hashes: dict[str, str]
-    console_active_chat_id: Optional[int]
-    console_target: str
-    console_shell: str
     current_menu_view: str
     active_main_menu_message_id: Optional[int]
     active_stealth_card: Any
-    pending_screenshots: dict[str, Any]
-    pending_console_cmds: dict[str, Any]
-    pending_telemetry_cmd_ids: dict[str, Any]
-    pending_telemetry_views: dict[str, Any]
-    pending_antigravity_cmd_ids: dict[str, Any]
-    pending_cmd_timestamps: dict[str, float]
-    pending_cmd_deadlines: dict[str, float]
-    pending_force_off: dict[str, Any]
     pending_card_leases: dict[str, Any]
     card_ownership: Any
     pending_activity_store: Any
@@ -255,6 +244,10 @@ class PcControlBotApp:
         app._init_runtime_state()
         for key, value in state_overrides.items():
             setattr(app, key, value)
+        if "card_ownership" not in state_overrides:
+            # Mirror initial menu overrides into CardOwnership without runtime compat-sync.
+            app.card_ownership = None
+            get_card_ownership(app)
         app._init_services()
         app._bind_dependency_callbacks()
         return app
@@ -271,9 +264,9 @@ class PcControlBotApp:
 
     def _bind_dependency_callbacks(self):
         def _is_shutting_down():
-            if not getattr(self, "pending_shutdown_cmd_id", None):
+            if not self.shutdown.pending_cmd_id:
                 return False
-            started_at = getattr(self, "pending_shutdown_started_at", None)
+            started_at = self.shutdown.pending_started_at
             if not started_at:
                 return False
             try:
@@ -377,7 +370,7 @@ class PcControlBotApp:
 
     def _main_menu_markup(self):
         pc_state = self.mqtt.health.evaluate_pc_state(self.monitoring.telemetry_age())
-        return self.ui.main_menu_markup(
+        return self.ui.templates.main_menu_markup(
             pc_state=pc_state,
             session=self.mqtt.system_session,
             system_status=self.mqtt.system_status,
@@ -386,7 +379,7 @@ class PcControlBotApp:
     def _power_menu_markup(self):
         pc_state = self.mqtt.health.evaluate_pc_state(self.monitoring.telemetry_age())
         stealth_active = bool(self.monitoring.latest_telemetry.get("stealth_mode")) if self.monitoring.latest_telemetry else False
-        return self.ui.power_menu_markup(
+        return self.ui.templates.power_menu_markup(
             pc_state=pc_state,
             session=self.mqtt.system_session,
             system_status=self.mqtt.system_status,
@@ -502,7 +495,7 @@ class PcControlBotApp:
             except Exception as exc:
                 LOG.debug("Could not delete business /player command message %s: %s", incoming_msg_id, exc)
 
-        media_state = getattr(self, "latest_media_state", None) or getattr(self.mqtt, "last_media_state", {})
+        media_state = self.player_state.latest_media or getattr(self.mqtt, "last_media_state", {})
         self.player.send_player_card(chat_id, media_state, business_connection_id=actual_conn_id)
         self.mqtt.send_media_command("refresh")
 
@@ -590,11 +583,6 @@ class PcControlBotApp:
             executor.shutdown(wait=False, cancel_futures=False)
             for t in list(getattr(executor, "_threads", [])):
                 t.join(timeout=2.5)
-        except TypeError:
-            try:
-                executor.shutdown(wait=False)
-            except Exception as exc:
-                LOG.debug("Executor shutdown failed: %s", exc)
         except Exception as exc:
             LOG.warning("Error shutting down executor: %s", exc)
 

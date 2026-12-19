@@ -19,7 +19,7 @@ def make_app():
     app.mqtt.system_status = "online"
     app.mqtt.desktop_status = "online"
     app.mqtt.esp_status = "online"
-    app.ui.back_button.return_value = [{"text": "Назад", "callback_data": "power_menu"}]
+    app.ui.templates.back_button.return_value = [{"text": "Назад", "callback_data": "power_menu"}]
     return app
 
 
@@ -74,7 +74,7 @@ def test_physical_diagnostic_publish_failure_clears_test_mode():
 
 def test_invalid_led_preset_never_reaches_console():
     app = make_app()
-    app.console_active_chat_id = 123
+    app.console_state.active_chat_id = 123
     route_message(app, {"chat": {"id": 123}, "from": {"id": 123}, "text": "подсветка неизвестная"})
     app.console.execute_console_command.assert_not_called()
     app.ui.send_message.assert_called_once()
@@ -100,7 +100,7 @@ def test_chart_send_failure_displays_error_with_history_navigation(monkeypatch):
 
 def test_heal_back_button_uses_view_from_normal_callback_entry():
     ui = MagicMock()
-    ui.back_button.side_effect = lambda target: [{"text": "Назад", "callback_data": target}]
+    ui.templates.back_button.side_effect = lambda target: [{"text": "Назад", "callback_data": target}]
     app = PcControlBotApp.create_for_tests(
         ui=ui,
         mqtt=MagicMock(desktop_status="online"),

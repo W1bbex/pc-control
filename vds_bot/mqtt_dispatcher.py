@@ -17,13 +17,8 @@ from .antigravity_ack import (
     store_antigravity_id_hashes,
 )
 from .auto_led import is_pc_online_for_auto_led, sync_auto_led
-from .bot_state import (
-    consume_pending_activity,
-    get_app_state_lock,
-    is_card_owner,
-    pop_card_lease,
-    send_card_guarded,
-)
+from .bot_state import get_app_state_lock
+from .card_ownership import is_card_owner, pop_card_lease, send_card_guarded
 from .mqtt_notifications import (
     format_activity_error_card,
     format_codex_diagnostic_text,
@@ -36,6 +31,7 @@ from .mqtt_notifications import (
     format_shutdown_command_timeout_text,
     format_stealth_exit_messages,
 )
+from .pending_activity import consume_pending_activity
 from .power_transitions import is_stale_graceful_shutdown, parse_graceful_shutdown_ts
 from .telegram_delivery import get_delivery
 from .tz import MOSCOW
@@ -207,7 +203,7 @@ class MqttDispatcher:
             pf.reset_flow()
 
         parsed_ts = parse_graceful_shutdown_ts(event_ts)
-        pending_started_at = getattr(app, "pending_shutdown_started_at", None)
+        pending_started_at = app.shutdown.pending_started_at
         started_val = (
             float(pending_started_at)
             if isinstance(pending_started_at, (int, float)) and not isinstance(pending_started_at, bool)
@@ -273,7 +269,7 @@ class MqttDispatcher:
             header_data, jpeg_bytes = unpack_screenshot_payload(data)
             cmd_id = header_data.get("id")
             with get_app_state_lock(app):
-                pending = getattr(app, "pending_screenshots", {}).pop(cmd_id, None)
+                pending = app.pending.screenshots.pop(cmd_id, None)
             if pending is None and cmd_id == getattr(app, "pending_screenshot_cmd_id", None):
                 pending = {"chat_id": target_user, "requested_at": time.time()}
             if pending is None:
@@ -294,7 +290,7 @@ class MqttDispatcher:
         app = self.app
         notify_antigravity_timeout(app, pending_ag, target_user, ag_lease=ag_lease)
         if pending_fo and isinstance(pending_fo, dict):
-            text, markup = format_force_off_timeout_card(app.ui.back_button)
+            text, markup = format_force_off_timeout_card(app.ui.templates.back_button)
             app.ui.send_message(
                 pending_fo.get("chat_id") or target_user,
                 text,
@@ -304,15 +300,15 @@ class MqttDispatcher:
 
     def _pop_timed_out_entries_locked(self, cmd_id):
         app = self.app
-        pending_screenshot = getattr(app, "pending_screenshots", {}).pop(cmd_id, None)
-        getattr(app, "pending_telemetry_cmd_ids", {}).pop(cmd_id, None)
-        getattr(app, "pending_cmd_timestamps", {}).pop(cmd_id, None)
-        getattr(app, "pending_cmd_deadlines", {}).pop(cmd_id, None)
-        pending_ag = getattr(app, "pending_antigravity_cmd_ids", {}).pop(cmd_id, None)
+        pending_screenshot = app.pending.screenshots.pop(cmd_id, None)
+        app.pending.telemetry_cmd_ids.pop(cmd_id, None)
+        app.pending.timestamps.pop(cmd_id, None)
+        app.pending.deadlines.pop(cmd_id, None)
+        pending_ag = app.pending.antigravity_cmd_ids.pop(cmd_id, None)
         ag_lease = pop_card_lease(app, cmd_id)
         ag_timeout_allowed = (ag_lease is None) or is_card_owner(app, ag_lease)
-        pending_fo = getattr(app, "pending_force_off", {}).pop(cmd_id, None)
-        pending_console = app.pending_console_cmds.pop(cmd_id, None) if hasattr(app, "pending_console_cmds") else None
+        pending_fo = app.pending.force_off.pop(cmd_id, None)
+        pending_console = app.console_state.pending_cmds.pop(cmd_id, None)
         return pending_screenshot, pending_ag, ag_lease, ag_timeout_allowed, pending_fo, pending_console
 
     def _notify_subsystem_timeouts(self, cmd_id, target_user) -> None:
@@ -341,7 +337,7 @@ class MqttDispatcher:
             app.ui.send_message(pending_screenshot["chat_id"], "❌ Desktop-агент не прислал скриншот за 35 секунд.")
         self._notify_timed_out_ag_and_force_off(pending_ag if ag_allowed else None, pending_fo, target_user, ag_lease=ag_lease)
 
-        pending_shutdown = getattr(app, "pending_shutdown_cmd_id", None)
+        pending_shutdown = app.shutdown.pending_cmd_id
         if cmd_id and pending_shutdown and cmd_id == pending_shutdown:
             app.ui.send_message(target_user, format_shutdown_command_timeout_text(), reply_markup=app._power_menu_markup())
             app.scheduler.clear_pending_shutdown()
@@ -390,18 +386,16 @@ class MqttDispatcher:
     def _handle_console_ack(self, cmd_id, data):
         app = self.app
         with get_app_state_lock(app):
-            pending_cmd = app.pending_console_cmds.pop(cmd_id, None) if hasattr(app, "pending_console_cmds") else None
+            pending_cmd = app.console_state.pending_cmds.pop(cmd_id, None)
             if not pending_cmd:
                 is_console_ack = (
                     (cmd_id and cmd_id.startswith("console-"))
                     or (isinstance(data, dict) and data.get("action") in ("cmd", "powershell", "execute_command"))
                 )
                 if is_console_ack:
-                    if not hasattr(app, "early_console_acks"):
-                        app.early_console_acks = {}
-                    while len(app.early_console_acks) >= 100:
-                        app.early_console_acks.pop(next(iter(app.early_console_acks)), None)
-                    app.early_console_acks[cmd_id] = data
+                    while len(app.console_state.early_acks) >= 100:
+                        app.console_state.early_acks.pop(next(iter(app.console_state.early_acks)), None)
+                    app.console_state.early_acks[cmd_id] = data
         if not pending_cmd:
             return
         delivery = get_delivery(app.ui)
@@ -412,11 +406,11 @@ class MqttDispatcher:
 
     def _handle_shutdown_ack(self, cmd_id, result, target_user, ack_data=None):
         app = self.app
-        pending_shutdown = getattr(app, "pending_shutdown_cmd_id", None)
+        pending_shutdown = app.shutdown.pending_cmd_id
         if not (cmd_id and pending_shutdown and cmd_id == pending_shutdown):
             return
         if result == "executed":
-            app.shutdown_acknowledged = True
+            app.shutdown.acknowledged = True
             app.save_state()
             app.ui.send_message(target_user, format_shutdown_ack_accepted_text())
         elif result not in {"progress", "duplicate_ignored"}:
@@ -471,11 +465,11 @@ class MqttDispatcher:
     def _handle_telemetry_ack(self, cmd_id, result, ack_data, target_user):
         app = self.app
         with get_app_state_lock(app):
-            target = getattr(app, "pending_telemetry_cmd_ids", {}).pop(cmd_id, None)
+            target = app.pending.telemetry_cmd_ids.pop(cmd_id, None)
             if target is not None:
-                view_info = getattr(app, "pending_telemetry_views", {}).pop(cmd_id, None)
+                view_info = app.pending.telemetry_views.pop(cmd_id, None)
                 lease = pop_card_lease(app, cmd_id)
-                getattr(app, "pending_cmd_timestamps", {}).pop(cmd_id, None)
+                app.pending.timestamps.pop(cmd_id, None)
                 same_screen = is_card_owner(app, lease) if lease is not None else _is_legacy_telemetry_screen_active(app, target, view_info)
             else:
                 lease = None
@@ -493,7 +487,7 @@ class MqttDispatcher:
                     app.monitoring.dashboard_text(),
                     lease=lease,
                     lock=get_app_state_lock(app),
-                    reply_markup=app.ui.monitoring_menu_markup(),
+                    reply_markup=app.ui.templates.monitoring_menu_markup(),
                     message_id=req_msg_id,
                 )
 
@@ -508,8 +502,7 @@ class MqttDispatcher:
         if not cmd_id or result == "progress":
             return
         with get_app_state_lock(app):
-            pending_fo_map = getattr(app, "pending_force_off", None)
-            pending = pending_fo_map.pop(cmd_id, None) if isinstance(pending_fo_map, dict) else None
+            pending = app.pending.force_off.pop(cmd_id, None)
         if not pending or not isinstance(pending, dict):
             return
 
@@ -520,12 +513,12 @@ class MqttDispatcher:
                 app.mqtt.publish_esp_action("LED_OFF")
             if hasattr(app, "power_flow"):
                 app.power_flow.reset_flow()
-        text, markup = format_force_off_ack_card(result, app.ui.back_button)
+        text, markup = format_force_off_ack_card(result, app.ui.templates.back_button)
         app.ui.send_message(fo_chat, text, reply_markup=markup, message_id=fo_msg)
 
     def _handle_media_status(self, _event_type, data, _target_user):
         app = self.app
-        app.latest_media_state = data
+        app.player_state.latest_media = data
         app.player.handle_media_status_event(data)
         app.player.update_dashboard_on_media(data)
 
@@ -558,7 +551,7 @@ class MqttDispatcher:
                 app.ui.send_message(
                     chat_id,
                     active_card_text,
-                    reply_markup=app.ui.stealth_menu_markup(active=False),
+                    reply_markup=app.ui.templates.stealth_menu_markup(active=False),
                     message_id=msg_id,
                 )
             except Exception as err:
@@ -570,7 +563,7 @@ class MqttDispatcher:
             return
 
         try:
-            app.ui.send_message(app.allowed_user_id, standalone_text, reply_markup=app.ui.stealth_menu_markup(active=False))
+            app.ui.send_message(app.allowed_user_id, standalone_text, reply_markup=app.ui.templates.stealth_menu_markup(active=False))
         except Exception as err:
             LOG.warning("Failed sending stealth exit notification: %s", err)
 
@@ -594,10 +587,10 @@ class MqttDispatcher:
         app_lock = get_app_state_lock(app)
         error = data.get("error")
         if error:
-            text, markup = format_activity_error_card(date_str, error, app.ui.back_button)
+            text, markup = format_activity_error_card(date_str, error, app.ui.templates.back_button)
         else:
-            text = app.ui.activity_card_text(data.get("result", []), date_str)
-            markup = {"inline_keyboard": [app.ui.back_button("menu")]}
+            text = app.ui.templates.activity_card_text(data.get("result", []), date_str)
+            markup = {"inline_keyboard": [app.ui.templates.back_button("menu")]}
         send_card_guarded(
             app,
             entry.chat_id,
