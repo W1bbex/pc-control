@@ -22,7 +22,7 @@ from core.agent_common import (
 )
 from core.command_auth import validate_hmac_configuration
 from core.mqtt_fallback import MqttClientWithIpFallback, patch_paho_sockpair
-from core.runtime_config import load_json_config_file
+from core.runtime_config import get_env, load_json_config_file
 from system.action_dispatcher import ActionDispatcher
 from system.command_history import (
     MAX_COMMAND_ID_LENGTH,
@@ -89,24 +89,24 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
                 self.config[key] = sec
             return sec
 
-        mqtt_host = os.getenv("MQTT_HOST")
+        mqtt_host = get_env("MQTT_HOST")
         if mqtt_host:
             _ensure_section("mqtt")["host"] = mqtt_host
-        mqtt_port_env = os.getenv("MQTT_PORT")
+        mqtt_port_env = get_env("MQTT_PORT")
         if mqtt_port_env is not None and mqtt_port_env.strip():
             raw_port = mqtt_port_env.strip()
             parsed_port = int(raw_port) if (raw_port.isascii() and raw_port.isdigit() and 1 <= int(raw_port) <= 65535) else raw_port
             _ensure_section("mqtt")["port"] = parsed_port
-        mqtt_fallback_ip = os.getenv("MQTT_FALLBACK_IP")
+        mqtt_fallback_ip = get_env("MQTT_FALLBACK_IP")
         if mqtt_fallback_ip:
             _ensure_section("mqtt")["fallback_ip"] = mqtt_fallback_ip
-        mqtt_user = os.getenv("MQTT_USERNAME")
+        mqtt_user = get_env("MQTT_USERNAME")
         if mqtt_user:
             _ensure_section("mqtt")["username"] = mqtt_user
-        mqtt_pw = os.getenv("MQTT_PASSWORD")
+        mqtt_pw = get_env("MQTT_PASSWORD")
         if mqtt_pw:
             _ensure_section("mqtt")["password"] = mqtt_pw
-        win_pw = os.getenv("WINDOWS_PASSWORD")
+        win_pw = get_env("WINDOWS_PASSWORD")
         if win_pw:
             _ensure_section("unlock")["password"] = win_pw
 

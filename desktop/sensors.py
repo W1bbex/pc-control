@@ -2,13 +2,13 @@
 
 import json
 import logging
-import os
 import subprocess
 import threading
 import time
 from pathlib import Path
 from typing import Any
 
+from core.runtime_config import get_env
 from desktop.constants import BASE_DIR
 
 LOG = logging.getLogger("pc-control-agent")
@@ -17,9 +17,9 @@ LOG = logging.getLogger("pc-control-agent")
 class SensorHelper:
     def __init__(self, executable: Path):
         self.executable = executable
-        self.process = None
+        self.process: subprocess.Popen[str] | None = None
         self.latest: list[dict[str, Any]] = []
-        self.latest_updated_at = None
+        self.latest_updated_at: float | None = None
         self._exit_logged = False
         self.lock = threading.Lock()
 
@@ -56,7 +56,10 @@ class SensorHelper:
 
     def _read_stdout(self):
         try:
-            for line in self.process.stdout:
+            proc = self.process
+            if proc is None or proc.stdout is None:
+                return
+            for line in proc.stdout:
                 try:
                     sensors = json.loads(line)
                     if isinstance(sensors, list):
@@ -70,7 +73,10 @@ class SensorHelper:
 
     def _read_stderr(self):
         try:
-            for line in self.process.stderr:
+            proc = self.process
+            if proc is None or proc.stderr is None:
+                return
+            for line in proc.stderr:
                 LOG.warning("Sensor helper: %s", line.rstrip())
         except (ValueError, OSError):
             pass
@@ -81,7 +87,7 @@ class SensorHelper:
             self.executable.parent / "admin-sensors.json",
             BASE_DIR / "hardware" / "admin-sensors.json",
         ]
-        program_data = os.environ.get("PROGRAMDATA") or os.environ.get("ALLUSERSPROFILE")
+        program_data = get_env("PROGRAMDATA") or get_env("ALLUSERSPROFILE")
         if program_data:
             candidates.append(Path(program_data) / "PCControl" / "admin-sensors.json")
         existing = []

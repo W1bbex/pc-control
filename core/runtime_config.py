@@ -6,7 +6,7 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any
 
 import psutil
 
@@ -33,6 +33,12 @@ PROTECTED_PROCESSES = {
     "svchost.exe",
     "spoolsv.exe",
 }
+
+
+def get_env(name: str, default: str = "") -> str:
+    """Return environment variable value or default when unset."""
+    val = os.environ.get(name)
+    return val if val is not None else default
 
 
 def load_env_file(path: Path) -> None:
@@ -70,7 +76,7 @@ _ENV_LOCK = threading.Lock()
 _ENV_LOADED = False
 
 
-def ensure_env_loaded(path: Optional[Path] = None) -> bool:
+def ensure_env_loaded(path: Path | None = None) -> bool:
     """Load .env once on demand without triggering filesystem I/O at import time."""
     global _ENV_LOADED
     if path is not None:
@@ -84,7 +90,7 @@ def ensure_env_loaded(path: Optional[Path] = None) -> bool:
         return True
 
 
-def load_json_config_file(path: Path) -> Dict[str, Any]:
+def load_json_config_file(path: Path) -> dict[str, Any]:
     """Load a JSON object configuration file accepting optional UTF-8 BOM."""
     try:
         text = path.read_text(encoding="utf-8-sig")
@@ -125,10 +131,10 @@ _SENSITIVE_CHILD_ENV_KEYS = frozenset({
 })
 
 
-def sanitized_child_env(base_env: Any = None) -> Dict[str, str]:
+def sanitized_child_env(base_env: Any = None) -> dict[str, str]:
     """Return a copy of process environment stripped of pc-control credentials and secrets."""
     source = os.environ if base_env is None else base_env
-    cleaned: Dict[str, str] = {}
+    cleaned: dict[str, str] = {}
     for key, val in source.items():
         upper = str(key).upper()
         if upper in _SENSITIVE_CHILD_ENV_KEYS or upper.endswith(("_SECRET", "_TOKEN", "_PASSWORD", "_HMAC_KEY")):
@@ -193,7 +199,7 @@ def get_real_boot_time() -> float:
 
 
 _BOOT_TIME_LOCK = threading.Lock()
-_CACHED_BOOT_TIME: Optional[float] = None
+_CACHED_BOOT_TIME: float | None = None
 
 
 def get_cached_boot_time() -> float:

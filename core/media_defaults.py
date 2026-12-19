@@ -4,19 +4,19 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import threading
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Dict, Mapping, Optional, Tuple
+from typing import Any
 
-from core.runtime_config import ensure_env_loaded
+from core.runtime_config import ensure_env_loaded, get_env
 
 LOG = logging.getLogger("media_manager")
 
 _UI_ICONS_LOCK = threading.Lock()
-_UI_ICONS_CACHE: Optional[Dict[str, str]] = None
+_UI_ICONS_CACHE: dict[str, str] | None = None
 
-_DEFAULT_UI_ICONS: Dict[str, Tuple[str, str]] = {
+_DEFAULT_UI_ICONS: dict[str, tuple[str, str]] = {
     "btn_play": ("play", "5330015871299527534"),
     "btn_pause": ("pause", "5330570905628222348"),
     "btn_next": ("next", "5330255053733276330"),
@@ -39,7 +39,7 @@ def load_config_data(config_path: Path) -> dict:
     if not config_path.exists():
         return {}
     try:
-        with open(config_path, "r", encoding="utf-8") as f:
+        with open(config_path, encoding="utf-8") as f:
             data = json.load(f)
             return data if isinstance(data, dict) else {}
     except (OSError, ValueError) as exc:
@@ -55,7 +55,7 @@ def load_canonical_icons() -> dict:
     ):
         if candidate.exists():
             try:
-                with open(candidate, "r", encoding="utf-8") as f:
+                with open(candidate, encoding="utf-8") as f:
                     data = json.load(f)
                     return data if isinstance(data, dict) else {}
             except (OSError, ValueError) as exc:
@@ -63,7 +63,7 @@ def load_canonical_icons() -> dict:
     return {}
 
 
-def get_ui_icons() -> Dict[str, str]:
+def get_ui_icons() -> dict[str, str]:
     """Lazily load canonical media UI emoji icons without file I/O at import time."""
     global _UI_ICONS_CACHE
     with _UI_ICONS_LOCK:
@@ -79,39 +79,39 @@ def get_ui_icons() -> Dict[str, str]:
         return dict(_UI_ICONS_CACHE)
 
 
-def resolve_media_defaults(config_path: Path, overrides: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+def resolve_media_defaults(config_path: Path, overrides: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Load environment and config defaults lazily during MediaManager initialization."""
     ensure_env_loaded()
     cfg = load_config_data(config_path)
     ov = overrides or {}
     raw_tg = cfg.get("telegram")
-    tg_cfg: Dict[str, Any] = raw_tg if isinstance(raw_tg, dict) else {}
+    tg_cfg: dict[str, Any] = raw_tg if isinstance(raw_tg, dict) else {}
     raw_ym = cfg.get("yandex_music")
-    ym_cfg: Dict[str, Any] = raw_ym if isinstance(raw_ym, dict) else {}
+    ym_cfg: dict[str, Any] = raw_ym if isinstance(raw_ym, dict) else {}
 
     default_token = (
         ov.get("DEFAULT_TOKEN")
-        or os.getenv("TELEGRAM_BOT_TOKEN")
+        or get_env("TELEGRAM_BOT_TOKEN")
         or tg_cfg.get("token")
         or tg_cfg.get("bot_token")
         or ""
     )
     default_user_id = ov.get("DEFAULT_USER_ID")
     if default_user_id is None:
-        raw_tg_uid = os.getenv("TELEGRAM_USER_ID")
+        raw_tg_uid: Any = get_env("TELEGRAM_USER_ID")
         if raw_tg_uid in (None, ""):
             raw_tg_uid = tg_cfg.get("user_id")
         default_user_id = 0 if raw_tg_uid in (None, "") else raw_tg_uid
 
     yandex_token = (
         ov.get("YANDEX_TOKEN")
-        or os.getenv("YANDEX_MUSIC_TOKEN")
+        or get_env("YANDEX_MUSIC_TOKEN")
         or ym_cfg.get("token")
         or ""
     )
     yandex_uid = ov.get("YANDEX_UID")
     if yandex_uid is None:
-        raw_ym_uid = os.getenv("YANDEX_MUSIC_UID")
+        raw_ym_uid: Any = get_env("YANDEX_MUSIC_UID")
         if raw_ym_uid in (None, ""):
             raw_ym_uid = ym_cfg.get("uid")
         yandex_uid = 0 if raw_ym_uid in (None, "") else raw_ym_uid

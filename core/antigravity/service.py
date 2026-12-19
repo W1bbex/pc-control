@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import sqlite3
 import time
+from collections.abc import Callable
 from dataclasses import asdict, replace
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from core.antigravity.bg_worker import BackgroundQuotaWorker
 from core.antigravity.db_reader import get_default_accounts_db_path, load_accounts
@@ -45,6 +45,7 @@ from core.antigravity.win_cred import (
 from core.antigravity.writers import detect_current_accounts
 from core.antigravity.writers import switch_account as writer_switch_account
 from core.private_files import write_private_json
+from core.runtime_config import get_env
 
 LOG = logging.getLogger("pc-control.antigravity")
 
@@ -127,7 +128,7 @@ class AntigravityService:
         return accounts, skipped
 
     def start(self) -> None:
-        if os.environ.get("AG_DISABLE_BG_WORKER") == "1":
+        if get_env("AG_DISABLE_BG_WORKER") == "1":
             return
         self.worker.start()
 
@@ -308,7 +309,7 @@ class AntigravityService:
         if isinstance(target, str) and target.strip().lower() in _VALID_TARGETS:
             eff_target = target.strip().lower()  # type: ignore[assignment]
         elif self._settings.default_target in _VALID_TARGETS:
-            eff_target = self._settings.default_target  # type: ignore[assignment]
+            eff_target = self._settings.default_target
         else:
             eff_target = "all"
 

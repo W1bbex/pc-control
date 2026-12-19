@@ -6,10 +6,9 @@ import json
 import os
 import secrets
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import Callable
 
 from core.antigravity.models import AccountRecord, TokenData
 from core.antigravity.oauth_refresh import refresh_access_token
@@ -26,6 +25,7 @@ from core.antigravity.win_cred import (
     write_windows_credential,
 )
 from core.atomic_files import write_bytes_atomic
+from core.runtime_config import get_env
 
 
 def write_file_atomically(path: Path, data: str | bytes) -> None:
@@ -36,7 +36,7 @@ def write_file_atomically(path: Path, data: str | bytes) -> None:
 
 def get_ide_state_db_path(appdata: Path | None = None) -> Path:
     if appdata is None:
-        env_appdata = os.environ.get("APPDATA")
+        env_appdata = get_env("APPDATA")
         base = Path(env_appdata) if env_appdata else (Path.home() / "AppData" / "Roaming")
     else:
         base = Path(appdata)
@@ -79,7 +79,7 @@ def touch_unified_session_marker(home: Path | None = None) -> Path:
 def get_native_tokens_path(home: Path | None = None) -> Path:
     if home is not None:
         return Path(home) / ".open-ag-local" / "native_tokens.json"
-    override = os.environ.get("AG_NATIVE_TOKENS_PATH", "").strip()
+    override = get_env("AG_NATIVE_TOKENS_PATH", "").strip()
     if override:
         return Path(override)
     return Path.home() / ".open-ag-local" / "native_tokens.json"
@@ -190,7 +190,7 @@ def write_vault_credentials(
     can_persist_store = (
         home is not None
         or (write_unified_cred is None and write_cred is write_windows_credential)
-        or bool(os.environ.get("AG_NATIVE_TOKENS_PATH", "").strip())
+        or bool(get_env("AG_NATIVE_TOKENS_PATH", "").strip())
     )
     writer_id = secrets.token_urlsafe(32)
     native_tok = get_native_account_token(account.email, home=home) if can_persist_store else None

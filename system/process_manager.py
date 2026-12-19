@@ -11,6 +11,7 @@ from core.process_utils import (
 from core.process_utils import (
     kill_process_by_pid as kill_process_pid,
 )
+from core.runtime_config import get_env
 from system.constants import LOG, PROTECTED_PROCESSES
 
 
@@ -59,7 +60,7 @@ class ProcessManagerMixin:
 
     def _ensure_hosts_mapping(self):
         try:
-            target_ip = os.getenv("API_HOSTS_IP", self.config.get("api_hosts_ip", "")).strip()
+            target_ip = get_env("API_HOSTS_IP", self.config.get("api_hosts_ip", "")).strip()
             if not target_ip:
                 return
             try:
@@ -67,15 +68,15 @@ class ProcessManagerMixin:
             except ValueError:
                 LOG.warning("Ignoring invalid API_HOSTS_IP value: %r", target_ip)
                 return
-            sys_root = os.environ.get("SystemRoot", r"C:\Windows")
+            sys_root = get_env("SystemRoot", r"C:\Windows")
             hosts_path = Path(sys_root) / "System32" / "drivers" / "etc" / "hosts"
             if not hosts_path.exists():
                 return
             raw_bytes = hosts_path.read_bytes()
             target_domain = (
-                os.getenv("API_HOSTS_DOMAIN")
+                get_env("API_HOSTS_DOMAIN")
                 or self.config.get("api_hosts_domain")
-                or os.getenv("MQTT_HOST")
+                or get_env("MQTT_HOST")
                 or self.config.get("mqtt", {}).get("host", "")
             ).strip()
             if not target_domain or target_domain == "mqtt.example.com" or any(ch.isspace() for ch in target_domain):
@@ -105,16 +106,16 @@ class ProcessManagerMixin:
                         else:
                             comment_suffix_bytes = b" # pc-control direct" if len(parts) == 2 else b""
                         if len(parts) == 2:
-                            raw_lines[i] = f"{target_ip} {target_domain}".encode("utf-8") + comment_suffix_bytes
+                            raw_lines[i] = f"{target_ip} {target_domain}".encode() + comment_suffix_bytes
                         else:
                             remaining_aliases = [alias for alias in parts[1:] if alias.lower() != target_domain_l]
-                            raw_lines[i] = f"{parts[0]} {' '.join(remaining_aliases)}".encode("utf-8") + comment_suffix_bytes
-                            raw_lines.append(f"{target_ip} {target_domain} # pc-control direct".encode("utf-8"))
+                            raw_lines[i] = f"{parts[0]} {' '.join(remaining_aliases)}".encode() + comment_suffix_bytes
+                            raw_lines.append(f"{target_ip} {target_domain} # pc-control direct".encode())
                         updated = True
                     break
 
             if not found:
-                raw_lines.append(f"{target_ip} {target_domain} # pc-control direct".encode("utf-8"))
+                raw_lines.append(f"{target_ip} {target_domain} # pc-control direct".encode())
                 updated = True
 
             if updated:

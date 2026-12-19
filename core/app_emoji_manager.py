@@ -3,12 +3,13 @@ import logging
 import os
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any
 
 import requests
 
-_extract_icon: Optional[Callable[..., Any]] = None
+_extract_icon: Callable[..., Any] | None = None
 try:
     from .icon_extractor import extract_app_icon_png as _extract_icon
 except (ImportError, AttributeError, OSError):
@@ -16,10 +17,10 @@ except (ImportError, AttributeError, OSError):
         from icon_extractor import extract_app_icon_png as _extract_icon  # type: ignore[no-redef]
     except (ImportError, AttributeError, OSError):
         _extract_icon = None
-extract_app_icon_png: Optional[Callable[..., Any]] = _extract_icon
+extract_app_icon_png: Callable[..., Any] | None = _extract_icon
 
 from core.atomic_files import write_json_atomic
-from core.runtime_config import ensure_env_loaded
+from core.runtime_config import ensure_env_loaded, get_env
 
 LOG = logging.getLogger("app_emoji_manager")
 
@@ -34,17 +35,17 @@ def _resolve_emoji_defaults():
     ensure_env_loaded()
     token = globals().get("DEFAULT_TOKEN")
     if token is None:
-        token = os.getenv("TELEGRAM_BOT_TOKEN", "")
+        token = get_env("TELEGRAM_BOT_TOKEN", "")
     user_id = globals().get("DEFAULT_USER_ID")
     if user_id is None:
-        def_tg_uid = os.getenv("TELEGRAM_USER_ID", "0")
+        def_tg_uid = get_env("TELEGRAM_USER_ID", "0")
         try:
             user_id = int(def_tg_uid) if def_tg_uid else 0
         except (ValueError, TypeError):
             user_id = 0
     pack_name = globals().get("DEFAULT_PACK_NAME")
     if pack_name is None:
-        pack_name = os.getenv("TELEGRAM_APPS_EMOJI_PACK", "pc_apps_pack")
+        pack_name = get_env("TELEGRAM_APPS_EMOJI_PACK", "pc_apps_pack")
     return token, user_id, pack_name
 
 
@@ -139,7 +140,7 @@ class AppEmojiManager:
     def _load_cache(self):
         if CACHE_FILE.exists():
             try:
-                with open(CACHE_FILE, "r", encoding="utf-8") as f:
+                with open(CACHE_FILE, encoding="utf-8") as f:
                     loaded = json.load(f)
                     return loaded if isinstance(loaded, dict) else {}
             except Exception as e:

@@ -10,12 +10,13 @@ from dataclasses import replace
 from pathlib import Path
 
 from core.antigravity.models import AccountRecord, QuotaBucket, QuotaSummary
+from core.runtime_config import get_env
 
 LOG = logging.getLogger("pc-control-agent.antigravity.quota_cache")
 
 
 def get_quota_cache_path() -> Path:
-    override = os.environ.get("AG_QUOTA_CACHE", "").strip()
+    override = get_env("AG_QUOTA_CACHE", "").strip()
     if override:
         return Path(override)
     return Path.home() / ".open-ag-local" / "quota_cache.json"

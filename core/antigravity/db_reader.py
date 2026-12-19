@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
 from datetime import datetime
 from pathlib import Path
@@ -13,12 +12,13 @@ from core.antigravity.models import (
     TokenData,
     normalize_expiry_timestamp,
 )
+from core.runtime_config import get_env
 
 
 def get_default_accounts_db_path() -> Path:
     """Return the Antigravity Manager cloud_accounts.db path."""
     for env_key in ("AG_ACCOUNTS_DB", "ANTIGRAVITY_CLOUD_DB"):
-        override = os.environ.get(env_key, "").strip()
+        override = get_env(env_key, "").strip()
         if override:
             return Path(override)
     return Path.home() / ".antigravity-agent" / "cloud_accounts.db"

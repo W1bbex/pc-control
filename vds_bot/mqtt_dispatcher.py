@@ -6,7 +6,6 @@ Processes incoming telemetry, screenshot frames, action ACKs, and hardware event
 
 import json
 import logging
-import os
 import threading
 import time
 from datetime import datetime
@@ -19,6 +18,7 @@ from .antigravity_ack import (
 from .auto_led import is_pc_online_for_auto_led, sync_auto_led
 from .bot_state import get_app_state_lock
 from .card_ownership import is_card_owner, pop_card_lease, send_card_guarded
+from .config import get_env
 from .mqtt_notifications import (
     format_activity_error_card,
     format_codex_diagnostic_text,
@@ -37,7 +37,7 @@ from .telegram_delivery import get_delivery
 from .tz import MOSCOW
 
 LOG = logging.getLogger("pc-control-bot.mqtt_dispatcher")
-ALLOWED_USER_ID = int(os.environ.get("TELEGRAM_ALLOWED_USER_ID") or 0)
+ALLOWED_USER_ID = int(get_env("TELEGRAM_ALLOWED_USER_ID") or 0)
 
 
 def unpack_screenshot_payload(payload):

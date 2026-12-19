@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import time
 import urllib.error
 import urllib.parse
@@ -9,11 +8,11 @@ import urllib.request
 from dataclasses import replace
 
 from core.antigravity.models import TokenData
-from core.runtime_config import ensure_env_loaded
+from core.runtime_config import ensure_env_loaded, get_env
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"
-DEFAULT_CLIENT_ID = os.getenv("ANTIGRAVITY_CLIENT_ID", "")
-DEFAULT_CLIENT_SECRET = os.getenv("ANTIGRAVITY_CLIENT_SECRET", "")
+DEFAULT_CLIENT_ID = get_env("ANTIGRAVITY_CLIENT_ID", "")
+DEFAULT_CLIENT_SECRET = get_env("ANTIGRAVITY_CLIENT_SECRET", "")
 
 
 def resolve_oauth_credentials(
@@ -25,12 +24,12 @@ def resolve_oauth_credentials(
     client_id = (
         default_client_id
         if default_client_id is not None
-        else (DEFAULT_CLIENT_ID or os.getenv("ANTIGRAVITY_CLIENT_ID", ""))
+        else (DEFAULT_CLIENT_ID or get_env("ANTIGRAVITY_CLIENT_ID", ""))
     ).strip()
     client_secret = (
         default_client_secret
         if default_client_secret is not None
-        else (DEFAULT_CLIENT_SECRET or os.getenv("ANTIGRAVITY_CLIENT_SECRET", ""))
+        else (DEFAULT_CLIENT_SECRET or get_env("ANTIGRAVITY_CLIENT_SECRET", ""))
     ).strip()
     return client_id, client_secret
 

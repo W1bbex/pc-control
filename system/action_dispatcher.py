@@ -1,4 +1,3 @@
-import os
 import shutil
 import subprocess
 import sys
@@ -7,6 +6,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from core.agent_common import execute_common_agent_action, suspend_windows_system
+from core.runtime_config import get_env
 from system.constants import BASE_DIR, LOG
 from system.session_manager import (
     active_console_session,
@@ -211,7 +211,7 @@ class ActionDispatcher:
             kill_process_fn=lambda name: self.kill_process(name),
             kill_pid_fn=lambda pid: self.kill_process_by_pid(pid),
             restart_service_fn=lambda svc: self.restart_service(svc),
-            default_cwd=os.environ.get("USERPROFILE") or "C:\\",
+            default_cwd=get_env("USERPROFILE") or "C:\\",
             popen_fn=subprocess.Popen,
             sleep_fn=time.sleep,
             suspend_fn=suspend_windows_system,

@@ -3,7 +3,6 @@
 import concurrent.futures
 import ctypes
 import logging
-import os
 import subprocess
 import time
 from ctypes import wintypes
@@ -16,6 +15,7 @@ from core.agent_common import (
     submit_command_with_deadline,
     suspend_windows_system,
 )
+from core.runtime_config import get_env
 from desktop.codex_launch import diagnose_codex_launch
 from desktop.constants import BASE_DIR, TOPIC_COMMAND
 
@@ -77,7 +77,7 @@ class ActionDispatcherMixin:
             kill_process_fn=lambda name: self.kill_process(name),
             kill_pid_fn=lambda pid: self.kill_process_by_pid(pid),
             restart_service_fn=lambda svc: self.restart_service(svc),
-            default_cwd=os.environ.get("USERPROFILE") or "C:\\",
+            default_cwd=get_env("USERPROFILE") or "C:\\",
             shutdown_comment="PC CONTROL: удалённое выключение",
             restart_comment="PC CONTROL: удалённая перезагрузка",
             popen_fn=subprocess.Popen,

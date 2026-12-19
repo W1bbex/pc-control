@@ -8,6 +8,8 @@ import time
 
 import psutil
 
+from core.runtime_config import get_env
+
 LOG = logging.getLogger("pc-control-agent")
 _launch_lock = threading.Lock()
 _PACKAGE_APP_ID = "OpenAI.Codex_2p2nqsd0c76g0!App"
@@ -36,7 +38,7 @@ def diagnose_codex_launch(variant, alias, has_visible_window, timeout=15, allow_
         alias = os.path.expandvars(alias) if alias else ""
         if variant in {"1", "2"} and not os.path.isfile(alias):
             raise FileNotFoundError("Codex application alias is unavailable")
-        explorer = os.path.join(os.environ.get("WINDIR", ""), "explorer.exe")
+        explorer = os.path.join(get_env("WINDIR", ""), "explorer.exe")
         commands = {
             "1": [alias],
             "2": [explorer, alias],
@@ -61,7 +63,7 @@ def diagnose_codex_launch(variant, alias, has_visible_window, timeout=15, allow_
             if window:
                 if window != last_window:
                     visible_since = time.monotonic()
-                elif time.monotonic() - visible_since >= 2:
+                elif visible_since is not None and time.monotonic() - visible_since >= 2:
                     LOG.info("Codex diagnostic variant %s: visible window, pids=%s", variant, pids)
                     return {"codex_diagnostic": True, "variant": variant, "state": "window_visible", "pids": pids}
             else:

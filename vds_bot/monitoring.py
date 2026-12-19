@@ -5,15 +5,15 @@
 import html
 import logging
 import math
-import os
 import queue
 import threading
 import time
 from pathlib import Path
 
+from .config import get_env
 from .history import TelemetryHistory
 
-HISTORY_DB_PATH = Path(os.environ.get("TELEMETRY_HISTORY_DB_PATH", "/var/lib/pc-control-bot/telemetry_history.db"))
+HISTORY_DB_PATH = Path(get_env("TELEMETRY_HISTORY_DB_PATH", "/var/lib/pc-control-bot/telemetry_history.db"))
 
 LOG = logging.getLogger("pc-control-bot.monitoring")
 
@@ -25,7 +25,7 @@ def _load_icons():
     ]:
         if p.exists():
             try:
-                with open(p, "r", encoding="utf-8") as f:
+                with open(p, encoding="utf-8") as f:
                     return json.load(f)
             except (OSError, json.JSONDecodeError, ValueError) as exc:
                 LOG.debug("Could not load emoji icons from %s: %s", p, exc)

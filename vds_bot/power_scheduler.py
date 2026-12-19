@@ -3,12 +3,12 @@
 
 import logging
 import math
-import os
 import time
 from datetime import datetime
 
 from .auto_led import is_pc_online_for_auto_led, sync_auto_led
 from .bot_state import get_app_state_lock
+from .config import get_env
 from .dashboard_refresher import (
     check_dashboard_auto_refresh as _check_dashboard_auto_refresh,
 )
@@ -31,7 +31,7 @@ from .power_ui import (
 from .tz import MOSCOW
 
 LOG = logging.getLogger("pc-control-bot.scheduler")
-ALLOWED_USER_ID = int(os.environ.get("TELEGRAM_ALLOWED_USER_ID") or 0)
+ALLOWED_USER_ID = int(get_env("TELEGRAM_ALLOWED_USER_ID") or 0)
 SHUTDOWN_CONFIRM_TIMEOUT_SECONDS = 120
 
 __all__ = [

@@ -6,6 +6,8 @@ import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from core.runtime_config import get_env
+
 REFRESH_INTERVAL_PRESETS: tuple[int, ...] = (2, 5, 10, 15)
 WARMUP_SCOPES: tuple[str, ...] = ("both", "5h", "weekly")
 EMAIL_DISPLAY_MODES: tuple[str, ...] = ("full", "masked", "name")
@@ -28,7 +30,7 @@ class AppSettings:
 
 
 def get_settings_path() -> Path:
-    override = os.environ.get("AG_SETTINGS_PATH", "").strip()
+    override = get_env("AG_SETTINGS_PATH", "").strip()
     if override:
         return Path(override)
     return Path.home() / ".open-ag-local" / "settings.json"

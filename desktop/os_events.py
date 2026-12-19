@@ -16,11 +16,14 @@ import logging
 import os
 import sys
 import threading
+from collections.abc import Callable
 from ctypes import wintypes
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any
 
 import psutil
 from PIL import ImageGrab
+
+from core.runtime_config import get_env
 
 LOG = logging.getLogger("pc-control.desktop.os_events")
 
@@ -30,7 +33,7 @@ TELEGRAM_CLIENTS = ("telegram", "ayugram", "kotatogram", "64gram", "unigram")
 def capture_desktop_screenshot(
     command_id: str,
     max_payload_bytes: int = 950_000,
-) -> Tuple[bytes, Dict[str, Any]]:
+) -> tuple[bytes, dict[str, Any]]:
     """Captures desktop screenshot across all monitors and packs it into MQTT payload.
 
     Returns:
@@ -157,7 +160,7 @@ def _ensure_win32_signatures():
             LOG.debug("Could not initialize Win32 ctypes signatures: %s", e)
 
 
-def resolve_hwnd_app_info(hwnd: int) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+def resolve_hwnd_app_info(hwnd: int) -> tuple[str | None, str | None, str | None]:
     """Inspects a Windows HWND and returns (exe_path, exe_name, window_title)."""
     if not hwnd or sys.platform != "win32":
         return None, None, None
@@ -202,7 +205,7 @@ def resolve_hwnd_app_info(hwnd: int) -> Tuple[Optional[str], Optional[str], Opti
     return exe_path, exe_name, title
 
 
-def get_window_title(hwnd: int) -> Optional[str]:
+def get_window_title(hwnd: int) -> str | None:
     """Retrieves window title string for a Win32 HWND."""
     if not hwnd or sys.platform != "win32":
         return None
@@ -216,7 +219,7 @@ def get_window_title(hwnd: int) -> Optional[str]:
     return None
 
 
-def is_telegram_control_chat(exe_key: Optional[str], title: Optional[str]) -> bool:
+def is_telegram_control_chat(exe_key: str | None, title: str | None) -> bool:
     """Checks whether the foreground window is Telegram focused on the PC control bot chat."""
     if not exe_key:
         return False
@@ -226,5 +229,5 @@ def is_telegram_control_chat(exe_key: Optional[str], title: Optional[str]) -> bo
     if not title:
         return False
     title_lower = title.lower()
-    bot_username = os.getenv("TELEGRAM_BOT_USERNAME", "").strip().lstrip("@").lower()
+    bot_username = get_env("TELEGRAM_BOT_USERNAME", "").strip().lstrip("@").lower()
     return "pc control" in title_lower or (bool(bot_username) and bot_username in title_lower)

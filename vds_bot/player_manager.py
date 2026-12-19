@@ -5,12 +5,13 @@ Handles Yandex Music / Windows media transport cards, debounced live updates, an
 """
 
 import logging
-import os
 import threading
 import time
 
+from .config import get_env
+
 LOG = logging.getLogger("pc-control-bot.player")
-ALLOWED_USER_ID = int(os.environ.get("TELEGRAM_ALLOWED_USER_ID") or 0)
+ALLOWED_USER_ID = int(get_env("TELEGRAM_ALLOWED_USER_ID") or 0)
 
 from .bot_state import get_app_state_lock
 from .card_ownership import capture_card_lease, is_card_owner, send_card_guarded

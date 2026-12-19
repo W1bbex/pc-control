@@ -30,7 +30,7 @@ from core.app_emoji_manager import AppEmojiManager
 from core.atomic_files import write_json_atomic
 from core.command_auth import validate_hmac_configuration
 from core.mqtt_fallback import MqttClientWithIpFallback, patch_paho_sockpair
-from core.runtime_config import load_json_config_file
+from core.runtime_config import get_env, load_json_config_file
 from core.stealth_guard import StealthManager
 from desktop.action_dispatcher import ActionDispatcherMixin
 from desktop.constants import (
@@ -100,11 +100,11 @@ def load_agent_config(path: Path = CONFIG_PATH) -> dict:
         ("MQTT_PASSWORD", "mqtt", "password"),
         ("WINDOWS_PASSWORD", "unlock", "password"),
     ):
-        val = os.getenv(env_key)
+        val = get_env(env_key)
         if val:
             _ensure_dict_section(config, section)[cfg_key] = val
 
-    mqtt_port_env = os.getenv("MQTT_PORT")
+    mqtt_port_env = get_env("MQTT_PORT")
     if mqtt_port_env is not None and mqtt_port_env.strip():
         raw_port = mqtt_port_env.strip()
         parsed_port: object = (
@@ -198,8 +198,8 @@ class PCControlAgent(
             sys.exit(1)
 
         tg_conf = self.config.get("telegram", {})
-        telegram_token = os.getenv("TELEGRAM_BOT_TOKEN") or tg_conf.get("token") or tg_conf.get("bot_token") or ""
-        raw_tg_uid = os.getenv("TELEGRAM_USER_ID") or tg_conf.get("user_id") or 0
+        telegram_token = get_env("TELEGRAM_BOT_TOKEN") or tg_conf.get("token") or tg_conf.get("bot_token") or ""
+        raw_tg_uid = get_env("TELEGRAM_USER_ID") or tg_conf.get("user_id") or 0
         try:
             telegram_user_id = int(raw_tg_uid) if raw_tg_uid else 0
         except (TypeError, ValueError):

@@ -1,7 +1,6 @@
 import ctypes
 import json
 import math
-import os
 import platform
 import socket
 import sys
@@ -23,6 +22,7 @@ from core.hardware_utils import (
 from core.hardware_utils import (
     get_local_ip as resolve_local_ip,
 )
+from core.runtime_config import get_env
 from system.constants import BASE_DIR, DATA_DIR, LOG, get_cached_boot_time
 from system.session_manager import active_console_session
 
@@ -45,7 +45,7 @@ class HardwareMonitorMixin:
             BASE_DIR / "hardware" / "sensors" / "admin-sensors.json",
             BASE_DIR / "hardware" / "admin-sensors.json",
         ]
-        program_data = os.environ.get("PROGRAMDATA") or os.environ.get("ALLUSERSPROFILE")
+        program_data = get_env("PROGRAMDATA") or get_env("ALLUSERSPROFILE")
         if program_data:
             candidates.append(Path(program_data) / "PCControl" / "admin-sensors.json")
         existing = []

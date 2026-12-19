@@ -4,9 +4,9 @@
 from __future__ import annotations
 
 import logging
-import os
 import threading
-from typing import Any, Callable, Optional
+from collections.abc import Callable
+from typing import Any
 
 from .bot_state import get_app_state_lock
 from .card_ownership import (
@@ -15,6 +15,7 @@ from .card_ownership import (
     replace_card_message_id,
     send_card_guarded,
 )
+from .config import get_env
 
 LOG = logging.getLogger("pc-control-bot.dashboard_refresher")
 
@@ -46,7 +47,7 @@ def _compute_dashboard_refresh_interval(telemetry: Any) -> float:
     in_pc_control = telemetry.get("in_pc_control_chat") is True
     if not in_pc_control:
         active_title = str(telemetry.get("active_window_title") or "").lower()
-        bot_username = os.getenv("TELEGRAM_BOT_USERNAME", "").strip().lstrip("@").lower()
+        bot_username = get_env("TELEGRAM_BOT_USERNAME", "").strip().lstrip("@").lower()
         in_pc_control = "pc control" in active_title or (bool(bot_username) and bot_username in active_title)
     return 5.0 if in_pc_control else 10.0
 
@@ -93,7 +94,7 @@ def check_dashboard_auto_refresh(
     now: float,
     *,
     allowed_user_id: int = 0,
-    is_in_telegram_fn: Optional[Callable[[], bool]] = None,
+    is_in_telegram_fn: Callable[[], bool] | None = None,
 ) -> None:
     """Refresh main dashboard card periodically while user views Telegram on PC."""
     app_lock = get_app_state_lock(app)

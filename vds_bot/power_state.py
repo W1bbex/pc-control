@@ -15,14 +15,17 @@ import logging
 import math
 import os
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, fields
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, Dict, Literal, Optional, Tuple
+from typing import Any, Literal
+
+from .config import get_env
 
 LOG = logging.getLogger("pc-control-bot.power_state")
 
-FLOW_STATE_PATH = Path(os.environ.get("FLOW_STATE_PATH", "/var/lib/pc-control-bot/flow_state.json"))
+FLOW_STATE_PATH = Path(get_env("FLOW_STATE_PATH", "/var/lib/pc-control-bot/flow_state.json"))
 FLOW_TTL_SECONDS = 300  # 5 minutes
 
 
@@ -39,7 +42,7 @@ class PowerFlowStage(str, Enum):
         return self.value
 
 
-def coerce_optional_int_id(value: Any) -> Optional[int]:
+def coerce_optional_int_id(value: Any) -> int | None:
     """Convert numeric ID (int or ASCII digit string) to int, rejecting booleans."""
     if isinstance(value, int) and not isinstance(value, bool):
         return value
@@ -85,7 +88,7 @@ def _parse_int(value: Any) -> int:
     return value
 
 
-def _parse_optional_int_id(value: Any) -> Optional[int]:
+def _parse_optional_int_id(value: Any) -> int | None:
     if value is None:
         return None
     parsed = coerce_optional_int_id(value)
@@ -94,7 +97,7 @@ def _parse_optional_int_id(value: Any) -> Optional[int]:
     return parsed
 
 
-def _parse_optional_str(value: Any) -> Optional[str]:
+def _parse_optional_str(value: Any) -> str | None:
     if value is None or value == "":
         return None
     if not isinstance(value, str):
@@ -106,7 +109,7 @@ def _serialize_stage(value: Any) -> str:
     return value.value if isinstance(value, PowerFlowStage) else str(value)
 
 
-def _serialize_optional_str(value: Any) -> Optional[str]:
+def _serialize_optional_str(value: Any) -> str | None:
     return str(value) if value else None
 
 
@@ -136,7 +139,7 @@ class _PersistedFieldSpec:
     serialize: Callable[[Any], Any]
 
 
-_PERSISTED_FIELD_SPECS: Tuple[_PersistedFieldSpec, ...] = (
+_PERSISTED_FIELD_SPECS: tuple[_PersistedFieldSpec, ...] = (
     _PersistedFieldSpec("flow_id", None, _parse_optional_str, _serialize_optional_str),
     _PersistedFieldSpec("chat_id", None, _parse_optional_int_id, coerce_optional_int_id),
     _PersistedFieldSpec("stage", PowerFlowStage.IDLE, parse_flow_stage, _serialize_stage),
@@ -166,9 +169,9 @@ PERSISTED_FLOW_FIELD_NAMES = tuple(spec.name for spec in _PERSISTED_FIELD_SPECS)
 class OperationToken:
     """Immutable generation-pinned identity for an active power or workspace operation."""
 
-    flow_id: Optional[str]
+    flow_id: str | None
     generation: int
-    workspace_id: Optional[str] = None
+    workspace_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -176,50 +179,50 @@ class FlowStateLoadResult:
     """Typed outcome for reading and validating persisted flow state."""
 
     status: Literal["ok", "missing", "corrupt", "read_error"]
-    data: Optional[Dict[str, Any]] = None
-    error: Optional[str] = None
+    data: dict[str, Any] | None = None
+    error: str | None = None
 
 
 @dataclass
 class PowerFlowState:
     """Typed runtime state for PowerFlowManager flows."""
 
-    flow_id: Optional[str] = None
-    chat_id: Optional[int] = None
+    flow_id: str | None = None
+    chat_id: int | None = None
     stage: str = PowerFlowStage.IDLE
-    message_id: Optional[int] = None
+    message_id: int | None = None
     created_at: float = 0.0
     expires_at: float = 0.0
     unlock_attempts: int = 0
-    pending_unlock_command_id: Optional[str] = None
+    pending_unlock_command_id: str | None = None
     pending_unlock_sent_at: float = 0.0
-    active_workspace_id: Optional[str] = None
-    workspace_card_msg_id: Optional[int] = None
+    active_workspace_id: str | None = None
+    workspace_card_msg_id: int | None = None
     workspace_cancelled: bool = False
     auto_launch_workspace: bool = False
     auto_launch_game: bool = False
-    target_game: Optional[str] = None
-    target_game_vpn: Optional[str] = None
-    target_workspace_vpn: Optional[str] = None
+    target_game: str | None = None
+    target_game_vpn: str | None = None
+    target_workspace_vpn: str | None = None
     reboot_with_unlock: bool = False
     reboot_started_at: float = 0.0
     reboot_offline_detected: bool = False
-    reboot_cmd_id: Optional[str] = None
-    reboot_initial_boot_id: Optional[str] = None
+    reboot_cmd_id: str | None = None
+    reboot_initial_boot_id: str | None = None
     last_card_update_at: float = 0.0
-    win_online_at: Optional[float] = None
-    logon_ready_at: Optional[float] = None
-    unlocked_at: Optional[float] = None
+    win_online_at: float | None = None
+    logon_ready_at: float | None = None
+    unlocked_at: float | None = None
     selecting_mode: bool = False
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return build_flow_snapshot(self)
 
     @classmethod
-    def from_dict(cls, data: Dict[str, Any]) -> PowerFlowState:
+    def from_dict(cls, data: dict[str, Any]) -> PowerFlowState:
         if not isinstance(data, dict):
             raise ValueError(f"Expected dict for PowerFlowState, got {type(data).__name__}")
-        kwargs: Dict[str, Any] = {}
+        kwargs: dict[str, Any] = {}
         for spec in _PERSISTED_FIELD_SPECS:
             if spec.name not in data:
                 kwargs[spec.name] = spec.default
@@ -234,7 +237,7 @@ class PowerFlowState:
 FLOW_STATE_FIELD_NAMES = tuple(f.name for f in fields(PowerFlowState))
 
 
-def build_flow_snapshot(flow: Any) -> Dict[str, Any]:
+def build_flow_snapshot(flow: Any) -> dict[str, Any]:
     """Serialize PowerFlowManager state attributes into a JSON-safe snapshot dict."""
     return {
         spec.name: spec.serialize(getattr(flow, spec.name, spec.default))
@@ -268,13 +271,13 @@ def load_persisted_flow_state_result(path: Path = FLOW_STATE_PATH) -> FlowStateL
     return FlowStateLoadResult(status="ok", data=parsed)
 
 
-def load_persisted_flow_state(path: Path = FLOW_STATE_PATH) -> Optional[Dict[str, Any]]:
+def load_persisted_flow_state(path: Path = FLOW_STATE_PATH) -> dict[str, Any] | None:
     """Load and validate persisted flow state dict if present and valid, else None."""
     result = load_persisted_flow_state_result(path)
     return result.data if result.status == "ok" else None
 
 
-def save_persisted_flow_state(data: Dict[str, Any], path: Path = FLOW_STATE_PATH) -> bool:
+def save_persisted_flow_state(data: dict[str, Any], path: Path = FLOW_STATE_PATH) -> bool:
     """Atomically write flow state dict to target path using PID/tid temp file."""
     temp = None
     try:

@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 import requests
 
@@ -32,6 +32,7 @@ from .bot_state import (
     save_app_state,
 )
 from .card_ownership import get_card_ownership, navigate_card
+from .config import get_env
 from .console_service import ConsoleService
 from .instance_lock import AlreadyRunningError, ProcessInstanceLock
 from .monitoring import MonitoringManager
@@ -62,15 +63,15 @@ LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
 logging.basicConfig(level=logging.INFO, format=LOG_FORMAT)
 LOG = logging.getLogger("pc-control-bot")
 
-TELEGRAM_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
-ALLOWED_USER_ID = int(os.environ.get("TELEGRAM_ALLOWED_USER_ID") or 0)
-MQTT_USERNAME = os.environ.get("MQTT_USERNAME", "telegram_bot")
-MQTT_PASSWORD = os.environ.get("MQTT_PASSWORD", "")
-MQTT_HOST = os.environ.get("MQTT_HOST", "127.0.0.1")
-MQTT_PORT = int(os.environ.get("MQTT_PORT") or 1883)
+TELEGRAM_TOKEN = get_env("TELEGRAM_BOT_TOKEN", "")
+ALLOWED_USER_ID = int(get_env("TELEGRAM_ALLOWED_USER_ID") or 0)
+MQTT_USERNAME = get_env("MQTT_USERNAME", "telegram_bot")
+MQTT_PASSWORD = get_env("MQTT_PASSWORD", "")
+MQTT_HOST = get_env("MQTT_HOST", "127.0.0.1")
+MQTT_PORT = int(get_env("MQTT_PORT") or 1883)
 
-STATE_PATH = Path(os.environ.get("STATE_PATH", "/var/lib/pc-control-bot/state.json"))
-LOCK_PATH = Path(os.environ.get("BOT_LOCK_PATH", str(STATE_PATH.parent / "bot.lock")))
+STATE_PATH = Path(get_env("STATE_PATH", "/var/lib/pc-control-bot/state.json"))
+LOCK_PATH = Path(get_env("BOT_LOCK_PATH", str(STATE_PATH.parent / "bot.lock")))
 
 _sanitize_callback_for_log = sanitize_callback_for_log
 
@@ -140,15 +141,15 @@ class PcControlBotApp:
     console_state: ConsoleState
     pending: PendingCommands
     last_dashboard_auto_refresh: float
-    last_esp_status: Optional[str]
-    last_auto_led_state: Optional[str]
+    last_esp_status: str | None
+    last_auto_led_state: str | None
     user_led_state: str
     user_led_color: str
     user_led_brightness: int
-    latest_antigravity_data: Optional[dict[str, Any]]
+    latest_antigravity_data: dict[str, Any] | None
     antigravity_id_hashes: dict[str, str]
     current_menu_view: str
-    active_main_menu_message_id: Optional[int]
+    active_main_menu_message_id: int | None
     active_stealth_card: Any
     pending_card_leases: dict[str, Any]
     card_ownership: Any
@@ -203,7 +204,7 @@ class PcControlBotApp:
         )
         self.physical_btn = PhysicalButtonManager(self.ui, self.mqtt)
         self.monitoring = MonitoringManager(self.ui, self.mqtt)
-        self.premium_checker: Optional[Any] = None
+        self.premium_checker: Any | None = None
         try:
             from core.premium_checker import PremiumChecker
             self.premium_checker = PremiumChecker(cache_path=STATE_PATH.parent / "premium_cache.json")

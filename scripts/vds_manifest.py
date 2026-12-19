@@ -12,6 +12,7 @@ VDS_MANIFEST_FILES: tuple[str, ...] = (
     "vds_bot/bot.py",
     "vds_bot/bot_state.py",
     "vds_bot/card_ownership.py",
+    "vds_bot/config.py",
     "vds_bot/console_service.py",
     "vds_bot/dashboard_refresher.py",
     "vds_bot/health_engine.py",

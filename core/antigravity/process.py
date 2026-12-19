@@ -5,12 +5,13 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Sequence
 
 import psutil
 
 from core.antigravity.models import SwitchTarget
+from core.runtime_config import get_env
 
 LOG = logging.getLogger("pc-control.antigravity.process")
 
@@ -86,11 +87,11 @@ def launch_ide() -> bool:
         return True
 
     candidates = [
-        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "antigravity" / "Antigravity.exe",
-        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Antigravity IDE" / "Antigravity IDE.exe",
-        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Antigravity IDE" / "Antigravity.exe",
-        Path(os.environ.get("PROGRAMFILES", "")) / "Antigravity" / "Antigravity.exe",
-        Path(os.environ.get("PROGRAMFILES", "")) / "Antigravity IDE" / "Antigravity IDE.exe",
+        Path(get_env("LOCALAPPDATA", "")) / "Programs" / "antigravity" / "Antigravity.exe",
+        Path(get_env("LOCALAPPDATA", "")) / "Programs" / "Antigravity IDE" / "Antigravity IDE.exe",
+        Path(get_env("LOCALAPPDATA", "")) / "Programs" / "Antigravity IDE" / "Antigravity.exe",
+        Path(get_env("PROGRAMFILES", "")) / "Antigravity" / "Antigravity.exe",
+        Path(get_env("PROGRAMFILES", "")) / "Antigravity IDE" / "Antigravity IDE.exe",
     ]
     flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
     for candidate in candidates:
