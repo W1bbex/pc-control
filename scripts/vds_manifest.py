@@ -52,6 +52,7 @@ VDS_MANIFEST_FILES: tuple[str, ...] = (
     "vds_bot/routers/power_router.py",
     "vds_bot/routers/workspace_router.py",
     "core/__init__.py",
+    "core/atomic_files.py",
     "core/command_auth.py",
     "core/premium_checker.py",
 )

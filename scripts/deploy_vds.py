@@ -45,7 +45,7 @@ MANIFEST_FILES = list(_VDS_MANIFEST_FILES)
 def release_source(filename):
     if filename == "core/__init__.py":
         return Path(__file__).resolve().parent / "vds_core_init.py"
-    if filename in ("core/command_auth.py", "core/premium_checker.py", "resources/icons.json"):
+    if filename in ("core/atomic_files.py", "core/command_auth.py", "core/premium_checker.py", "resources/icons.json"):
         return LOCAL_DIR.parent / filename
     if filename.startswith("vds_bot/"):
         return LOCAL_DIR / filename.removeprefix("vds_bot/")
