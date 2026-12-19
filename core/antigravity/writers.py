@@ -2,11 +2,9 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
-import secrets
 import sqlite3
-import tempfile
-import time
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -18,12 +16,22 @@ from core.antigravity.models import (
     TokenData,
     validate_account,
 )
+from core.antigravity.native_store import (
+    capture_native_unified_credential,
+    get_agy_cli_token_path,
+    get_google_accounts_path,
+    get_google_oauth_creds_path,
+    get_ide_state_db_path,
+    get_standalone_token_path,
+    get_unified_session_marker_path,
+    write_file_atomically,
+    write_vault_credentials,
+)
 from core.antigravity.oauth_refresh import is_token_expired, refresh_access_token
 from core.antigravity.payloads import (
     build_antigravity_credential_payload,
     build_google_oauth_creds_json,
     build_next_google_accounts,
-    build_unified_credential_payload,
     build_windows_agent_credential_payload,
     extract_email_from_credential_payload,
 )
@@ -40,243 +48,14 @@ from core.antigravity.protobuf_codec import (
     decode_unified_state_topic_entries,
     replace_unified_topic_entry,
 )
-from core.antigravity.quota_client import parse_iso_timestamp
 from core.antigravity.win_cred import (
     WINDOWS_CREDENTIAL_TARGET,
     WINDOWS_UNIFIED_CREDENTIAL_TARGET,
     read_active_windows_credential,
-    read_unified_windows_credential,
     read_windows_credential_snapshot,
     restore_windows_credential_snapshot,
-    write_unified_windows_credential,
     write_windows_credential,
 )
-
-
-def write_file_atomically(path: Path, data: str | bytes) -> None:
-    """Atomically write a file in its target directory and confirm exact readback."""
-    target = Path(path)
-    raw = data.encode("utf-8") if isinstance(data, str) else data
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".tmp-", dir=str(target.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(raw)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(tmp_path, target)
-    except Exception:
-        tmp_path.unlink(missing_ok=True)
-        raise
-
-    if target.read_bytes() != raw:
-        raise RuntimeError(f"Credential file write could not be confirmed: {target}")
-
-
-def get_ide_state_db_path(appdata: Path | None = None) -> Path:
-    if appdata is None:
-        env_appdata = os.environ.get("APPDATA")
-        base = Path(env_appdata) if env_appdata else (Path.home() / "AppData" / "Roaming")
-    else:
-        base = Path(appdata)
-    return base / "Antigravity IDE" / "User" / "globalStorage" / "state.vscdb"
-
-
-def get_standalone_token_path(home: Path | None = None) -> Path:
-    base = Path.home() if home is None else Path(home)
-    return base / ".gemini" / "jetski-standalone-oauth-token"
-
-
-def get_agy_cli_token_path(home: Path | None = None) -> Path:
-    base = Path.home() if home is None else Path(home)
-    return base / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
-
-
-def get_google_oauth_creds_path(home: Path | None = None) -> Path:
-    base = Path.home() if home is None else Path(home)
-    return base / ".gemini" / "oauth_creds.json"
-
-
-def get_google_accounts_path(home: Path | None = None) -> Path:
-    base = Path.home() if home is None else Path(home)
-    return base / ".gemini" / "google_accounts.json"
-
-
-def get_unified_session_marker_path(home: Path | None = None) -> Path:
-    base = Path.home() if home is None else Path(home)
-    return base / ".gemini" / "antigravity-unified-session"
-
-
-def touch_unified_session_marker(home: Path | None = None) -> Path:
-    """Create or update ~/.gemini/antigravity-unified-session with a single write event."""
-    marker = get_unified_session_marker_path(home)
-    marker.parent.mkdir(parents=True, exist_ok=True)
-    marker.write_bytes(b"")
-    return marker
-
-
-def get_native_tokens_path(home: Path | None = None) -> Path:
-    if home is not None:
-        return Path(home) / ".open-ag-local" / "native_tokens.json"
-    override = os.environ.get("AG_NATIVE_TOKENS_PATH", "").strip()
-    if override:
-        return Path(override)
-    return Path.home() / ".open-ag-local" / "native_tokens.json"
-
-
-def _load_native_store(home: Path | None = None) -> dict:
-    path = get_native_tokens_path(home)
-    if not path.is_file():
-        return {"last_writer_id": "", "native_accounts": {}}
-    try:
-        parsed = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return {"last_writer_id": "", "native_accounts": {}}
-    if not isinstance(parsed, dict):
-        return {"last_writer_id": "", "native_accounts": {}}
-    last_id = parsed.get("last_writer_id")
-    native_map = parsed.get("native_accounts")
-    return {
-        "last_writer_id": last_id if isinstance(last_id, str) else "",
-        "native_accounts": native_map if isinstance(native_map, dict) else {},
-    }
-
-
-def _save_native_store(data: dict, home: Path | None = None) -> None:
-    write_file_atomically(
-        get_native_tokens_path(home),
-        json.dumps(data, indent=2),
-    )
-
-
-def get_native_account_token(email: str, *, home: Path | None = None) -> dict | None:
-    """Return cached native Antigravity 2.0 OAuth token dict for email if present."""
-    clean = (email or "").strip().lower()
-    if not clean:
-        return None
-    store = _load_native_store(home)
-    entry = store.get("native_accounts", {}).get(clean)
-    if isinstance(entry, dict) and isinstance(entry.get("token"), dict):
-        tok = dict(entry["token"])
-        if tok.get("access_token") and tok.get("refresh_token"):
-            return tok
-    return None
-
-
-def capture_native_unified_credential(
-    raw_payload: str | None,
-    *,
-    home: Path | None = None,
-    accounts: Sequence[AccountRecord] | None = None,
-) -> bool:
-    """Capture a genuine Antigravity 2.0 native Vault token when detected."""
-    if not raw_payload:
-        return False
-    try:
-        parsed = json.loads(raw_payload)
-    except (json.JSONDecodeError, TypeError):
-        return False
-    if not isinstance(parsed, dict) or parsed.get("unified") is not True:
-        return False
-    email = parsed.get("id_token_email")
-    writer_id = parsed.get("writer_id")
-    tok = parsed.get("token")
-    if (
-        not isinstance(email, str)
-        or not email.strip()
-        or not isinstance(writer_id, str)
-        or not writer_id.strip()
-        or not isinstance(tok, dict)
-    ):
-        return False
-    rt = str(tok.get("refresh_token") or "").strip()
-    at = str(tok.get("access_token") or "").strip()
-    if not rt or not at:
-        return False
-
-    email_low = email.strip().lower()
-    store = _load_native_store(home)
-    if writer_id.strip() == store.get("last_writer_id"):
-        return False
-    if accounts:
-        for acc in accounts:
-            if acc.email.lower() == email_low and acc.token.refresh_token == rt:
-                return False
-
-    native_map = dict(store.get("native_accounts") or {})
-    prev = native_map.get(email_low)
-    prev_tok = prev.get("token") if isinstance(prev, dict) else None
-    if prev_tok == tok:
-        return False
-
-    native_map[email_low] = {
-        "token": dict(tok),
-        "saved_at": int(time.time()),
-    }
-    store["native_accounts"] = native_map
-    _save_native_store(store, home=home)
-    return True
-
-
-def _write_vault_credentials(
-    account: AccountRecord,
-    *,
-    home: Path | None = None,
-    write_cred: Callable[[str], None] = write_windows_credential,
-    write_unified_cred: Callable[[str], None] | None = None,
-    include_legacy_if_absent: bool = False,
-) -> None:
-    can_persist_store = (
-        home is not None
-        or (write_unified_cred is None and write_cred is write_windows_credential)
-        or bool(os.environ.get("AG_NATIVE_TOKENS_PATH", "").strip())
-    )
-    writer_id = secrets.token_urlsafe(32)
-    native_tok = get_native_account_token(account.email, home=home) if can_persist_store else None
-    if native_tok is not None:
-        unified_payload = json.dumps(
-            {
-                "token": native_tok,
-                "auth_method": "consumer",
-                "unified": True,
-                "id_token_email": account.email,
-                "writer_id": writer_id,
-            },
-            separators=(",", ":"),
-        )
-    else:
-        unified_payload = build_unified_credential_payload(account, writer_id=writer_id)
-
-    legacy_payload = build_windows_agent_credential_payload(account)
-    if write_unified_cred is not None:
-        write_unified_cred(unified_payload)
-        if can_persist_store:
-            store = _load_native_store(home)
-            store["last_writer_id"] = writer_id
-            _save_native_store(store, home=home)
-        touch_unified_session_marker(home)
-        if write_cred is not write_windows_credential:
-            write_cred(legacy_payload)
-        return
-    if write_cred is not write_windows_credential:
-        write_cred(unified_payload)
-        if can_persist_store:
-            store = _load_native_store(home)
-            store["last_writer_id"] = writer_id
-            _save_native_store(store, home=home)
-        touch_unified_session_marker(home)
-        return
-    if os.name != "nt":
-        return
-    write_unified_windows_credential(unified_payload)
-    if can_persist_store:
-        store = _load_native_store(home)
-        store["last_writer_id"] = writer_id
-        _save_native_store(store, home=home)
-    touch_unified_session_marker(home)
-    if include_legacy_if_absent or read_windows_credential_snapshot(WINDOWS_CREDENTIAL_TARGET) is not None:
-        write_windows_credential(legacy_payload)
 
 
 def _read_item(con: sqlite3.Connection, key: str) -> str | None:
@@ -403,7 +182,7 @@ def switch_ide(
     db_path = get_ide_state_db_path(appdata)
     write_ide_state_db(db_path, account)
     if write_vault:
-        _write_vault_credentials(
+        write_vault_credentials(
             account,
             home=home,
             write_cred=write_cred,
@@ -422,7 +201,7 @@ def switch_classic(
     write_unified_cred: Callable[[str], None] | None = None,
 ) -> None:
     """Hot-swap active account for Antigravity 2.0 via unified Windows Vault + session marker."""
-    _write_vault_credentials(
+    write_vault_credentials(
         account,
         home=home,
         write_cred=write_cred,
@@ -494,7 +273,7 @@ def switch_agy(
         if read_snapshot(snap_target) != before_unified:
             raise RuntimeError("Windows credential changed before completing switch")
 
-        _write_vault_credentials(
+        write_vault_credentials(
             account,
             home=home,
             write_cred=write_cred,
@@ -639,8 +418,10 @@ def detect_current_accounts(
         ):
             try:
                 capture_native_unified_credential(raw_cred, home=home, accounts=accounts)
-            except Exception:
-                pass
+            except Exception as exc:
+                logging.getLogger("pc-control.antigravity.writers").warning(
+                    "Failed to capture native unified credential: %s", exc
+                )
     except Exception:
         cred_email = None
 
@@ -706,85 +487,15 @@ def detect_current_accounts(
     }
 
 
-def keep_active_vault_token_fresh(
-    accounts: Sequence[AccountRecord],
-    *,
-    home: Path | None = None,
-    leeway_seconds: int = 900,
-    now: float | None = None,
-    refresher: Callable[[TokenData], TokenData] = refresh_access_token,
-    read_unified_cred: Callable[[], str | None] = read_unified_windows_credential,
-    write_unified_cred: Callable[[str], None] = write_unified_windows_credential,
-) -> bool:
-    """Preemptively refresh Vault access_token for our written unified sessions before LS tries."""
-    raw = read_unified_cred()
-    if not raw:
-        return False
-    try:
-        parsed = json.loads(raw)
-    except (json.JSONDecodeError, TypeError):
-        return False
-    if not isinstance(parsed, dict) or parsed.get("unified") is not True:
-        return False
-    email = str(parsed.get("id_token_email") or "").strip()
-    writer_id = str(parsed.get("writer_id") or "").strip()
-    tok = parsed.get("token")
-    if not email or not writer_id or not isinstance(tok, dict):
-        return False
-
-    store = _load_native_store(home)
-    if writer_id != store.get("last_writer_id"):
-        return False
-
-    vault_rt = str(tok.get("refresh_token") or "").strip()
-    matched = next(
-        (
-            acc
-            for acc in accounts
-            if acc.email.lower() == email.lower() and acc.token.refresh_token == vault_rt
-        ),
-        None,
-    )
-    if matched is None:
-        return False
-
-    cur_ts = time.time() if now is None else float(now)
-    exp_ts = parse_iso_timestamp(str(tok.get("expiry") or ""))
-    if exp_ts is not None and exp_ts - cur_ts > leeway_seconds:
-        return False
-
-    refreshed = refresher(matched.token)
-    updated_acc = replace(matched, token=refreshed)
-    new_writer_id = secrets.token_urlsafe(32)
-    payload = build_unified_credential_payload(updated_acc, writer_id=new_writer_id)
-    write_unified_cred(payload)
-    store["last_writer_id"] = new_writer_id
-    _save_native_store(store, home=home)
-    touch_unified_session_marker(home)
-    return True
-
-
 __all__ = [
-    "capture_native_unified_credential",
     "detect_current_accounts",
     "find_blocking_processes",
     "find_running_processes",
-    "get_agy_cli_token_path",
-    "get_google_accounts_path",
-    "get_google_oauth_creds_path",
-    "get_ide_state_db_path",
-    "get_native_account_token",
-    "get_native_tokens_path",
-    "get_standalone_token_path",
-    "get_unified_session_marker_path",
-    "keep_active_vault_token_fresh",
     "stop_target_processes",
     "switch_account",
     "switch_agy",
     "switch_all",
     "switch_classic",
     "switch_ide",
-    "touch_unified_session_marker",
-    "write_file_atomically",
     "write_ide_state_db",
 ]

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from typing import Callable
 
 from core.antigravity.models import AccountRecord
+from core.antigravity.native_store import keep_active_vault_token_fresh
 from core.antigravity.quota_client import (
     find_warmup_candidates,
     is_restricted_account,
@@ -14,7 +16,8 @@ from core.antigravity.quota_client import (
     send_warmup_ping,
 )
 from core.antigravity.settings import AppSettings, mask_email
-from core.antigravity.writers import keep_active_vault_token_fresh
+
+LOG = logging.getLogger("pc-control.antigravity.bg_worker")
 
 
 class BackgroundQuotaWorker:
@@ -208,8 +211,8 @@ class BackgroundQuotaWorker:
                 if self._refresh_fn is refresh_all_quotas and not self._stop_event.is_set():
                     try:
                         keep_active_vault_token_fresh(list(updated))
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        LOG.warning("Failed to refresh active vault token: %s", exc)
                 return updated, errors
             finally:
                 with self._lock:
@@ -310,8 +313,8 @@ class BackgroundQuotaWorker:
                 refreshed_subset, _ = self._refresh_fn(subset)
                 for idx, ref_acc in zip(pinged_indices, refreshed_subset, strict=False):
                     updated_accounts[idx] = ref_acc
-            except Exception:
-                pass
+            except Exception as exc:
+                LOG.warning("Post-warmup quota refresh failed: %s", exc)
 
         with self._lock:
             self._accounts = updated_accounts
@@ -335,8 +338,8 @@ class BackgroundQuotaWorker:
         if startup_refresh and not self._stop_event.is_set():
             try:
                 self._perform_sync(run_auto_warmup=True)
-            except Exception:
-                pass
+            except Exception as exc:
+                LOG.warning("Startup Antigravity quota sync failed: %s", exc)
 
         while not self._stop_event.is_set():
             self._wake_event.wait(self._poll_tick_sec)
@@ -374,8 +377,8 @@ class BackgroundQuotaWorker:
                     self._perform_sync(run_auto_warmup=True)
                 elif do_warmup_only:
                     self.warmup_now()
-            except Exception:
-                pass
+            except Exception as exc:
+                LOG.warning("Background Antigravity cycle failed: %s", exc)
 
             if self._wake_event.is_set() and not self._stop_event.is_set():
                 continue

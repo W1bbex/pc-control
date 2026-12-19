@@ -63,20 +63,20 @@ def kill_ide(timeout_sec: float = 8.0, process_names: Sequence[str] = IDE_PROCES
     for proc in targets:
         try:
             proc.terminate()
-        except Exception:
-            pass
+        except psutil.Error as exc:
+            LOG.debug("Failed to terminate Antigravity process: %s", exc)
 
     _gone, alive = psutil.wait_procs(targets, timeout=timeout_sec)
     for proc in alive:
         try:
             proc.kill()
-        except Exception:
-            pass
+        except psutil.Error as exc:
+            LOG.debug("Failed to kill Antigravity process: %s", exc)
     if alive:
         try:
             psutil.wait_procs(alive, timeout=3.0)
-        except Exception:
-            pass
+        except psutil.Error as exc:
+            LOG.debug("wait_procs failed after kill: %s", exc)
 
 
 def launch_ide() -> bool:
@@ -189,17 +189,17 @@ def stop_target_processes(target: SwitchTarget, timeout_sec: float = 6.0) -> boo
     for proc in targets:
         try:
             proc.terminate()
-        except Exception:
-            pass
+        except psutil.Error as exc:
+            LOG.debug("Failed to terminate target process: %s", exc)
     _gone, alive = psutil.wait_procs(targets, timeout=timeout_sec)
     for proc in alive:
         try:
             proc.kill()
-        except Exception:
-            pass
+        except psutil.Error as exc:
+            LOG.debug("Failed to kill target process: %s", exc)
     if alive:
         try:
             psutil.wait_procs(alive, timeout=2.0)
-        except Exception:
-            pass
+        except psutil.Error as exc:
+            LOG.debug("wait_procs failed after target kill: %s", exc)
     return not find_running_processes(target)

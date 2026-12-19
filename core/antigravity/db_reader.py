@@ -58,6 +58,49 @@ def _extract_service_machine_id(raw_device_profile: str | None) -> str | None:
     return None
 
 
+def _normalize_quota_tier(tier: str, models: dict | None) -> str:
+    if tier.lower() != "pro" or not models:
+        return tier
+    has_full_pro_models = any(
+        k.startswith("claude-") or "neon" in k or "carbon" in k
+        for k in models
+    )
+    return tier if has_full_pro_models else "pro-trial"
+
+
+def _parse_quota_buckets(raw_groups: object) -> tuple[tuple[QuotaBucket, ...], int | None]:
+    buckets: list[QuotaBucket] = []
+    observed_ts: int | None = None
+    if not isinstance(raw_groups, list):
+        return (), None
+
+    for grp in raw_groups:
+        if not isinstance(grp, dict):
+            continue
+        group_name = str(grp.get("display_name") or "").strip()
+        for b in grp.get("buckets") or ():
+            if not isinstance(b, dict):
+                continue
+            frac = b.get("remaining_fraction")
+            if not isinstance(frac, (int, float)) or isinstance(frac, bool):
+                continue
+            obs = b.get("observed_at")
+            if isinstance(obs, (int, float)) and not isinstance(obs, bool):
+                ts = int(obs // 1000 if obs > 10_000_000_000 else obs)
+                observed_ts = max(observed_ts or 0, ts)
+            buckets.append(
+                QuotaBucket(
+                    bucket_id=str(b.get("bucket_id") or "").strip(),
+                    window=str(b.get("window") or "").strip(),
+                    remaining_fraction=max(0.0, min(1.0, float(frac))),
+                    reset_time=str(b.get("reset_time") or "").strip(),
+                    display_name=str(b.get("display_name") or "").strip(),
+                    group_name=group_name,
+                )
+            )
+    return tuple(buckets), observed_ts
+
+
 def _parse_quota_json(raw_quota_json: str | None) -> QuotaSummary | None:
     if not raw_quota_json or not isinstance(raw_quota_json, str):
         return None
@@ -68,52 +111,15 @@ def _parse_quota_json(raw_quota_json: str | None) -> QuotaSummary | None:
     if not isinstance(parsed, dict):
         return None
 
-    tier = str(parsed.get("subscription_tier") or "").strip()
-    is_forbidden = bool(parsed.get("is_forbidden") or parsed.get("isForbidden"))
     raw_models = parsed.get("models")
     models = raw_models if isinstance(raw_models, dict) else None
-
-    if tier.lower() == "pro" and models:
-        has_full_pro_models = any(
-            k.startswith("claude-") or "neon" in k or "carbon" in k
-            for k in models
-        )
-        if not has_full_pro_models:
-            tier = "pro-trial"
-
-    buckets: list[QuotaBucket] = []
-    observed_ts: int | None = None
-    raw_groups = parsed.get("quota_groups")
-    if isinstance(raw_groups, list):
-        for grp in raw_groups:
-            if not isinstance(grp, dict):
-                continue
-            group_name = str(grp.get("display_name") or "").strip()
-            for b in grp.get("buckets") or ():
-                if not isinstance(b, dict):
-                    continue
-                frac = b.get("remaining_fraction")
-                if not isinstance(frac, (int, float)) or isinstance(frac, bool):
-                    continue
-                obs = b.get("observed_at")
-                if isinstance(obs, (int, float)) and not isinstance(obs, bool):
-                    ts = int(obs // 1000 if obs > 10_000_000_000 else obs)
-                    observed_ts = max(observed_ts or 0, ts)
-                buckets.append(
-                    QuotaBucket(
-                        bucket_id=str(b.get("bucket_id") or "").strip(),
-                        window=str(b.get("window") or "").strip(),
-                        remaining_fraction=max(0.0, min(1.0, float(frac))),
-                        reset_time=str(b.get("reset_time") or "").strip(),
-                        display_name=str(b.get("display_name") or "").strip(),
-                        group_name=group_name,
-                    )
-                )
+    tier = _normalize_quota_tier(str(parsed.get("subscription_tier") or "").strip(), models)
+    buckets, observed_ts = _parse_quota_buckets(parsed.get("quota_groups"))
 
     return QuotaSummary(
         subscription_tier=tier,
-        is_forbidden=is_forbidden,
-        buckets=tuple(buckets),
+        is_forbidden=bool(parsed.get("is_forbidden") or parsed.get("isForbidden")),
+        buckets=buckets,
         models=models,
         fetched_at=observed_ts,
     )

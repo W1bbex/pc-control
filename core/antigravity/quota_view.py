@@ -45,7 +45,7 @@ WARMUP_WORDS: tuple[str, ...] = (
 )
 
 
-def _fraction_to_pct_exact(fraction: float) -> float:
+def fraction_to_pct_exact(fraction: float) -> float:
     """Convert [0, 1] fraction to percentage without falsely rounding <1.0 up to 100.00%."""
     clamped = max(0.0, min(1.0, float(fraction)))
     if clamped >= 0.999999:
@@ -212,7 +212,7 @@ def _resolve_running_timers(
     return "running", timer_short, timer_long, False
 
 
-def _make_bucket_view(
+def make_bucket_view(
     bucket: QuotaBucket | None,
     now: float,
     anchor_time: float | None = None,
@@ -227,7 +227,7 @@ def _make_bucket_view(
     else:
         state, timer_short, timer_long, ready = _resolve_running_timers(bucket, now, anchor_time)
 
-    pct_exact = _fraction_to_pct_exact(bucket.remaining_fraction)
+    pct_exact = fraction_to_pct_exact(bucket.remaining_fraction)
     return {
         "fraction": bucket.remaining_fraction,
         "pct": int(pct_exact),
@@ -250,7 +250,7 @@ def _extract_model_fraction(chosen: dict) -> float | None:
     return None
 
 
-def _fallback_gemini_bucket(quota: QuotaSummary, now: float) -> tuple[QuotaBucket | None, QuotaBucket | None]:
+def fallback_gemini_bucket(quota: QuotaSummary, now: float) -> tuple[QuotaBucket | None, QuotaBucket | None]:
     models = quota.models or {}
     preferred = (
         "gemini-4-hydrogen-low",
@@ -329,15 +329,15 @@ def summarize_account_quotas(account: AccountRecord, now: float | None = None) -
     anchor = quota.fetched_at
     g5h, gwk, p3_5h, p3_wk = _classify_quota_buckets(quota.buckets)
     if g5h is None and gwk is None and quota.models:
-        g5h, gwk = _fallback_gemini_bucket(quota, current_now)
+        g5h, gwk = fallback_gemini_bucket(quota, current_now)
 
     return {
         "tier": tier,
         "restricted": restricted,
-        "g5h": _make_bucket_view(g5h, current_now, anchor_time=anchor),
-        "gwk": _make_bucket_view(gwk, current_now, anchor_time=anchor),
-        "p3_5h": _make_bucket_view(p3_5h, current_now, anchor_time=anchor),
-        "p3_wk": _make_bucket_view(p3_wk, current_now, anchor_time=anchor),
+        "g5h": make_bucket_view(g5h, current_now, anchor_time=anchor),
+        "gwk": make_bucket_view(gwk, current_now, anchor_time=anchor),
+        "p3_5h": make_bucket_view(p3_5h, current_now, anchor_time=anchor),
+        "p3_wk": make_bucket_view(p3_wk, current_now, anchor_time=anchor),
     }
 
 

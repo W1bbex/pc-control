@@ -26,6 +26,15 @@ from core.antigravity import (
     mask_email,
     save_settings,
 )
+from core.antigravity.native_store import (
+    capture_native_unified_credential,
+    get_agy_cli_token_path,
+    get_google_accounts_path,
+    get_google_oauth_creds_path,
+    get_ide_state_db_path,
+    get_native_tokens_path,
+    get_unified_session_marker_path,
+)
 from core.antigravity.payloads import (
     build_unified_credential_payload,
     extract_email_from_credential_payload,
@@ -46,14 +55,7 @@ from core.antigravity.quota_client import (
     summarize_account_quotas,
 )
 from core.antigravity.writers import (
-    capture_native_unified_credential,
     detect_current_accounts,
-    get_agy_cli_token_path,
-    get_google_accounts_path,
-    get_google_oauth_creds_path,
-    get_ide_state_db_path,
-    get_native_tokens_path,
-    get_unified_session_marker_path,
     switch_account,
 )
 
