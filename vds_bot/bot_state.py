@@ -284,11 +284,11 @@ def load_app_state(app: Any, state_path: Path, lock: threading.RLock) -> None:
             ("user_led_brightness", lambda: setattr(app, "user_led_brightness", int(data.get("user_led_brightness", 160)))),
             ("antigravity_id_hashes", lambda: _restore_ag_hashes(app, data)),
         )
-        for field, fn in restorers:
+        for field_name, fn in restorers:
             try:
                 fn()
             except Exception as exc:
-                LOG.warning("Ignoring corrupt state.json field %r: %s", field, exc)
+                LOG.warning("Ignoring corrupt state.json field %r: %s", field_name, exc)
         ownership = get_card_ownership(app)
         ownership.view = str(app.current_menu_view or "main")
         raw_mid = getattr(app, "active_main_menu_message_id", None)
