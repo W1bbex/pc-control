@@ -344,7 +344,7 @@ class LauncherMixin:
                 raise
             LOG.warning("WinError 740 for %s, elevating via ShellExecuteW 'runas'", executable)
             params_str = subprocess.list2cmdline([str(p) for p in cmd[1:]]) if len(cmd) > 1 else ""
-            ret = shell_execute_runas(str(executable), params_str, Path(executable).parent)
+            ret = shell_execute_runas(str(executable), params_str, str(Path(executable).parent))
             if ret <= 32:
                 raise RuntimeError(f"ShellExecuteW 'runas' failed with code {ret} for {executable}") from e
             process = None
@@ -518,7 +518,10 @@ class LauncherMixin:
             connect_vpn,
             bool(scenario),
         )
-        launched, verified_steps, warnings, codex_verified = [], [], [], False
+        launched: list[str] = []
+        verified_steps: list[dict] = []
+        warnings: list[str] = []
+        codex_verified = False
         try:
             for idx, step in enumerate(normalized_steps):
                 if cancel_event and cancel_event.is_set():

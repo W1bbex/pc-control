@@ -176,7 +176,7 @@ def _hicon_to_image(hicon, size=None):
     if res == 0 or not buf:
         return None
 
-    img = Image.frombuffer('RGBA', (width, height), buf, 'raw', 'BGRA', 0, 1)
+    img = Image.frombuffer('RGBA', (width, height), bytes(buf), 'raw', 'BGRA', 0, 1)
 
     # Check alpha channel. If all 0, make opaque
     try:
