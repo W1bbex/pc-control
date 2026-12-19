@@ -4,7 +4,7 @@ import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any
 
 LOG = logging.getLogger("pc-control-bot.health_engine")
 
@@ -36,7 +36,7 @@ class PCStateInfo:
     state: str
     label: str
     reason: str
-    telemetry_age: Optional[float]
+    telemetry_age: float | None
     system_status: str
     desktop_status: str
     session_status: str
@@ -53,66 +53,48 @@ class ComponentState:
         self.local_updated_at = 0.0
         self.stale_threshold = stale_threshold
 
-    def update(self, status, boot_id=None, ts=None, is_retained=False, *, log=LOG.log):
-        now = time.time()
-
-        # Protect against empty status
-        if not status:
-            status = "unknown"
-
-        # Check reboot / boot_id transition before sequence check.
-        # Keep the monotonic timestamp floor intact when boot_id matches (same OS boot session).
-        if boot_id is not None:
-            same_boot = self.boot_id is not None and boot_id == self.boot_id
-            real_reboot = self.boot_id is not None and boot_id != self.boot_id
-            cold_live_boot = self.boot_id is None and not is_retained and self.status in ("offline", "unknown")
-            if not same_boot and (real_reboot or cold_live_boot):
-                log(
-                    logging.INFO,
-                    "Component %s rebooted or woke from offline (boot_id: %s). Resetting timestamp sequence.",
-                    self.name, boot_id
-                )
-                self.last_ts = 0.0
-            self.boot_id = boot_id
-
-        # Safely coerce ts to float to prevent TypeError '<' not supported between str and float
+    def _normalize_ts(self, ts, now: float, is_retained: bool, log) -> float | None:
         parsed_ts = parse_ts(ts)
         if ts is not None and parsed_ts is None:
             log(logging.WARNING, "Invalid non-numeric ts received for %s: %r", self.name, ts)
-        ts = parsed_ts
-
-        # Pre-NTP timestamps (e.g. ESP8266 boots before NTP sync and reports ts=0)
-        if ts is not None and ts <= 0:
+        if parsed_ts is not None and parsed_ts <= 0:
             if not is_retained:
-                log(logging.DEBUG, "Component %s reported ts=%.2f (pre-NTP live packet), mapping to local time %.2f", self.name, ts, now)
-                ts = now
-            else:
-                log(logging.DEBUG, "Component %s reported retained ts=%.2f (pre-NTP), ignoring timestamp", self.name, ts)
-                ts = None
+                log(logging.DEBUG, "Component %s reported ts=%.2f (pre-NTP live packet), mapping to local time %.2f", self.name, parsed_ts, now)
+                return now
+            log(logging.DEBUG, "Component %s reported retained ts=%.2f (pre-NTP), ignoring timestamp", self.name, parsed_ts)
+            return None
+        return parsed_ts
 
-        # Check timestamp sequence: ignore out-of-order / older packets
-        if ts is not None and self.last_ts is not None and self.last_ts > 0.0:
-            if ts < self.last_ts:
-                log(logging.DEBUG, "Ignoring out-of-order packet for %s (ts=%.2f < last_ts=%.2f)", self.name, ts, self.last_ts)
-                return False
+    def _evaluate_freshness(self, status: str, ts: float | None, now: float) -> tuple[str, bool]:
+        if self.name in ("mqtt_broker", "telegram"):
+            return status, False
+        if ts is None:
+            # Without TS, we cannot trust freshness, EXCEPT for offline (LWT)
+            return ("unknown" if status != "offline" else status), False
+        age = now - ts
+        if age < -600.0:
+            return ("stale" if status in ("online", "unlocked", "locked", "fresh") else status), True
+        if age > self.stale_threshold and status in ("online", "unlocked", "locked", "fresh", "login_screen"):
+            return "stale", False
+        return status, False
 
-        # Strict TS check for all components (except mqtt_broker/telegram which don't have TS)
-        future_skew = False
-        if self.name not in ("mqtt_broker", "telegram"):
-            if ts is None:
-                # Without TS, we cannot trust freshness, EXCEPT for offline (LWT)
-                if status != "offline":
-                    status = "unknown"
-            else:
-                age = now - ts
-                if age < -600.0:
-                    future_skew = True
-                    if status in ("online", "unlocked", "locked", "fresh"):
-                        status = "stale"
-                elif age > self.stale_threshold:
-                    if status in ("online", "unlocked", "locked", "fresh", "login_screen"):
-                        status = "stale"
+    def update(self, status, boot_id=None, ts=None, is_retained=False, *, log=LOG.log):
+        now = time.time()
+        status = status or "unknown"
+        if boot_id is not None:
+            real_reboot = self.boot_id is not None and boot_id != self.boot_id
+            cold_live_boot = self.boot_id is None and not is_retained and self.status in ("offline", "unknown")
+            if real_reboot or cold_live_boot:
+                log(logging.INFO, "Component %s rebooted or woke from offline (boot_id: %s). Resetting timestamp sequence.", self.name, boot_id)
+                self.last_ts = 0.0
+            self.boot_id = boot_id
 
+        ts = self._normalize_ts(ts, now, is_retained, log)
+        if ts is not None and self.last_ts is not None and self.last_ts > 0.0 and ts < self.last_ts:
+            log(logging.DEBUG, "Ignoring out-of-order packet for %s (ts=%.2f < last_ts=%.2f)", self.name, ts, self.last_ts)
+            return False
+
+        status, future_skew = self._evaluate_freshness(status, ts, now)
         self.status = status
         self._last_future_skew = future_skew
         if ts is not None and not future_skew:
@@ -129,6 +111,8 @@ class ComponentState:
 
 
 class HealthEngine:
+    _log_records: list[tuple[Any, ...]] | None
+
     def __init__(self):
         self._lock = threading.RLock()
         self._log_records = None
@@ -159,14 +143,15 @@ class HealthEngine:
                     yield
                 finally:
                     if records is not None:
-                        self._log_records = None
+                        self._log_records: list[tuple[Any, ...]] | None = None
         finally:
             if records:
                 for record in records:
                     LOG.log(*record)
 
     def _record_log(self, *record):
-        self._log_records.append(record)
+        if self._log_records is not None:
+            self._log_records.append(record)
 
     def update(self, component, status, boot_id=None, ts=None, is_retained=False):
         with self.transaction():
@@ -261,6 +246,19 @@ class HealthEngine:
                 self.shutdown_observed_at = 0.0
                 self._record_log(logging.INFO, "Clearing shutdown observed state")
 
+    def _can_apply_graceful_shutdown(self, comp, name: str, *, boot_id, parsed_ts, is_retained: bool) -> bool:
+        comp_active = comp.status in ("online", "unlocked", "locked", "fresh")
+        if is_retained and comp_active:
+            self._record_log(logging.INFO, "Ignoring retained graceful_shutdown for active %s", name)
+            return False
+        if boot_id and comp.boot_id and boot_id != comp.boot_id and (comp_active or comp.last_ts > 0):
+            self._record_log(logging.INFO, "Ignoring graceful_shutdown from previous boot (%s != %s)", boot_id, comp.boot_id)
+            return False
+        if parsed_ts is not None and parsed_ts > 0 and comp.last_ts > 0 and parsed_ts < comp.last_ts:
+            self._record_log(logging.INFO, "Ignoring stale graceful_shutdown for %s (ts=%.2f < last_ts=%.2f)", name, parsed_ts, comp.last_ts)
+            return False
+        return True
+
     def set_graceful_shutdown(
         self,
         ts=None,
@@ -285,37 +283,10 @@ class HealthEngine:
             now_ts = parsed_ts
 
         with self.transaction():
-            check_components = (
-                [component] if component and component in self.components else ["windows_system", "windows_desktop"]
-            )
+            check_components = [component] if component and component in self.components else ["windows_system", "windows_desktop"]
             for name in check_components:
                 comp = self.components.get(name)
-                if comp is None:
-                    continue
-                comp_active = comp.status in ("online", "unlocked", "locked", "fresh")
-                if is_retained and comp_active:
-                    self._record_log(
-                        logging.INFO,
-                        "Ignoring retained graceful_shutdown for active %s",
-                        name,
-                    )
-                    return False
-                if boot_id and comp.boot_id and boot_id != comp.boot_id and (comp_active or comp.last_ts > 0):
-                    self._record_log(
-                        logging.INFO,
-                        "Ignoring graceful_shutdown from previous boot (%s != %s)",
-                        boot_id,
-                        comp.boot_id,
-                    )
-                    return False
-                if parsed_ts is not None and parsed_ts > 0 and comp.last_ts > 0 and parsed_ts < comp.last_ts:
-                    self._record_log(
-                        logging.INFO,
-                        "Ignoring stale graceful_shutdown for %s (ts=%.2f < last_ts=%.2f)",
-                        name,
-                        parsed_ts,
-                        comp.last_ts,
-                    )
+                if comp is not None and not self._can_apply_graceful_shutdown(comp, name, boot_id=boot_id, parsed_ts=parsed_ts, is_retained=is_retained):
                     return False
 
             if parsed_ts is not None and parsed_ts > now + 300.0:
@@ -325,14 +296,12 @@ class HealthEngine:
             self.graceful_shutdown_at = now_ts
             self.graceful_shutdown_until = now_ts + ttl
             self.graceful_shutdown_reason = reason
-            if "windows_system" in self.components:
-                self.components["windows_system"].status = "offline"
-                self.components["windows_system"].last_ts = max(self.components["windows_system"].last_ts, now_ts)
-                if boot_id:
-                    self.components["windows_system"].boot_id = boot_id
-            if "windows_desktop" in self.components:
-                self.components["windows_desktop"].status = "offline"
-                self.components["windows_desktop"].last_ts = max(self.components["windows_desktop"].last_ts, now_ts)
+            for key in ("windows_system", "windows_desktop"):
+                if key in self.components:
+                    self.components[key].status = "offline"
+                    self.components[key].last_ts = max(self.components[key].last_ts, now_ts)
+            if boot_id and "windows_system" in self.components:
+                self.components["windows_system"].boot_id = boot_id
             if "windows_session" in self.components:
                 self.components["windows_session"].status = "unknown"
             self._record_log(logging.INFO, "Graceful shutdown recorded at %.2f (reason=%s)", now_ts, reason)
@@ -394,7 +363,7 @@ class HealthEngine:
 
     def _evaluate_offline_shutdown(
         self, now: float, telemetry_age: Any, sys_status: str, desk_status: str, sess_status: str, esp_status: str,
-    ) -> Optional[PCStateInfo]:
+    ) -> PCStateInfo | None:
         offline_statuses = ("offline", "unknown", "stale", "shutdown", "graceful_shutdown")
         is_both_offline = sys_status in offline_statuses and desk_status in offline_statuses
         if not is_both_offline:
@@ -422,28 +391,14 @@ class HealthEngine:
         self, telemetry_age: Any, sys_status: str, desk_status: str, sess_status: str, esp_status: str, telem_fresh: bool,
     ) -> PCStateInfo:
         if sess_status in ("locked", "login_screen"):
-            return self._make_state_info(
-                PCState.LOCKED, "🟡 Экран входа", "Экран Windows заблокирован или ожидает входа",
-                telemetry_age, sys_status, desk_status, sess_status, esp_status,
-            )
+            return self._make_state_info(PCState.LOCKED, "🟡 Экран входа", "Экран Windows заблокирован или ожидает входа", telemetry_age, sys_status, desk_status, sess_status, esp_status)
         if sess_status != "unlocked":
-            return self._make_state_info(
-                PCState.BOOTING, "🟡 Загружается", f"Система отвечает, сессия: {sess_status}",
-                telemetry_age, sys_status, desk_status, sess_status, esp_status,
-            )
+            return self._make_state_info(PCState.BOOTING, "🟡 Загружается", f"Система отвечает, сессия: {sess_status}", telemetry_age, sys_status, desk_status, sess_status, esp_status)
 
         if desk_status == "online" and telem_fresh:
             if esp_status in ("offline", "stale"):
-                return self._make_state_info(
-                    PCState.DEGRADED, "🟡 ESP недоступна",
-                    "Сеанс разблокирован, но модуль питания ESP8266 недоступен (отключен)",
-                    telemetry_age, sys_status, desk_status, sess_status, esp_status,
-                )
-            return self._make_state_info(
-                PCState.READY, "🟢 Готов к работе",
-                "Сеанс разблокирован, desktop-агент онлайн, телеметрия свежая",
-                telemetry_age, sys_status, desk_status, sess_status, esp_status,
-            )
+                return self._make_state_info(PCState.DEGRADED, "🟡 ESP недоступна", "Сеанс разблокирован, но модуль питания ESP8266 недоступен (отключен)", telemetry_age, sys_status, desk_status, sess_status, esp_status)
+            return self._make_state_info(PCState.READY, "🟢 Готов к работе", "Сеанс разблокирован, desktop-агент онлайн, телеметрия свежая", telemetry_age, sys_status, desk_status, sess_status, esp_status)
 
         reasons = []
         if desk_status != "online":
@@ -469,22 +424,15 @@ class HealthEngine:
         telem_status = self.get_status("telemetry")
 
         if mqtt_status != "online":
-            return self._make_state_info(
-                PCState.UNREACHABLE, "⚪ Нет связи с системой", "Бот потерял связь с MQTT-брокером",
-                telemetry_age, sys_status, desk_status, sess_status, esp_status, mqtt_online=False,
-            )
+            return self._make_state_info(PCState.UNREACHABLE, "⚪ Нет связи с системой", "Бот потерял связь с MQTT-брокером", telemetry_age, sys_status, desk_status, sess_status, esp_status, mqtt_online=False)
 
-        shutdown_info = self._evaluate_offline_shutdown(
-            now, telemetry_age, sys_status, desk_status, sess_status, esp_status,
-        )
+        shutdown_info = self._evaluate_offline_shutdown(now, telemetry_age, sys_status, desk_status, sess_status, esp_status)
         if shutdown_info is not None:
             return shutdown_info
 
         telem_fresh = telem_status == "fresh" and telemetry_age is not None and telemetry_age <= 90.0
         if sys_status == "online":
-            return self._evaluate_system_online(
-                telemetry_age, sys_status, desk_status, sess_status, esp_status, telem_fresh,
-            )
+            return self._evaluate_system_online(telemetry_age, sys_status, desk_status, sess_status, esp_status, telem_fresh)
 
         if desk_status == "online" or telem_fresh:
             effective_sess = "unlocked" if sess_status in ("unknown", "", None) else sess_status

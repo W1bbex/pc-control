@@ -79,26 +79,42 @@ def apply_led_preset(app, preset_id: str):
     return rgb, name, cmd_id
 
 
-def apply_stealth_state(app, chat_id: int, state: str, message_id=None, is_command: bool = False, callback_id=None):
-    """Dispatch stealth_mode change and update/send the stealth control card."""
-    if state in ("on", "off"):
-        if getattr(app.mqtt, "desktop_status", None) != "online":
-            err_msg = "Desktop-агент не в сети."
-            if callback_id:
-                app.ui.answer_callback(callback_id, err_msg, alert=True)
-            else:
-                app.ui.send_message(chat_id, f"❌ {err_msg} Режим скрытности недоступен.")
-            return None
+def _reply_stealth_feedback(app, chat_id: int, *, callback_id, callback_text: str, chat_text: str, alert: bool = False) -> None:
+    if callback_id:
+        app.ui.answer_callback(callback_id, callback_text, alert=alert)
+    else:
+        app.ui.send_message(chat_id, chat_text)
 
-    if state == "on":
-        if not app.mqtt.publish_desktop_action("stealth_mode", {"state": "on"}):
-            if callback_id:
-                app.ui.answer_callback(callback_id, "Не удалось отправить команду скрытности: MQTT недоступен.", alert=True)
-            else:
-                app.ui.send_message(chat_id, "Не удалось отправить команду скрытности. MQTT недоступен.")
-            return None
-        if callback_id:
-            app.ui.answer_callback(callback_id, "Команда скрытности отправлена.")
+
+def _toggle_stealth_mode(app, chat_id: int, state: str, *, message_id=None, is_command: bool = False, callback_id=None):
+    if getattr(app.mqtt, "desktop_status", None) != "online":
+        err_msg = "Desktop-агент не в сети."
+        _reply_stealth_feedback(
+            app,
+            chat_id,
+            callback_id=callback_id,
+            callback_text=err_msg,
+            chat_text=f"❌ {err_msg} Режим скрытности недоступен.",
+            alert=True,
+        )
+        return None
+
+    if not app.mqtt.publish_desktop_action("stealth_mode", {"state": state}):
+        _reply_stealth_feedback(
+            app,
+            chat_id,
+            callback_id=callback_id,
+            callback_text="Не удалось отправить команду скрытности: MQTT недоступен.",
+            chat_text="Не удалось отправить команду скрытности. MQTT недоступен.",
+            alert=True,
+        )
+        return None
+
+    if callback_id:
+        app.ui.answer_callback(callback_id, "Команда скрытности отправлена.")
+
+    is_on = state == "on"
+    if is_on:
         hint = (
             "<i>Снятие режима: /stealth off или кнопка ниже.\n"
             "Локальный выход: <code>Win+W+1</code></i>"
@@ -113,25 +129,7 @@ def apply_stealth_state(app, chat_id: int, state: str, message_id=None, is_comma
             "• Системный звук заглушен\n\n"
             f"{hint}"
         )
-        kwargs = {"reply_markup": app.ui.templates.stealth_menu_markup(active=True)}
-        if message_id is not None:
-            kwargs["message_id"] = message_id
-        msg = app.ui.send_message(chat_id, text, **kwargs)
-        if isinstance(msg, dict) and msg.get("message_id"):
-            app.active_stealth_card = (chat_id, msg["message_id"])
-        elif message_id:
-            app.active_stealth_card = (chat_id, message_id)
-        return msg
-
-    if state == "off":
-        if not app.mqtt.publish_desktop_action("stealth_mode", {"state": "off"}):
-            if callback_id:
-                app.ui.answer_callback(callback_id, "Не удалось отправить команду скрытности: MQTT недоступен.", alert=True)
-            else:
-                app.ui.send_message(chat_id, "Не удалось отправить команду скрытности. MQTT недоступен.")
-            return None
-        if callback_id:
-            app.ui.answer_callback(callback_id, "Команда скрытности отправлена.")
+    else:
         app.active_stealth_card = None
         text = (
             "<b>🔓 Режим скрытности отключен</b>\n\n"
@@ -139,12 +137,22 @@ def apply_stealth_state(app, chat_id: int, state: str, message_id=None, is_comma
             "• Поглощение ввода снято\n"
             "• Звук восстановлен"
         )
-        kwargs = {"reply_markup": app.ui.templates.stealth_menu_markup(active=False)}
-        if message_id is not None:
-            kwargs["message_id"] = message_id
-        return app.ui.send_message(chat_id, text, **kwargs)
 
-    is_active = bool(app.monitoring.latest_telemetry.get("stealth_mode")) if getattr(app.monitoring, "latest_telemetry", None) else False
+    kwargs = {"reply_markup": app.ui.templates.stealth_menu_markup(active=is_on)}
+    if message_id is not None:
+        kwargs["message_id"] = message_id
+    msg = app.ui.send_message(chat_id, text, **kwargs)
+    if is_on:
+        if isinstance(msg, dict) and msg.get("message_id"):
+            app.active_stealth_card = (chat_id, msg["message_id"])
+        elif message_id:
+            app.active_stealth_card = (chat_id, message_id)
+    return msg
+
+
+def _send_stealth_status(app, chat_id: int):
+    latest = getattr(app.monitoring, "latest_telemetry", None)
+    is_active = bool(latest.get("stealth_mode")) if latest else False
     status_label = "🟢 АКТИВЕН" if is_active else "⚪ ВЫКЛЮЧЕН"
     text = (
         f"<b>🕶️ Режим скрытности (Blackout Mode)</b>\n\n"
@@ -156,3 +164,17 @@ def apply_stealth_state(app, chat_id: int, state: str, message_id=None, is_comma
     if is_active and isinstance(msg, dict) and msg.get("message_id"):
         app.active_stealth_card = (chat_id, msg["message_id"])
     return msg
+
+
+def apply_stealth_state(app, chat_id: int, state: str, message_id=None, is_command: bool = False, callback_id=None):
+    """Dispatch stealth_mode change and update/send the stealth control card."""
+    if state in ("on", "off"):
+        return _toggle_stealth_mode(
+            app,
+            chat_id,
+            state,
+            message_id=message_id,
+            is_command=is_command,
+            callback_id=callback_id,
+        )
+    return _send_stealth_status(app, chat_id)

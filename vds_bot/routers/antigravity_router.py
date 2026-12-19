@@ -6,7 +6,6 @@ from __future__ import annotations
 import logging
 import time
 import uuid
-from typing import Optional
 
 from vds_bot.antigravity_ui import (
     antigravity_account_markup,
@@ -53,7 +52,7 @@ def _publish_ag_cmd(
     args,
     item,
     *,
-    timeout: Optional[int] = None,
+    timeout: int | None = None,
     capture_lease: bool = False,
 ):
     cmd_id = f"desk-{uuid.uuid4().hex}"
@@ -92,7 +91,7 @@ def _resolve_account_id(app, account_ref: str) -> str:
     return account_ref
 
 
-def _find_account_email(app, account_ref: str) -> Optional[str]:
+def _find_account_email(app, account_ref: str) -> str | None:
     resolved_id = _resolve_account_id(app, account_ref)
     raw_data = getattr(app, "latest_antigravity_data", None)
     data = raw_data if isinstance(raw_data, dict) else {}
@@ -150,75 +149,62 @@ def route_antigravity_command(app, chat_id: int, text: str) -> bool:
     return False
 
 
-def route_antigravity_callback(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
-    """Handle inline button callbacks for unified Antigravity UI."""
-    if data == "ag_noop":
-        app.ui.answer_callback(callback_id, "Этот профиль уже активен.")
-        return True
+def _parse_ag_switch_callback(tail: str) -> tuple[str | None, str]:
+    target: str | None = None
+    acc_ref = tail
+    if ":" in tail:
+        maybe_target, maybe_ref = tail.split(":", 1)
+        if maybe_target in ("all", "ide", "classic", "agy", "default"):
+            target = None if maybe_target == "default" else maybe_target
+            acc_ref = maybe_ref.strip()
+    return target, acc_ref
 
-    if data == "ag_overflow_info":
-        app.ui.answer_callback(callback_id, "Показаны первые 25 аккаунтов.")
-        return True
 
-    if data in {"antigravity_menu", "ag_refresh"}:
-        app.ui.answer_callback(callback_id, "Загружаю профили и квоты...")
+def _render_cached_ag_view(
+    app,
+    view_name: str,
+    chat_id: int,
+    message_id: int,
+    *,
+    acc_ref: str = "",
+) -> None:
+    cached = getattr(app, "latest_antigravity_data", None)
+    if not isinstance(cached, dict):
         open_antigravity_menu(app, chat_id, message_id=message_id, refresh_live=False)
-        return True
+        return
+    if view_name == "antigravity_menu" and cached.get("accounts") is not None:
+        text = antigravity_card_text(cached)
+        markup = antigravity_card_markup(cached)
+    elif view_name == "antigravity_account" and cached.get("accounts"):
+        text = antigravity_account_text(cached, acc_ref)
+        markup = antigravity_account_markup(cached, acc_ref)
+    elif view_name == "antigravity_settings" and isinstance(cached.get("settings"), dict):
+        text = antigravity_settings_text(cached)
+        markup = antigravity_settings_markup(cached)
+    else:
+        open_antigravity_menu(app, chat_id, message_id=message_id, refresh_live=False)
+        return
+    with get_app_state_lock(app):
+        navigate_card(app, view_name, chat_id=chat_id, message_id=message_id)
+    app.ui.send_message(
+        chat_id,
+        text,
+        reply_markup=markup,
+        message_id=message_id,
+    )
 
-    if data == "ag_refresh_live":
-        app.ui.answer_callback(callback_id, "Запрашиваю live-квоты Google API...")
-        open_antigravity_menu(app, chat_id, message_id=message_id, refresh_live=True)
-        return True
 
-    if data == "ag_back_list":
-        app.ui.answer_callback(callback_id, "")
-        cached = getattr(app, "latest_antigravity_data", None)
-        if isinstance(cached, dict) and cached.get("accounts") is not None:
-            with get_app_state_lock(app):
-                navigate_card(app, "antigravity_menu", chat_id=chat_id, message_id=message_id)
-            app.ui.send_message(
-                chat_id,
-                antigravity_card_text(cached),
-                reply_markup=antigravity_card_markup(cached),
-                message_id=message_id,
-            )
-        else:
-            open_antigravity_menu(app, chat_id, message_id=message_id, refresh_live=False)
-        return True
-
+def _route_ag_prefix_callback(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     if data.startswith("ag_account:"):
         acc_ref = data.split(":", 1)[1].strip()
         app.ui.answer_callback(callback_id, "")
-        cached = getattr(app, "latest_antigravity_data", None)
-        if isinstance(cached, dict) and cached.get("accounts"):
-            with get_app_state_lock(app):
-                navigate_card(app, "antigravity_account", chat_id=chat_id, message_id=message_id)
-            app.ui.send_message(
-                chat_id,
-                antigravity_account_text(cached, acc_ref),
-                reply_markup=antigravity_account_markup(cached, acc_ref),
-                message_id=message_id,
-            )
-        else:
-            open_antigravity_menu(app, chat_id, message_id=message_id)
+        _render_cached_ag_view(app, "antigravity_account", chat_id, message_id, acc_ref=acc_ref)
         return True
 
     if data.startswith("ag_switch:"):
-        tail = data.split(":", 1)[1].strip()
-        target: Optional[str] = None
-        acc_ref = tail
-        if ":" in tail:
-            maybe_target, maybe_ref = tail.split(":", 1)
-            if maybe_target in ("all", "ide", "classic", "agy", "default"):
-                target = None if maybe_target == "default" else maybe_target
-                acc_ref = maybe_ref.strip()
+        target, acc_ref = _parse_ag_switch_callback(data.split(":", 1)[1].strip())
         app.ui.answer_callback(callback_id, "Переключаю аккаунт...")
         switch_antigravity_account(app, chat_id, account_id=acc_ref, message_id=message_id, target=target)
-        return True
-
-    if data == "ag_warmup":
-        app.ui.answer_callback(callback_id, "Запускаю прогрев готовых аккаунтов...")
-        warmup_antigravity(app, chat_id, message_id=message_id)
         return True
 
     if data.startswith("ag_ping:"):
@@ -228,26 +214,46 @@ def route_antigravity_callback(app, data: str, chat_id: int, message_id: int, ca
         warmup_antigravity(app, chat_id, email=email, message_id=message_id)
         return True
 
-    if data == "ag_settings":
-        app.ui.answer_callback(callback_id, "")
-        cached = getattr(app, "latest_antigravity_data", None)
-        if isinstance(cached, dict) and isinstance(cached.get("settings"), dict):
-            with get_app_state_lock(app):
-                navigate_card(app, "antigravity_settings", chat_id=chat_id, message_id=message_id)
-            app.ui.send_message(
-                chat_id,
-                antigravity_settings_text(cached),
-                reply_markup=antigravity_settings_markup(cached),
-                message_id=message_id,
-            )
-        else:
-            open_antigravity_menu(app, chat_id, message_id=message_id)
-        return True
-
     if data.startswith("ag_cfg:"):
         key = data.split(":", 1)[1].strip()
         app.ui.answer_callback(callback_id, "Сохраняю настройку...")
         update_antigravity_setting(app, chat_id, key=key, message_id=message_id)
+        return True
+
+    return False
+
+
+_SIMPLE_AG_CALLBACKS = {
+    "ag_noop": "Этот профиль уже активен.",
+    "ag_overflow_info": "Показаны первые 25 аккаунтов.",
+}
+
+
+def route_antigravity_callback(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+    """Handle inline button callbacks for unified Antigravity UI."""
+    simple_msg = _SIMPLE_AG_CALLBACKS.get(data)
+    if simple_msg is not None:
+        app.ui.answer_callback(callback_id, simple_msg)
+        return True
+
+    if data in {"antigravity_menu", "ag_refresh", "ag_refresh_live"}:
+        refresh_live = data == "ag_refresh_live"
+        app.ui.answer_callback(
+            callback_id,
+            "Запрашиваю live-квоты Google API..." if refresh_live else "Загружаю профили и квоты...",
+        )
+        open_antigravity_menu(app, chat_id, message_id=message_id, refresh_live=refresh_live)
+        return True
+
+    if data in {"ag_back_list", "ag_settings"}:
+        app.ui.answer_callback(callback_id, "")
+        view = "antigravity_menu" if data == "ag_back_list" else "antigravity_settings"
+        _render_cached_ag_view(app, view, chat_id, message_id)
+        return True
+
+    if data == "ag_warmup":
+        app.ui.answer_callback(callback_id, "Запускаю прогрев готовых аккаунтов...")
+        warmup_antigravity(app, chat_id, message_id=message_id)
         return True
 
     if data == "ag_restart":
@@ -260,13 +266,13 @@ def route_antigravity_callback(app, data: str, chat_id: int, message_id: int, ca
         heal_antigravity(app, chat_id, message_id=message_id)
         return True
 
-    return False
+    return _route_ag_prefix_callback(app, data, chat_id, message_id, callback_id)
 
 
 def open_antigravity_menu(
     app,
     chat_id: int,
-    message_id: Optional[int] = None,
+    message_id: int | None = None,
     *,
     refresh_live: bool = False,
 ) -> None:
@@ -326,9 +332,9 @@ def switch_antigravity_account(
     app,
     chat_id: int,
     account_id: str,
-    message_id: Optional[int] = None,
+    message_id: int | None = None,
     *,
-    target: Optional[str] = None,
+    target: str | None = None,
 ) -> None:
     """Send switch command to desktop agent."""
 
@@ -377,8 +383,8 @@ def warmup_antigravity(
     app,
     chat_id: int,
     *,
-    email: Optional[str] = None,
-    message_id: Optional[int] = None,
+    email: str | None = None,
+    message_id: int | None = None,
 ) -> None:
     """Trigger manual warmup ping cycle on desktop agent."""
 
@@ -425,7 +431,7 @@ def update_antigravity_setting(
     chat_id: int,
     *,
     key: str,
-    message_id: Optional[int] = None,
+    message_id: int | None = None,
 ) -> None:
     """Toggle or cycle an Antigravity setting via desktop agent."""
 
@@ -455,7 +461,7 @@ def update_antigravity_setting(
         )
 
 
-def restart_antigravity_ide(app, chat_id: int, message_id: Optional[int] = None) -> None:
+def restart_antigravity_ide(app, chat_id: int, message_id: int | None = None) -> None:
     """Send restart IDE command to desktop agent."""
 
     back_markup = _back_markup(app, "antigravity_menu" if message_id else "menu")
@@ -520,7 +526,7 @@ def export_antigravity_accounts(app, chat_id: int) -> None:
         )
 
 
-def heal_antigravity(app, chat_id: int, message_id: Optional[int] = None) -> None:
+def heal_antigravity(app, chat_id: int, message_id: int | None = None) -> None:
     """Send heal/fix command to desktop agent to rotate VPN and restart Antigravity."""
 
     back_target = "apps_menu" if getattr(app, "current_menu_view", None) == "apps_menu" else ("antigravity_menu" if message_id else "menu")
