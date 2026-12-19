@@ -131,7 +131,7 @@ jobs:
       - name: Check VDS bot code
         run: python -m ruff check agent.py boot_agent.py core system desktop vds_bot scripts tests
       - name: Type-check VDS bot and core
-        run: python -m mypy
+        run: python -m mypy vds_bot core
       - name: Run VDS bot and cross-platform tests
         run: |
           python -m pytest \

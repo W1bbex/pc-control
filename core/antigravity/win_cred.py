@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import ctypes
-import os
+import sys
 from ctypes import wintypes
 from dataclasses import dataclass
 
@@ -61,7 +61,7 @@ def _get_last_error() -> int:
 
 
 def _load_advapi():
-    if os.name != "nt":
+    if sys.platform != "win32":
         raise RuntimeError("Windows Credential Manager is only available on Windows")
     advapi = ctypes.WinDLL("advapi32", use_last_error=True)
 
@@ -88,7 +88,7 @@ def read_windows_credential_snapshot(
     target: str = WINDOWS_CREDENTIAL_TARGET,
 ) -> WindowsCredentialSnapshot | None:
     """Read raw Windows Credential Manager entry and metadata, or None if absent/non-Windows."""
-    if os.name != "nt":
+    if sys.platform != "win32":
         return None
     advapi = _load_advapi()
     cred_ptr = PCREDENTIALW()
@@ -211,7 +211,7 @@ def restore_windows_credential_snapshot(
     target: str = WINDOWS_CREDENTIAL_TARGET,
 ) -> None:
     """Restore a previously captured credential snapshot (or delete if previously absent)."""
-    if os.name != "nt":
+    if sys.platform != "win32":
         return
     advapi = _load_advapi()
     if snapshot is None:
