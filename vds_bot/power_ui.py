@@ -10,7 +10,7 @@ Pure presentation layer conforming to User Rule 3:
 from __future__ import annotations
 
 import html
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 from .telegram_ui import ICONS
 
@@ -301,8 +301,9 @@ def render_launch_card(
     auto_workspace: bool,
 ) -> Tuple[str, Dict[str, Any]]:
     """Build text and inline markup for the active power/unlock progress card."""
-    if hasattr(ui, "launch_card_text") and hasattr(ui, "launch_card_markup"):
-        text = ui.launch_card_text(
+    templates = getattr(ui, "templates", None)
+    if templates is not None and hasattr(templates, "launch_card_text"):
+        text = templates.launch_card_text(
             stage=stage,
             elapsed_seconds=elapsed,
             session_status=session_status,
@@ -315,7 +316,7 @@ def render_launch_card(
             unlocked_elapsed=unlocked_elapsed,
             is_delayed=is_delayed,
         )
-        markup = ui.launch_card_markup(
+        markup = launch_card_markup(
             stage=stage,
             target_mode=target_mode,
             target_label=target_label,
@@ -323,3 +324,54 @@ def render_launch_card(
         )
         return text, markup
     return "<b>ПК запускается...</b>", get_unlocking_markup(auto_game=auto_game, auto_workspace=auto_workspace)
+
+
+def _icon_btn(text: str, style: str, callback_data: str, icon_id: Optional[str]) -> Dict[str, Any]:
+    btn: Dict[str, Any] = {"text": text, "style": style, "callback_data": callback_data}
+    if icon_id:
+        btn["icon_custom_emoji_id"] = icon_id
+    return btn
+
+
+def reboot_menu_markup(back_button_fn: Callable[[str], list]) -> Dict[str, Any]:
+    refresh = ICONS.get("refresh")
+    return {
+        "inline_keyboard": [
+            [_icon_btn("Перезагрузка + Разблок", "success", "reboot_ask:unlock", refresh)],
+            [_icon_btn("Только перезагрузка", "primary", "reboot_ask:plain", refresh)],
+            back_button_fn("power_menu"),
+        ]
+    }
+
+
+def launch_card_markup(
+    stage: str = "POWERING_ON",
+    target_mode: Optional[str] = None,
+    target_label: Optional[str] = None,
+    show_emergency: bool = False,
+) -> Dict[str, Any]:
+    rows: list = []
+    if target_mode is None and stage == "POWERING_ON":
+        rows.append([_icon_btn("Разблок + Сетап", "success", "flow_unlock_and_workspace", ICONS.get("apps"))])
+        rows.append([
+            _icon_btn("Только разблок", "primary", "flow_unlock_yes", ICONS.get("lock")),
+            _icon_btn("Разблок + Игра", "primary", "flow_unlock_and_game", ICONS.get("game")),
+        ])
+        rows.append([_icon_btn("Без разблокировки", "danger", "flow_unlock_no", ICONS.get("cross"))])
+    else:
+        rows.append([_icon_btn(target_label or "Разблок запланирован", "success", "noop", ICONS.get("check"))])
+        rows.append([_icon_btn("Отмена", "danger", "flow_unlock_no", ICONS.get("cross"))])
+
+    if show_emergency:
+        alert_icon = ICONS.get("alert") or ICONS.get("power")
+        rows.append([_icon_btn("Аварийное выключение", "danger", "emergency_power_off", alert_icon)])
+    return {"inline_keyboard": rows}
+
+
+def emergency_power_off_confirm_markup() -> Dict[str, Any]:
+    return {
+        "inline_keyboard": [
+            [_icon_btn("Да, выключить принудительно", "danger", "emergency_power_off_confirm", ICONS.get("power"))],
+            [_icon_btn("Отмена", "primary", "power_menu", ICONS.get("cross"))],
+        ]
+    }

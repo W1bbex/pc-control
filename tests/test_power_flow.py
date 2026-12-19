@@ -80,7 +80,7 @@ def test_unlock_retry_launches_persisted_workspace_with_selected_vpn():
 
 def test_power_flow_check_timeout_expires_waiting_workspace_decision():
     ui = MagicMock()
-    ui.back_button.side_effect = lambda target: {"inline_keyboard": [[{"text": "Back", "callback_data": target}]]}
+    ui.templates.back_button.side_effect = lambda target: {"inline_keyboard": [[{"text": "Back", "callback_data": target}]]}
     flow = PowerFlowManager(telegram_ui=ui, mqtt_gateway=MagicMock())
     flow.stage = PowerFlowStage.WAITING_WORKSPACE_DECISION
     flow.chat_id = 123
@@ -190,7 +190,7 @@ def test_selecting_workspace_mode_blocks_periodic_launch_card_overwrite():
     assert flow.selecting_mode is True
 
     ui.send_message.reset_mock()
-    flow._update_launch_card(force=False)
+    flow.update_launch_card(force=False)
     ui.send_message.assert_not_called()
 
     assert route_workspace_callback(app, "flow_workspace_vpn:incy", 123456, 999, "cb_2") is True
@@ -533,7 +533,7 @@ def test_fast_reboot_rejection_before_answer_callback_is_not_lost_or_overwritten
 
     monkeypatch.setattr(power_flow_mod, "FLOW_STATE_PATH", tmp_path / "flow.json")
     ui = MagicMock()
-    ui.back_button.side_effect = lambda target: [{"text": "Назад", "callback_data": target}]
+    ui.templates.back_button.side_effect = lambda target: [{"text": "Назад", "callback_data": target}]
     mqtt = MagicMock(system_status="online", desktop_status="online", system_session="unlocked")
     mqtt.health.components = {"windows_system": MagicMock(boot_id="boot-1")}
     mqtt.generate_command_id.return_value = "sys-fast-reject"
@@ -557,7 +557,7 @@ def test_fast_reboot_rejection_before_answer_callback_is_not_lost_or_overwritten
 def test_unlock_dispatch_uses_45s_timeout_and_timeout_triggers_second_attempt(tmp_path, monkeypatch):
     monkeypatch.setattr(power_flow_mod, "FLOW_STATE_PATH", tmp_path / "flow.json")
     ui = MagicMock()
-    ui.back_button.side_effect = lambda target: [{"text": "Назад", "callback_data": target}]
+    ui.templates.back_button.side_effect = lambda target: [{"text": "Назад", "callback_data": target}]
     mqtt = MagicMock(system_status="online", system_session="locked")
     dispatched = []
     mqtt.publish_system_action.side_effect = lambda action, **kw: dispatched.append((action, kw)) or kw["command_id"]
@@ -586,7 +586,7 @@ def test_unlock_dispatch_uses_45s_timeout_and_timeout_triggers_second_attempt(tm
 def test_cancel_workspace_warns_when_mqtt_publish_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(power_flow_mod, "FLOW_STATE_PATH", tmp_path / "flow.json")
     ui = MagicMock()
-    ui.back_button.side_effect = lambda target: [{"text": "Назад", "callback_data": target}]
+    ui.templates.back_button.side_effect = lambda target: [{"text": "Назад", "callback_data": target}]
     mqtt = MagicMock()
     mqtt.publish_desktop_action.return_value = None
     flow = PowerFlowManager(ui, mqtt)
@@ -638,7 +638,7 @@ def test_reboot_flow_ignores_mqtt_disconnect_and_same_boot_id(tmp_path, monkeypa
 def test_waiting_workspace_decision_expires_on_check_timeout_and_allows_power_on(tmp_path, monkeypatch):
     monkeypatch.setattr(power_flow_mod, "FLOW_STATE_PATH", tmp_path / "flow.json")
     ui = MagicMock()
-    ui.back_button.side_effect = lambda target: {"inline_keyboard": [[{"text": "Back", "callback_data": target}]]}
+    ui.templates.back_button.side_effect = lambda target: {"inline_keyboard": [[{"text": "Back", "callback_data": target}]]}
     mqtt = MagicMock(esp_status="online")
     mqtt.publish_esp_action.return_value = "esp-1"
 
@@ -663,7 +663,7 @@ def test_waiting_workspace_decision_expires_on_check_timeout_and_allows_power_on
 def test_cancel_workspace_reports_not_delivered_when_workspace_id_missing(tmp_path, monkeypatch):
     monkeypatch.setattr(power_flow_mod, "FLOW_STATE_PATH", tmp_path / "flow.json")
     ui = MagicMock()
-    ui.back_button.side_effect = lambda target: {"inline_keyboard": []}
+    ui.templates.back_button.side_effect = lambda target: {"inline_keyboard": []}
     mqtt = MagicMock()
     flow = PowerFlowManager(ui, mqtt)
     flow.stage = PowerFlowStage.WORKSPACE_RUNNING

@@ -109,7 +109,7 @@ def test_power_flow_on_unlock_success_calls_game_cb():
     with patch.object(PowerFlowManager, "load_state"), patch.object(PowerFlowManager, "save_state"):
         flow = PowerFlowManager(ui, mqtt)
         game_started = []
-        flow.on_game_start_cb = lambda cid, card_message_id=None, game="gta5", vpn="incy": game_started.append((cid, game, vpn))
+        flow.on_game_start_cb = lambda cid, card_message_id=None, game="gta5", vpn="incy", workspace_id=None: game_started.append((cid, game, vpn))
         flow.auto_launch_game = True
         flow.target_game = "roblox"
         flow.target_game_vpn = "happ"

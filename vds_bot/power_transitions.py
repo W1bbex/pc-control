@@ -261,3 +261,52 @@ def decide_unlocking_session(
     if session in {"no_console", "unknown"}:
         return None, True
     return None, False
+
+
+def get_current_system_boot_id(mqtt: Any) -> Optional[str]:
+    """Return active windows_system boot_id string from MQTT health state, if present."""
+    health = getattr(mqtt, "health", None)
+    components = getattr(health, "components", None)
+    if not isinstance(components, dict):
+        return None
+    comp = components.get("windows_system")
+    boot_id = getattr(comp, "boot_id", None)
+    return boot_id if isinstance(boot_id, str) and boot_id else None
+
+
+def is_mqtt_online_for_reboot(mqtt: Any) -> bool:
+    """Return False when mqtt_online is False or broker health explicitly reports non-online."""
+    if getattr(mqtt, "mqtt_online", True) is False:
+        return False
+    health = getattr(mqtt, "health", None)
+    if health is not None and hasattr(health, "get_status"):
+        broker_status = health.get_status("mqtt_broker")
+        if isinstance(broker_status, str) and broker_status != "online":
+            return False
+    return True
+
+
+def decide_unlock_attempt(
+    stage: str,
+    pending_unlock_command_id: Optional[str],
+    pending_unlock_sent_at: float,
+    unlock_attempts: int,
+    dispatch_in_flight: bool,
+    now: float,
+) -> Tuple[Literal["skip", "fail", "dispatch"], bool, Optional[str]]:
+    """Return (action, clear_pending_cmd, fail_reason) for claiming an unlock attempt."""
+    if stage != PowerFlowStage.UNLOCKING:
+        return "skip", False, None
+    clear_pending = False
+    if pending_unlock_command_id:
+        if unlock_ack_expired(pending_unlock_sent_at, now):
+            clear_pending = True
+            if unlock_attempts >= MAX_UNLOCK_ATTEMPTS:
+                return "fail", True, "Таймаут ответа от агента при разблокировке."
+        else:
+            return "skip", False, None
+    if dispatch_in_flight:
+        return "skip", clear_pending, None
+    if unlock_attempts >= MAX_UNLOCK_ATTEMPTS:
+        return "fail", clear_pending, "Не удалось разблокировать Windows за 2 попытки."
+    return "dispatch", clear_pending, None
