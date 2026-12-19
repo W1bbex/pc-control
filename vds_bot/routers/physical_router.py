@@ -5,6 +5,7 @@ import logging
 from typing import Any, Callable
 
 from vds_bot.physical_button import PHYSICAL_TEST_TIMEOUT_SECONDS
+from vds_bot.physical_ui import format_password_display
 
 LOG = logging.getLogger("pc-control-bot.routers.physical")
 
@@ -179,7 +180,7 @@ def _handle_password_delete(app, chat_id: int, message_id: int, callback_id: str
     markup = {
         "inline_keyboard": [
             [{"text": "🗑 Да, удалить пароль", "style": "danger", "callback_data": "physical_password_delete_confirm"}],
-            app.ui.back_button("physical_button"),
+            app.ui.templates.back_button("physical_button"),
         ]
     }
     app.ui.send_message(
@@ -228,7 +229,7 @@ def _handle_unlock_pat_save(app, chat_id: int, message_id: int, callback_id: str
         pbtn.active_message_id = None
         pbtn.saved_unlock_pattern = seq
         markup = pbtn.physical_control_markup()
-        pat_disp = pbtn.format_password_display(seq)
+        pat_disp = format_password_display(seq)
     app.ui.answer_callback(callback_id, "Сохраняю...")
     if was_unlock_record and getattr(app.mqtt, "esp_status", None) == "online":
         app.mqtt.publish_esp_action("STOP_PHYSICAL_UNLOCK_RECORDING")

@@ -104,7 +104,7 @@ class TestPhysicalButtonManager(unittest.TestCase):
             self.mgr.handle_event({"event": "press", "kind": kind, "duration_ms": duration}, chat_id=123)
 
         self.assertEqual(len(combo_triggered), 0)
-        self.assertEqual(len(self.mgr.gesture_buffer), 0)
+        self.assertEqual(len(self.mgr._gesture_tracker.gesture_buffer), 0)
 
     def test_single_click_after_debounce_does_not_retrigger_unlock(self):
         unlock_triggered = []
@@ -116,7 +116,7 @@ class TestPhysicalButtonManager(unittest.TestCase):
         self.assertEqual(len(unlock_triggered), 1)
 
         self.mgr.physical_morse_unlock_eligible = True
-        self.mgr.last_unlock_triggered_at -= 3.5
+        self.mgr._gesture_tracker.last_unlock_triggered_at -= 3.5
         self.mgr.handle_event({"event": "press", "kind": "click", "duration_ms": 100}, chat_id=123)
         self.assertEqual(len(unlock_triggered), 1)
 
@@ -131,15 +131,15 @@ class TestPhysicalButtonManager(unittest.TestCase):
         self.mgr.handle_event({"event": "press", "kind": "click", "duration_ms": 100}, chat_id=123)
         self.mgr.handle_event({"event": "press", "kind": "click", "duration_ms": 110}, chat_id=123)
         self.assertEqual(len(unlock_calls), 1)
-        self.assertEqual(self.mgr.last_unlock_consumed_count, 2)
+        self.assertEqual(self.mgr._gesture_tracker.last_unlock_consumed_count, 2)
 
         self.mgr.physical_morse_unlock_eligible = True
-        self.mgr.gesture_buffer = [(s, t - 10.0) for (s, t) in self.mgr.gesture_buffer]
-        self.mgr.last_unlock_triggered_at -= 10.0
+        self.mgr._gesture_tracker.gesture_buffer = [(s, t - 10.0) for (s, t) in self.mgr._gesture_tracker.gesture_buffer]
+        self.mgr._gesture_tracker.last_unlock_triggered_at -= 10.0
 
         self.mgr.handle_event({"event": "press", "kind": "click", "duration_ms": 100}, chat_id=123)
-        self.assertEqual(self.mgr.last_unlock_consumed_count, 0)
-        self.assertEqual(len(self.mgr.gesture_buffer), 1)
+        self.assertEqual(self.mgr._gesture_tracker.last_unlock_consumed_count, 0)
+        self.assertEqual(len(self.mgr._gesture_tracker.gesture_buffer), 1)
 
         self.mgr.handle_event({"event": "press", "kind": "click", "duration_ms": 100}, chat_id=123)
         self.assertEqual(len(unlock_calls), 2)
@@ -161,7 +161,7 @@ class TestPhysicalButtonManager(unittest.TestCase):
         self.assertIn("1 из 3", last_call_text)
 
     def test_failed_morse_shortly_after_unlock_gesture_is_suppressed(self):
-        self.mgr.last_unlock_gesture_at = time.time()
+        self.mgr._gesture_tracker.last_unlock_gesture_at = time.time()
         self.mock_ui.send_message.reset_mock()
         self.mgr.handle_event({"event": "failed", "failed_attempts": 1}, chat_id=123)
         self.mock_ui.send_message.assert_not_called()
@@ -246,6 +246,7 @@ def test_physical_button_none_attempts_and_delete_confirm():
 
 def test_power_flow_and_physical_button_concurrency_and_timeout_helpers():
     from vds_bot.physical_button import PhysicalButtonManager
+    from vds_bot.physical_events import handle_unlock_gesture_triggered
 
     ui = MagicMock()
     mqtt = MagicMock()
@@ -269,7 +270,7 @@ def test_power_flow_and_physical_button_concurrency_and_timeout_helpers():
 
     def worker():
         barrier.wait(timeout=5)
-        btn._handle_unlock_gesture_triggered(42)
+        handle_unlock_gesture_triggered(btn, 42)
 
     threads = [threading.Thread(target=worker) for _ in range(4)]
     for t in threads:

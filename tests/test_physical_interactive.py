@@ -128,7 +128,7 @@ def test_gestures_isolated_during_active_configuration_modes():
 def test_physical_control_markup_dynamic_buttons():
     """Verify clean physical button menu shows buttons conditionally."""
     mock_ui = MagicMock()
-    mock_ui.back_button.return_value = [{"text": "⬅ Назад", "callback_data": "settings_menu"}]
+    mock_ui.templates.back_button.return_value = [{"text": "⬅ Назад", "callback_data": "settings_menu"}]
     mock_mqtt = MagicMock()
     mgr = PhysicalButtonManager(mock_ui, mock_mqtt)
 

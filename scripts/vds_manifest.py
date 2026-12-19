@@ -22,6 +22,8 @@ VDS_MANIFEST_FILES: tuple[str, ...] = (
     "vds_bot/mqtt_notifications.py",
     "vds_bot/pending_timeouts.py",
     "vds_bot/physical_button.py",
+    "vds_bot/physical_events.py",
+    "vds_bot/physical_morse.py",
     "vds_bot/physical_ui.py",
     "vds_bot/player_manager.py",
     "vds_bot/power_effects.py",

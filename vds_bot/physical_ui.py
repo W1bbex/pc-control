@@ -107,7 +107,7 @@ def render_physical_control_markup(ui: Any, has_password: bool, esp_locked: bool
             unl_btn["icon_custom_emoji_id"] = ICONS.get("check")
         keyboard.append([unl_btn])
 
-    keyboard.append(ui.back_button("settings_menu"))
+    keyboard.append(ui.templates.back_button("settings_menu"))
     return {"inline_keyboard": keyboard}
 
 
@@ -220,7 +220,7 @@ def render_recorded_confirmation(ui: Any, target_seq: str, draft_token: str) -> 
         "inline_keyboard": [
             [{"text": "💾 Сохранить в ESP", "callback_data": f"physical_record_save:{draft_token}"}],
             [{"text": "🔁 Натикать заново", "callback_data": "physical_record_begin"}],
-            ui.back_button("physical_button"),
+            ui.templates.back_button("physical_button"),
         ]
     }
     return text, markup
