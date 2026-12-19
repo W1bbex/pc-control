@@ -11,7 +11,7 @@ import logging
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any
 
 import requests
 import winrt.windows.media.control as wmc
@@ -39,8 +39,8 @@ BASE_DIR = _parent.parent if _parent.name == "core" else _parent
 CONFIG_PATH = BASE_DIR / "config.json"
 
 
-def _resolve_defaults() -> Dict[str, Any]:
-    overrides: Dict[str, Any] = {
+def _resolve_defaults() -> dict[str, Any]:
+    overrides: dict[str, Any] = {
         k: globals()[k] for k in ("DEFAULT_TOKEN", "DEFAULT_USER_ID", "YANDEX_TOKEN", "YANDEX_UID") if k in globals()
     }
     return resolve_media_defaults(CONFIG_PATH, overrides=overrides)
@@ -69,11 +69,11 @@ class MediaManager:
 
     def __init__(
         self,
-        token: Optional[str] = None,
-        user_id: Optional[int] = None,
+        token: str | None = None,
+        user_id: int | None = None,
         on_status_change=None,
-        yandex_token: Optional[str] = None,
-        yandex_uid: Optional[int] = None,
+        yandex_token: str | None = None,
+        yandex_uid: int | None = None,
     ):
         defaults = _resolve_defaults()
         self.token = token if token is not None else defaults["default_token"]
@@ -82,14 +82,14 @@ class MediaManager:
         except (TypeError, ValueError) as error:
             raise ValueError("Invalid TELEGRAM_USER_ID / telegram.user_id") from error
         self.on_status_change = on_status_change
-        self.last_state: Dict[str, Any] = {}
+        self.last_state: dict[str, Any] = {}
         self._lock = threading.Lock()
         self._session_lock = threading.Lock()
         self._loop_lock = threading.Lock()
-        self._async_poll_lock: Optional[asyncio.Lock] = None
-        self._loop: Optional[asyncio.AbstractEventLoop] = None
-        self._thread: Optional[threading.Thread] = None
-        self._toggle_like_thread: Optional[threading.Thread] = None
+        self._async_poll_lock: asyncio.Lock | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._thread: threading.Thread | None = None
+        self._toggle_like_thread: threading.Thread | None = None
         self._stop_event = threading.Event()
         self._stopped = False
 
@@ -100,8 +100,8 @@ class MediaManager:
             raise ValueError("Invalid YANDEX_MUSIC_UID / yandex_music.uid") from error
         self.liked_track_ids: set[str] = set()
         self._last_liked_fetch = 0.0
-        self.current_track_id: Optional[str] = None
-        self.current_cover_url: Optional[str] = None
+        self.current_track_id: str | None = None
+        self.current_cover_url: str | None = None
         self.current_is_liked = False
 
         self._http_session = requests.Session()
@@ -116,7 +116,7 @@ class MediaManager:
         self._last_raw_position = -1.0
         self._last_published_time = 0.0
         self._last_published_pos = 0.0
-        self._resolve_cache: Dict[Any, Any] = {}
+        self._resolve_cache: dict[Any, Any] = {}
         self._session_manager = None
 
         threading.Thread(
@@ -158,7 +158,7 @@ class MediaManager:
             self._session_manager = await wmc.GlobalSystemMediaTransportControlsSessionManager.request_async()
         return self._session_manager
 
-    def _get_yandex_headers(self) -> Dict[str, str]:
+    def _get_yandex_headers(self) -> dict[str, str]:
         return build_yandex_headers(self.yandex_token)
 
     def _sync_likes_if_needed(self, force: bool = False) -> None:
@@ -177,7 +177,7 @@ class MediaManager:
             get_headers=self._get_yandex_headers,
         )
 
-    def _store_resolve_cache(self, cache_key: Tuple[str, str, float], res: ResolvedTrack) -> None:
+    def _store_resolve_cache(self, cache_key: tuple[str, str, float], res: ResolvedTrack) -> None:
         store_resolve_cache(self._resolve_cache, cache_key, res, max_size=MAX_RESOLVE_CACHE_SIZE)
 
     def _toggle_like(self) -> bool:
@@ -209,7 +209,7 @@ class MediaManager:
             return None
 
     @staticmethod
-    async def _read_session_snapshot(session: Any) -> Tuple[str, str, str, str, bool, str, float, float]:
+    async def _read_session_snapshot(session: Any) -> tuple[str, str, str, str, bool, str, float, float]:
         app_id = session.source_app_user_model_id or ""
         props = await session.try_get_media_properties_async()
         title = props.title if props else ""
@@ -228,7 +228,7 @@ class MediaManager:
 
     async def _sync_track_metadata_and_clock(
         self, title: str, artist: str, duration: float, position: float, is_playing: bool,
-    ) -> Tuple[str, str, float, Optional[str], bool]:
+    ) -> tuple[str, str, float, str | None, bool]:
         now = time.time()
         with self._lock:
             prev_duration = float(self._last_duration or 0.0)
@@ -270,7 +270,7 @@ class MediaManager:
                 self._anchor_time, self._anchor_pos = now, position
             return title, artist, calculated_pos, self.current_cover_url, bool(self.current_is_liked)
 
-    async def get_current_state(self) -> Dict[str, Any]:
+    async def get_current_state(self) -> dict[str, Any]:
         try:
             manager = await self._get_manager()
             session = self._get_target_session(manager)
@@ -365,7 +365,7 @@ class MediaManager:
             self.on_status_change(snapshot)
 
     @staticmethod
-    def _state_changed(prev: Dict[str, Any], cur: Dict[str, Any], now: float, last_pub: float) -> bool:
+    def _state_changed(prev: dict[str, Any], cur: dict[str, Any], now: float, last_pub: float) -> bool:
         if not prev:
             return True
         if any(prev.get(k) != cur.get(k) for k in ("title", "artist", "is_playing", "active", "is_liked", "cover_url")):

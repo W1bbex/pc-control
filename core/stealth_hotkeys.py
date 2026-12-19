@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Callable, Optional, Set, Tuple
+from collections.abc import Callable
 
 LOG = logging.getLogger("stealth_guard.hotkeys")
 
@@ -68,7 +68,7 @@ def vk_matches(candidate: int, target: int) -> bool:
     return candidate == target or normalize_vk(candidate) == normalize_vk(target)
 
 
-def _resolve_key_part(part: str) -> Optional[int]:
+def _resolve_key_part(part: str) -> int | None:
     if part in VK_MAP:
         return normalize_vk(VK_MAP[part])
     if part in RUSSIAN_KEY_MAP:
@@ -78,11 +78,11 @@ def _resolve_key_part(part: str) -> Optional[int]:
     return None
 
 
-def parse_hotkey(hotkey_str: str) -> Tuple[Set[str], Set[int]]:
+def parse_hotkey(hotkey_str: str) -> tuple[set[str], set[int]]:
     """Parse hotkey string into (required_modifiers_set, required_vk_codes_set)."""
     parts = [p.strip().lower() for p in hotkey_str.split("+") if p.strip()]
-    modifiers: Set[str] = set()
-    vks: Set[int] = set()
+    modifiers: set[str] = set()
+    vks: set[int] = set()
 
     for part in parts:
         mod = _MODIFIER_ALIASES.get(part)
@@ -114,9 +114,9 @@ def parse_hotkey_sequence(hotkey_str: str) -> list[int]:
 
 
 def check_modifiers_matching(
-    required_mods: Set[str],
-    down_keys: Set[int],
-    get_async_key_state: Optional[Callable[[int], int]],
+    required_mods: set[str],
+    down_keys: set[int],
+    get_async_key_state: Callable[[int], int] | None,
 ) -> bool:
     """Check whether required modifiers are held via async key state or tracked hook keys."""
     try:
@@ -140,9 +140,9 @@ def check_modifiers_matching(
 
 def is_chord_matched(
     norm_vk: int,
-    required_vks: Set[int],
-    down_keys: Set[int],
-    get_async_key_state: Optional[Callable[[int], int]],
+    required_vks: set[int],
+    down_keys: set[int],
+    get_async_key_state: Callable[[int], int] | None,
 ) -> bool:
     if not required_vks:
         return False

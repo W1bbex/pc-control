@@ -9,7 +9,7 @@ import math
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from core.atomic_files import write_json_atomic
 
@@ -22,26 +22,26 @@ from .workspace_runner import WORKSPACE_STEPS
 class ShutdownState:
     """Runtime and persisted shutdown timer / confirmation state."""
 
-    scheduled_ts: Optional[float] = None
-    candidate_ts: Optional[float] = None
+    scheduled_ts: float | None = None
+    candidate_ts: float | None = None
     seq: int = 0
-    pending_cmd_id: Optional[str] = None
-    pending_started_at: Optional[float] = None
+    pending_cmd_id: str | None = None
+    pending_started_at: float | None = None
     acknowledged: bool = False
-    offline_detected_at: Optional[float] = None
+    offline_detected_at: float | None = None
     last_schedule_attempt_at: float = 0.0
-    awaiting_time_chat_id: Optional[int] = None
+    awaiting_time_chat_id: int | None = None
 
 
 @dataclass
 class PlayerCardState:
     """Active Telegram media player card state and latest playback payload."""
 
-    message_id: Optional[int] = None
-    chat_id: Optional[int] = None
-    business_connection_id: Optional[str] = None
+    message_id: int | None = None
+    chat_id: int | None = None
+    business_connection_id: str | None = None
     is_photo: bool = False
-    cover_url: Optional[str] = None
+    cover_url: str | None = None
     last_edit_time: float = 0.0
     edit_lock: threading.Lock = field(default_factory=threading.Lock)
     latest_media: dict[str, Any] = field(default_factory=dict)
@@ -51,7 +51,7 @@ class PlayerCardState:
 class ConsoleState:
     """Interactive remote console session state and pending/early ACKs."""
 
-    active_chat_id: Optional[int] = None
+    active_chat_id: int | None = None
     target: str = "desktop"
     shell: str = "powershell"
     pending_cmds: dict[str, Any] = field(default_factory=dict)
@@ -135,7 +135,7 @@ def sanitize_callback_for_log(data: str) -> str:
     return data
 
 
-def resolve_menu_view(data: str) -> Optional[str]:
+def resolve_menu_view(data: str) -> str | None:
     """Resolve whether callback_data navigates to a named menu view, else None."""
     if not isinstance(data, str):
         return None

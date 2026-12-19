@@ -310,7 +310,7 @@ def main():
 
     # Load existing icons.json
     icons_path = BASE_DIR / "resources" / "icons.json"
-    with open(icons_path, "r", encoding="utf-8") as f:
+    with open(icons_path, encoding="utf-8") as f:
         icons_data = json.load(f)
 
     # Update mapping for our modernized 17 icons

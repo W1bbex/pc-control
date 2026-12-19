@@ -9,7 +9,7 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any
 
 LOG = logging.getLogger("pc-control-bot.premium_checker")
 
@@ -17,7 +17,7 @@ DEFAULT_CACHE_TTL = 86400  # 24 hours
 
 
 class PremiumChecker:
-    def __init__(self, cache_path: Optional[Path] = None, ttl_seconds: int = DEFAULT_CACHE_TTL):
+    def __init__(self, cache_path: Path | None = None, ttl_seconds: int = DEFAULT_CACHE_TTL):
         self.ttl = ttl_seconds
         if cache_path is None:
             base_dir = Path(__file__).resolve().parent.parent / "data"
@@ -26,14 +26,14 @@ class PremiumChecker:
             self.cache_path = Path(cache_path)
 
         self._lock = threading.Lock()
-        self._memory_cache: Dict[int, Dict[str, Any]] = {}
+        self._memory_cache: dict[int, dict[str, Any]] = {}
         self._load_cache()
 
     def _load_cache(self) -> None:
         if not self.cache_path.exists():
             return
         try:
-            with open(self.cache_path, "r", encoding="utf-8") as f:
+            with open(self.cache_path, encoding="utf-8") as f:
                 data = json.load(f)
                 if not isinstance(data, dict):
                     return
@@ -49,7 +49,7 @@ class PremiumChecker:
         except Exception as e:
             LOG.warning("Failed to load premium cache from %s: %s", self.cache_path, e)
 
-    def _prune_expired_locked(self, now: Optional[float] = None) -> bool:
+    def _prune_expired_locked(self, now: float | None = None) -> bool:
         """Remove entries expired past the retention window (expires_at + ttl <= now)."""
         cur = time.time() if now is None else float(now)
         removed = False
@@ -73,7 +73,7 @@ class PremiumChecker:
         except Exception as e:
             LOG.warning("Failed to save premium cache to %s: %s", self.cache_path, e)
 
-    def record_user(self, user_obj: Optional[Dict[str, Any]]) -> bool:
+    def record_user(self, user_obj: dict[str, Any] | None) -> bool:
         """Record or update premium status from an incoming Telegram User dictionary."""
         if not user_obj or not isinstance(user_obj, dict):
             return False
@@ -82,7 +82,7 @@ class PremiumChecker:
             return False
         return self.update_from_user_obj(int(user_id), user_obj)
 
-    def update_from_user_obj(self, user_id: int, user_obj: Optional[Dict[str, Any]]) -> bool:
+    def update_from_user_obj(self, user_id: int, user_obj: dict[str, Any] | None) -> bool:
         """Update cache directly from an incoming Telegram User object (e.g. from update)."""
         if not user_obj:
             return self.get_cached_status(user_id)
@@ -114,7 +114,7 @@ class PremiumChecker:
     def is_user_premium(
         self,
         user_id: int,
-        user_obj: Optional[Dict[str, Any]] = None,
+        user_obj: dict[str, Any] | None = None,
         bot_api: Any = None
     ) -> bool:
         """

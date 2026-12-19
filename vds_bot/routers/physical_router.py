@@ -2,7 +2,8 @@
 """Physical Router: handles callbacks for hardware button password management and Morse unlock patterns."""
 
 import logging
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from vds_bot.physical_button import PHYSICAL_TEST_TIMEOUT_SECONDS
 from vds_bot.physical_ui import format_password_display

@@ -63,8 +63,8 @@ class MqttGateway:
         self._stop_event = threading.Event()
         self.health_thread = threading.Thread(target=self._health_loop, daemon=True)
 
-        self._event_queue = deque()
-        self._command_acks = deque()
+        self._event_queue: deque = deque()
+        self._command_acks: deque = deque()
         self._events_available = threading.Condition()
         self._dispatch_stopping = False
         self._dispatch_thread = threading.Thread(target=self._dispatch_loop, daemon=True, name="mqtt-event-dispatcher")

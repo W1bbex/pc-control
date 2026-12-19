@@ -103,14 +103,14 @@ def build_manifest(
         size = len(content)
         total_bytes += size
         file_map[f"local:{rel}"] = {"size": size, "sha256": h}
-        tree_hasher.update(f"{rel}:{h}\n".encode("utf-8"))
+        tree_hasher.update(f"{rel}:{h}\n".encode())
 
     for fn, content in sorted(vds_files.items()):
         h = hashlib.sha256(content).hexdigest()
         size = len(content)
         total_bytes += size
         file_map[f"vds:{fn}"] = {"size": size, "sha256": h}
-        tree_hasher.update(f"vds:{fn}:{h}\n".encode("utf-8"))
+        tree_hasher.update(f"vds:{fn}:{h}\n".encode())
 
     return {
         "timestamp": int(time.time()),

@@ -9,8 +9,9 @@ import socket
 import sqlite3
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 import psutil
 
@@ -73,7 +74,7 @@ def load_incy_preferences(pref_path: Path) -> dict:
     if not pref_path.exists():
         return {}
     try:
-        with open(pref_path, "r", encoding="utf-8") as f:
+        with open(pref_path, encoding="utf-8") as f:
             data = json.load(f)
     except FileNotFoundError:
         return {}

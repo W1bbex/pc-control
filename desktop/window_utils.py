@@ -5,8 +5,9 @@ from __future__ import annotations
 import ctypes
 import logging
 import time
+from collections.abc import Callable
 from ctypes import wintypes
-from typing import Any, Callable
+from typing import Any
 
 LOG = logging.getLogger("pc-control-agent")
 

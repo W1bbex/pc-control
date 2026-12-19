@@ -2,25 +2,25 @@
 """Pure UI text and inline-keyboard builders for physical button and Morse unlock flows."""
 
 import time
-from typing import Any, Optional
+from typing import Any
 
 from .telegram_ui import ICONS
 
 MORSE_UNLOCK_WINDOW_SECONDS = 300.0  # 5 minutes
 
 
-def format_password_display(password_str: Optional[str]) -> str:
+def format_password_display(password_str: str | None) -> str:
     if not password_str:
         return "<i>Не задан</i>"
     return " · ".join("CLICK" if c == "C" else "HOLD" for c in password_str)
 
 
 def render_physical_control_text(
-    saved_password: Optional[str],
-    saved_unlock_pattern: Optional[str],
+    saved_password: str | None,
+    saved_unlock_pattern: str | None,
     unlock_eligible: bool,
-    last_morse_success_at: Optional[float],
-    now: Optional[float] = None,
+    last_morse_success_at: float | None,
+    now: float | None = None,
 ) -> str:
     game_id = ICONS.get("game")
     game_tag = f'<tg-emoji emoji-id="{game_id}">🎮</tg-emoji> ' if game_id else ""
@@ -111,7 +111,7 @@ def render_physical_control_markup(ui: Any, has_password: bool, esp_locked: bool
     return {"inline_keyboard": keyboard}
 
 
-def render_password_record_text(draft: list[str], last_press_info: Optional[str]) -> str:
+def render_password_record_text(draft: list[str], last_press_info: str | None) -> str:
     seq_display = (
         format_password_display("".join(draft))
         if draft
@@ -176,9 +176,9 @@ def render_password_record_markup(draft: list[str]) -> dict[str, Any]:
 
 
 def render_unlock_builder_text(
-    saved_unlock_pattern: Optional[str],
+    saved_unlock_pattern: str | None,
     draft: list[str],
-    last_press_info: Optional[str],
+    last_press_info: str | None,
 ) -> str:
     cur = format_password_display(saved_unlock_pattern or "CC")
     draft_display = format_password_display("".join(draft))

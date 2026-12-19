@@ -10,20 +10,21 @@ Pure presentation layer conforming to User Rule 3:
 from __future__ import annotations
 
 import html
-from typing import Any, Callable, Dict, Optional, Tuple
+from collections.abc import Callable
+from typing import Any
 
 from .telegram_ui import ICONS
 
 
-def build_flow_btn(text: str, style: str, callback_data: str, icon: Optional[str] = None) -> Dict[str, Any]:
+def build_flow_btn(text: str, style: str, callback_data: str, icon: str | None = None) -> dict[str, Any]:
     """Helper to build consistent Telegram inline keyboard button dict."""
-    btn: Dict[str, Any] = {"text": text, "style": style, "callback_data": callback_data}
+    btn: dict[str, Any] = {"text": text, "style": style, "callback_data": callback_data}
     if icon:
         btn["icon_custom_emoji_id"] = icon
     return btn
 
 
-def get_rebooting_card(unlock: bool, workspace_vpn_label: Optional[str]) -> Tuple[str, Dict[str, Any]]:
+def get_rebooting_card(unlock: bool, workspace_vpn_label: str | None) -> tuple[str, dict[str, Any]]:
     text = "<b>Перезагрузка ПК</b>\n\nКоманда отправлена. Жду перезапуска Windows."
     if workspace_vpn_label:
         text += f"\nПосле входа запущу рабочий сетап с {html.escape(workspace_vpn_label)}."
@@ -36,11 +37,11 @@ def get_rebooting_card(unlock: bool, workspace_vpn_label: Optional[str]) -> Tupl
 def resolve_target_mode_info(
     auto_launch_workspace: bool,
     auto_launch_game: bool,
-    target_workspace_vpn: Optional[str],
-    target_game: Optional[str],
-    target_game_vpn: Optional[str],
+    target_workspace_vpn: str | None,
+    target_game: str | None,
+    target_game_vpn: str | None,
     stage: str,
-) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+) -> tuple[str | None, str | None, str | None]:
     """Resolves target mode identifiers and human labels."""
     if auto_launch_workspace:
         vpn = target_workspace_vpn or "incy"
@@ -64,7 +65,7 @@ def resolve_target_mode_info(
     return None, None, None
 
 
-def get_unlocking_markup(auto_game: bool = False, auto_workspace: bool = False) -> Dict[str, Any]:
+def get_unlocking_markup(auto_game: bool = False, auto_workspace: bool = False) -> dict[str, Any]:
     """Builds inline keyboard for in-progress unlocking stage."""
     cancel_btn = build_flow_btn("Отмена", "danger", "flow_unlock_no", ICONS.get("cross"))
     if auto_game:
@@ -76,7 +77,7 @@ def get_unlocking_markup(auto_game: bool = False, auto_workspace: bool = False) 
     return {"inline_keyboard": [[top_btn], [cancel_btn]]}
 
 
-def get_unlock_success_markup(manual: bool = False) -> Tuple[str, Dict[str, Any]]:
+def get_unlock_success_markup(manual: bool = False) -> tuple[str, dict[str, Any]]:
     """Builds message text and markup for successful unlock."""
     status_title = "<b>ℹ️ Windows разблокирована вручную.</b>" if manual else "<b>✅ Windows разблокирована!</b>"
     happ_icon = ICONS.get("app_happ") or ICONS.get("network")
@@ -96,7 +97,7 @@ def get_unlock_success_markup(manual: bool = False) -> Tuple[str, Dict[str, Any]
     return text, markup
 
 
-def get_unlock_failed_markup(reason: str) -> Tuple[str, Dict[str, Any]]:
+def get_unlock_failed_markup(reason: str) -> tuple[str, dict[str, Any]]:
     """Builds message text and markup for failed unlock."""
     safe_reason = html.escape(str(reason))
     text = (
@@ -111,7 +112,7 @@ def get_unlock_failed_markup(reason: str) -> Tuple[str, Dict[str, Any]]:
     return text, markup
 
 
-def back_markup(back_button_fn, target: str = "menu") -> Dict[str, Any]:
+def back_markup(back_button_fn, target: str = "menu") -> dict[str, Any]:
     return {"inline_keyboard": [back_button_fn(target)]}
 
 
@@ -137,14 +138,14 @@ def get_esp_send_failed_text() -> str:
     )
 
 
-def get_reboot_done_card(session: Any, back_button_fn) -> Tuple[str, Dict[str, Any]]:
+def get_reboot_done_card(session: Any, back_button_fn) -> tuple[str, dict[str, Any]]:
     text = f"<b>ПК успешно перезагружен!</b>\n\nСостояние: {html.escape(str(session))}"
     lock_btn = build_flow_btn("Разблокировать Windows", "success", "unlock_windows_manual", ICONS.get("lock"))
     markup = {"inline_keyboard": [[lock_btn], back_button_fn("menu")]}
     return text, markup
 
 
-def get_reboot_failed_card(reason: str, back_button_fn) -> Tuple[str, Dict[str, Any]]:
+def get_reboot_failed_card(reason: str, back_button_fn) -> tuple[str, dict[str, Any]]:
     safe_reason = html.escape(str(reason)[:300])
     text = (
         "<b>❌ Перезагрузка отклонена.</b>\n\n"
@@ -153,7 +154,7 @@ def get_reboot_failed_card(reason: str, back_button_fn) -> Tuple[str, Dict[str, 
     return text, back_markup(back_button_fn, "power_menu")
 
 
-def get_unlock_skipped_card(powering_on: bool, back_button_fn) -> Tuple[str, Dict[str, Any]]:
+def get_unlock_skipped_card(powering_on: bool, back_button_fn) -> tuple[str, dict[str, Any]]:
     if powering_on:
         text = "<b>ПК запускается</b>\n\nРазблокировка Windows пропущена."
     else:
@@ -161,18 +162,18 @@ def get_unlock_skipped_card(powering_on: bool, back_button_fn) -> Tuple[str, Dic
     return text, back_markup(back_button_fn, "menu")
 
 
-def get_unlock_cancelled_card(back_button_fn) -> Tuple[str, Dict[str, Any]]:
+def get_unlock_cancelled_card(back_button_fn) -> tuple[str, dict[str, Any]]:
     return "<b>Разблокировка отменена.</b>", back_markup(back_button_fn, "menu")
 
 
-def get_workspace_skipped_card(back_button_fn) -> Tuple[str, Dict[str, Any]]:
+def get_workspace_skipped_card(back_button_fn) -> tuple[str, dict[str, Any]]:
     text = "<b>Windows готова к работе</b>\n\nЗапуск рабочего сетапа пропущен."
     return text, back_markup(back_button_fn, "menu")
 
 
 def get_setup_cancelled_card(
     is_game: bool, back_button_fn, *, delivered: bool = True
-) -> Tuple[str, Dict[str, Any]]:
+) -> tuple[str, dict[str, Any]]:
     if not delivered:
         text = (
             "<b>⚠️ Отмена не доставлена на ПК (сбой MQTT)</b>\n\n"
@@ -183,7 +184,7 @@ def get_setup_cancelled_card(
     return text, back_markup(back_button_fn, "menu")
 
 
-def get_flow_timeout_card(is_reboot: bool, back_button_fn) -> Tuple[str, Dict[str, Any]]:
+def get_flow_timeout_card(is_reboot: bool, back_button_fn) -> tuple[str, dict[str, Any]]:
     if is_reboot:
         text = "<b>Время ожидания перезагрузки истекло.</b>\n\nПК не вернулся в сеть в течение 5 минут."
     else:
@@ -194,7 +195,7 @@ def get_flow_timeout_card(is_reboot: bool, back_button_fn) -> Tuple[str, Dict[st
     return text, back_markup(back_button_fn, "menu")
 
 
-def get_shutdown_schedule_confirm_card(target_text: str, candidate_ts: float) -> Tuple[str, Dict[str, Any]]:
+def get_shutdown_schedule_confirm_card(target_text: str, candidate_ts: float) -> tuple[str, dict[str, Any]]:
     markup = {
         "inline_keyboard": [
             [{"text": "Установить таймер", "style": "success", "callback_data": f"shutdown_schedule_confirm:{int(candidate_ts)}"}],
@@ -204,7 +205,7 @@ def get_shutdown_schedule_confirm_card(target_text: str, candidate_ts: float) ->
     return f"<b>Подтверди выключение</b>\n\nПК будет выключен <b>{html.escape(target_text)}</b>.", markup
 
 
-def get_shutdown_timeout_card(acknowledged: bool, back_button_fn) -> Tuple[str, Dict[str, Any]]:
+def get_shutdown_timeout_card(acknowledged: bool, back_button_fn) -> tuple[str, dict[str, Any]]:
     emerg_btn = build_flow_btn("Аварийное выключение (ESP)", "danger", "emergency_power_off", ICONS.get("power"))
     markup = {"inline_keyboard": [[emerg_btn], back_button_fn("power_menu")]}
     if acknowledged:
@@ -217,7 +218,7 @@ def get_shutdown_timeout_card(acknowledged: bool, back_button_fn) -> Tuple[str, 
     return text, markup
 
 
-def get_ag_timeout_card(action_kind: str, has_message_id: bool, back_button_fn) -> Tuple[str, Dict[str, Any]]:
+def get_ag_timeout_card(action_kind: str, has_message_id: bool, back_button_fn) -> tuple[str, dict[str, Any]]:
     action_name = {
         "list": "запрос списка профилей",
         "switch": "переключение профиля",
@@ -230,7 +231,7 @@ def get_ag_timeout_card(action_kind: str, has_message_id: bool, back_button_fn) 
     return text, back_markup(back_button_fn, back_target)
 
 
-def get_activity_timeout_card(back_button_fn) -> Tuple[str, Dict[str, Any]]:
+def get_activity_timeout_card(back_button_fn) -> tuple[str, dict[str, Any]]:
     text = "⏱ <b>Desktop-агент не прислал статистику активности вовремя.</b>"
     return text, back_markup(back_button_fn, "menu")
 
@@ -289,17 +290,17 @@ def render_launch_card(
     elapsed: int,
     session_status: str,
     system_status: str,
-    target_mode: Optional[str],
-    target_detail: Optional[str],
-    target_label: Optional[str],
+    target_mode: str | None,
+    target_detail: str | None,
+    target_label: str | None,
     unlock_attempts: int,
-    win_elapsed: Optional[int],
-    logon_elapsed: Optional[int],
-    unlocked_elapsed: Optional[int],
+    win_elapsed: int | None,
+    logon_elapsed: int | None,
+    unlocked_elapsed: int | None,
     is_delayed: bool,
     auto_game: bool,
     auto_workspace: bool,
-) -> Tuple[str, Dict[str, Any]]:
+) -> tuple[str, dict[str, Any]]:
     """Build text and inline markup for the active power/unlock progress card."""
     templates = getattr(ui, "templates", None)
     if templates is not None and hasattr(templates, "launch_card_text"):
@@ -326,14 +327,14 @@ def render_launch_card(
     return "<b>ПК запускается...</b>", get_unlocking_markup(auto_game=auto_game, auto_workspace=auto_workspace)
 
 
-def _icon_btn(text: str, style: str, callback_data: str, icon_id: Optional[str]) -> Dict[str, Any]:
-    btn: Dict[str, Any] = {"text": text, "style": style, "callback_data": callback_data}
+def _icon_btn(text: str, style: str, callback_data: str, icon_id: str | None) -> dict[str, Any]:
+    btn: dict[str, Any] = {"text": text, "style": style, "callback_data": callback_data}
     if icon_id:
         btn["icon_custom_emoji_id"] = icon_id
     return btn
 
 
-def reboot_menu_markup(back_button_fn: Callable[[str], list]) -> Dict[str, Any]:
+def reboot_menu_markup(back_button_fn: Callable[[str], list]) -> dict[str, Any]:
     refresh = ICONS.get("refresh")
     return {
         "inline_keyboard": [
@@ -346,10 +347,10 @@ def reboot_menu_markup(back_button_fn: Callable[[str], list]) -> Dict[str, Any]:
 
 def launch_card_markup(
     stage: str = "POWERING_ON",
-    target_mode: Optional[str] = None,
-    target_label: Optional[str] = None,
+    target_mode: str | None = None,
+    target_label: str | None = None,
     show_emergency: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     rows: list = []
     if target_mode is None and stage == "POWERING_ON":
         rows.append([_icon_btn("Разблок + Сетап", "success", "flow_unlock_and_workspace", ICONS.get("apps"))])
@@ -368,7 +369,7 @@ def launch_card_markup(
     return {"inline_keyboard": rows}
 
 
-def emergency_power_off_confirm_markup() -> Dict[str, Any]:
+def emergency_power_off_confirm_markup() -> dict[str, Any]:
     return {
         "inline_keyboard": [
             [_icon_btn("Да, выключить принудительно", "danger", "emergency_power_off_confirm", ICONS.get("power"))],

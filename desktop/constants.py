@@ -44,7 +44,7 @@ def _load_canonical_icons():
     candidate = BASE_DIR / "resources" / "icons.json"
     if candidate.exists():
         try:
-            with open(candidate, "r", encoding="utf-8") as f:
+            with open(candidate, encoding="utf-8") as f:
                 return json.load(f)
         except (OSError, json.JSONDecodeError) as exc:
             logging.getLogger("pc-control-agent.constants").warning(

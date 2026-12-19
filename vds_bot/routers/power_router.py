@@ -90,7 +90,8 @@ def _trigger_reboot(app, chat_id: int, message_id: int, callback_id: str, *, unl
         sent_id = app.mqtt.publish_desktop_action("restart", command_id=cmd_id)
 
     if not sent_id:
-        app.power_flow.reset_flow()
+        if not app.power_flow.reset_flow(expected_flow_id=flow_id):
+            return
         app.ui.answer_callback(callback_id, "Не удалось отправить команду перезагрузки.", alert=True)
         app.ui.send_message(
             chat_id,

@@ -6,9 +6,9 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import replace
-from typing import Callable
 
 from core.antigravity.models import AccountRecord, QuotaBucket, QuotaSummary
 from core.antigravity.oauth_refresh import is_token_expired, refresh_access_token

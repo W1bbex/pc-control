@@ -301,7 +301,7 @@ def _read_unlock_password() -> str:
     password = os.getenv("WINDOWS_PASSWORD")
     if not password and CONFIG_PATH.exists():
         try:
-            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+            with open(CONFIG_PATH, encoding="utf-8") as f:
                 password = json.load(f).get("unlock", {}).get("password")
         except Exception as e:
             log(f"Failed to read config.json: {e}")

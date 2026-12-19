@@ -10,7 +10,6 @@ import logging
 import threading
 import time
 import uuid
-from typing import Optional
 
 from .power_state import OperationToken
 from .telegram_ui import ICONS
@@ -174,9 +173,9 @@ class WorkspaceRunner:
         self._workspace_start_lock = threading.Lock()
         self._dispatch_lock = threading.Lock()
         self._workspace_running = False
-        self._active_token: Optional[OperationToken] = None
+        self._active_token: OperationToken | None = None
 
-    def _bind_operation_token(self, ws_id: str) -> Optional[OperationToken]:
+    def _bind_operation_token(self, ws_id: str) -> OperationToken | None:
         pf = getattr(self.app, "power_flow", None)
         getter = getattr(pf, "current_operation_token", None)
         if callable(getter):
@@ -185,7 +184,7 @@ class WorkspaceRunner:
                 return token
         return None
 
-    def _is_operation_cancelled(self, op_token: Optional[OperationToken] = None) -> bool:
+    def _is_operation_cancelled(self, op_token: OperationToken | None = None) -> bool:
         cancel_ev = getattr(self.app, "workspace_cancel_event", None)
         if cancel_ev is not None and cancel_ev.is_set():
             return True
@@ -198,7 +197,7 @@ class WorkspaceRunner:
                     return not res
         return getattr(pf, "workspace_cancelled", False) is True
 
-    def _reset_flow_for_workspace(self, ws_id=None, *, op_token: Optional[OperationToken] = None):
+    def _reset_flow_for_workspace(self, ws_id=None, *, op_token: OperationToken | None = None):
         pf = getattr(self.app, "power_flow", None)
         if not pf:
             return
@@ -210,7 +209,7 @@ class WorkspaceRunner:
             return
         pf.reset_flow(expected_workspace_id=ws_id)
 
-    def stop_workspace_if_locked(self, chat_id, message_id, *, ws_id=None, op_token: Optional[OperationToken] = None):
+    def stop_workspace_if_locked(self, chat_id, message_id, *, ws_id=None, op_token: OperationToken | None = None):
         app = self.app
         if app.mqtt.system_status == "online" and app.mqtt.system_session == "unlocked":
             return False
@@ -221,7 +220,7 @@ class WorkspaceRunner:
         self._reset_flow_for_workspace(ws_id, op_token=op_token)
         return True
 
-    def wait_event_or_cancel(self, event, timeout, *, op_token: Optional[OperationToken] = None):
+    def wait_event_or_cancel(self, event, timeout, *, op_token: OperationToken | None = None):
         start = time.time()
         while time.time() - start < timeout:
             if self._is_operation_cancelled(op_token):
@@ -284,7 +283,7 @@ class WorkspaceRunner:
 
         self._start_async_runner(_invoke, "workspace-runner-thread", "Workspace setup")
 
-    def _wait_desktop_online(self, *, op_token: Optional[OperationToken] = None):
+    def _wait_desktop_online(self, *, op_token: OperationToken | None = None):
         app = self.app
         if self._is_operation_cancelled(op_token):
             return "cancelled"
@@ -302,7 +301,7 @@ class WorkspaceRunner:
         return "online" if app.mqtt.desktop_status == "online" else "offline"
 
     def _finish_setup_message(
-        self, chat_id, msg_id, text, markup, *, ws_id=None, op_token: Optional[OperationToken] = None
+        self, chat_id, msg_id, text, markup, *, ws_id=None, op_token: OperationToken | None = None
     ):
         if op_token is not None and self._is_operation_cancelled(op_token):
             self._reset_flow_for_workspace(ws_id, op_token=op_token)
@@ -311,7 +310,7 @@ class WorkspaceRunner:
         self._reset_flow_for_workspace(ws_id, op_token=op_token)
 
     def _run_minimize_windows_step(
-        self, chat_id, msg_id, render_checklist, *, ws_id=None, op_token: Optional[OperationToken] = None
+        self, chat_id, msg_id, render_checklist, *, ws_id=None, op_token: OperationToken | None = None
     ):
         app = self.app
         if app.workspace_execution_data.get("desktop_minimized") is True:
@@ -357,7 +356,7 @@ class WorkspaceRunner:
 
     def _dispatch_and_wait_vpn(
         self, chat_id, msg_id, render_checklist, *, launch_app_name, ws_id, active_vpn,
-        retry_label, retry_callback, vpn_fail_note, op_token: Optional[OperationToken] = None,
+        retry_label, retry_callback, vpn_fail_note, op_token: OperationToken | None = None,
     ) -> bool:
         app = self.app
         pf = getattr(app, "power_flow", None)
@@ -422,7 +421,7 @@ class WorkspaceRunner:
 
     def _wait_and_verify_setup_execution(
         self, chat_id, msg_id, render_checklist, *, ws_id, retry_label, retry_callback,
-        cancelled_header, exec_fail_header, incomplete_header, op_token: Optional[OperationToken] = None,
+        cancelled_header, exec_fail_header, incomplete_header, op_token: OperationToken | None = None,
     ) -> bool:
         app = self.app
         pf = getattr(app, "power_flow", None)

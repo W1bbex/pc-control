@@ -22,6 +22,7 @@ class StealthMixin:
     mqtt: Any
     stealth_mgr: Any
     last_telemetry: Any
+    _stealth_offline_since: float | None
 
     if TYPE_CHECKING:
         def get_volume(self) -> dict[str, Any]: ...
@@ -312,11 +313,12 @@ class StealthMixin:
                     self._stealth_offline_since = None
                     return
                 now = time.time()
-                if getattr(self, "_stealth_offline_since", None) is None:
+                offline_since = getattr(self, "_stealth_offline_since", None)
+                if offline_since is None:
                     self._stealth_offline_since = now
                     LOG.warning("Stealth mode: network/MQTT offline detected. Starting emergency offline watchdog.")
                 else:
-                    elapsed = now - self._stealth_offline_since
+                    elapsed = now - offline_since
                     offline_timeout_sec = max(60, offline_timeout_min * 60)
                     if elapsed >= offline_timeout_sec:
                         LOG.warning(

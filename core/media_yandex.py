@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any, Callable, Dict, Optional, Tuple
+from collections.abc import Callable
+from typing import Any
 
 import requests
 
@@ -17,12 +18,12 @@ from core.yandex_music_client import (
 LOG = logging.getLogger("media_manager")
 
 MAX_RESOLVE_CACHE_SIZE = 500
-ResolvedTrack = Tuple[str, str, Optional[str], bool, Optional[str]]
+ResolvedTrack = tuple[str, str, str | None, bool, str | None]
 
 
 def store_resolve_cache(
-    cache: Dict[Any, Any],
-    cache_key: Tuple[str, str, float],
+    cache: dict[Any, Any],
+    cache_key: tuple[str, str, float],
     res: ResolvedTrack,
     *,
     max_size: int = MAX_RESOLVE_CACHE_SIZE,
@@ -37,7 +38,7 @@ def store_resolve_cache(
 
 
 def patch_cached_like_state(
-    cache: Dict[Any, Any],
+    cache: dict[Any, Any],
     last_title: str,
     last_artist: str,
     last_duration: float,
@@ -59,10 +60,10 @@ def patch_cached_like_state(
 
 
 def lookup_cached_track(
-    cache: Dict[Any, Any],
-    cache_key: Tuple[str, str, float],
+    cache: dict[Any, Any],
+    cache_key: tuple[str, str, float],
     liked_track_ids: set[str],
-) -> Optional[ResolvedTrack]:
+) -> ResolvedTrack | None:
     """Return cached resolution with live liked_track_ids override if present."""
     if cache_key not in cache:
         return None
@@ -79,11 +80,11 @@ def resolve_with_cache(
     duration: float,
     *,
     lock: Any,
-    get_cache: Callable[[], Dict[Any, Any]],
+    get_cache: Callable[[], dict[Any, Any]],
     get_likes: Callable[[], set[str]],
     sync_likes: Callable[[], None],
     request: Callable[..., Any],
-    get_headers: Callable[[], Dict[str, str]],
+    get_headers: Callable[[], dict[str, str]],
 ) -> ResolvedTrack:
     """Resolve track metadata via cache or Yandex Music catalog."""
     title = title or ""
@@ -179,7 +180,7 @@ def sync_likes_if_needed(owner: Any, *, force: bool = False) -> None:
         LOG.warning("Failed syncing Yandex Music likes: %s", e)
 
 
-def _resolve_current_track_for_like(owner: Any) -> Tuple[Optional[str], bool, str, str, float, bool]:
+def _resolve_current_track_for_like(owner: Any) -> tuple[str | None, bool, str, str, float, bool]:
     with owner._lock:
         track_id = owner.current_track_id
         last_title = owner._last_title
@@ -209,7 +210,7 @@ def _apply_like_state_update(
     last_title: str,
     last_artist: str,
     last_duration: float,
-) -> Optional[Dict[str, Any]]:
+) -> dict[str, Any] | None:
     with owner._lock:
         if new_liked_state:
             owner.liked_track_ids.add(str(track_id))

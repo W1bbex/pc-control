@@ -20,7 +20,7 @@ import time
 from ctypes import wintypes
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Any, Optional, Set
+from typing import Any
 
 from core.atomic_files import write_json_atomic
 from core.stealth_hotkeys import (
@@ -138,16 +138,16 @@ class StealthOverlay:
         self._stopped = threading.Event()
         self.exit_reason = "unknown"
 
-        self._down_keys: Set[int] = set()
+        self._down_keys: set[int] = set()
         self._seq_idx: int = 0
         self._last_seq_time: float = 0.0
         self._recent_escapes: list[float] = []
 
-        self._offline_start_time: Optional[float] = None
-        self._network_thread: Optional[threading.Thread] = None
+        self._offline_start_time: float | None = None
+        self._network_thread: threading.Thread | None = None
         self._prev_foreground_hwnd = None
         self._in_keyboard_hook = False
-        self._exit_reason_thread: Optional[threading.Thread] = None
+        self._exit_reason_thread: threading.Thread | None = None
 
     def _mouse_callback(self, nCode: int, wParam: int, lParam: int) -> int:
         if nCode >= 0:
@@ -344,7 +344,7 @@ class StealthOverlay:
         LOG.warning("Watchdog timer expired (%ds). Auto-deactivating stealth mode.", int(self.timeout_seconds))
         self.stop(reason="watchdog_timeout")
 
-    def _persist_exit_reason(self, reason: str, target_path: Optional[Path] = None) -> None:
+    def _persist_exit_reason(self, reason: str, target_path: Path | None = None) -> None:
         path = EXIT_REASON_FILE if target_path is None else target_path
         try:
             write_json_atomic(path, {"reason": reason, "timestamp": time.time(), "hotkey": self.hotkey_str})
@@ -408,7 +408,7 @@ class StealthOverlay:
 class StealthManager:
     """Manages the background stealth overlay process and lifecycle."""
 
-    def __init__(self, config: Optional[dict] = None):
+    def __init__(self, config: dict | None = None):
         self.config = config if isinstance(config, dict) else {}
         stealth_cfg = self.config.get("stealth_mode")
         if not isinstance(stealth_cfg, dict):
@@ -419,7 +419,7 @@ class StealthManager:
         self.mute_audio = stealth_cfg.get("mute_audio", True)
         self.turn_off_displays = stealth_cfg.get("turn_off_displays", True)
 
-        self._process: Optional[subprocess.Popen] = None
+        self._process: subprocess.Popen | None = None
         self._lock = threading.RLock()
 
     def is_active(self) -> bool:
@@ -434,9 +434,9 @@ class StealthManager:
 
     def activate(
         self,
-        hotkey: Optional[str] = None,
-        timeout_minutes: Optional[int] = None,
-        offline_timeout_minutes: Optional[int] = None,
+        hotkey: str | None = None,
+        timeout_minutes: int | None = None,
+        offline_timeout_minutes: int | None = None,
     ) -> bool:
         """Spawn the background stealth overlay process."""
         with self._lock:
@@ -508,9 +508,9 @@ class StealthManager:
 
     def toggle(
         self,
-        hotkey: Optional[str] = None,
-        timeout_minutes: Optional[int] = None,
-        offline_timeout_minutes: Optional[int] = None,
+        hotkey: str | None = None,
+        timeout_minutes: int | None = None,
+        offline_timeout_minutes: int | None = None,
     ) -> bool:
         if self.is_active():
             return not self.deactivate()

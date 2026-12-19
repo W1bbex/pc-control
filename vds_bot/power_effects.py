@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Optional
+from typing import Any
 
 from .power_state import OperationToken, PowerFlowStage
 from .power_ui import (
@@ -20,7 +20,7 @@ from .telegram_delivery import send_message_with_callback
 LOG = logging.getLogger("pc-control-bot.power_effects")
 
 
-def request_power_on_esp(flow: Any, chat_id: int, mid: Optional[int]) -> bool:
+def request_power_on_esp(flow: Any, chat_id: int, mid: int | None) -> bool:
     """Validate PC/ESP readiness and publish PRESS pulse to start the machine."""
     pc_state = flow.mqtt.health.evaluate_pc_state()
     state_str = getattr(getattr(pc_state, "state", None), "value", str(getattr(pc_state, "state", "")))
@@ -59,7 +59,7 @@ def apply_optional_power_on_led(flow: Any) -> None:
         LOG.exception("Failed sending optional LED action on power on")
 
 
-def send_flow_card(flow: Any, flow_id: Optional[str], chat_id: Optional[int], text: str, markup: dict) -> None:
+def send_flow_card(flow: Any, flow_id: str | None, chat_id: int | None, text: str, markup: dict) -> None:
     def remember_card(res):
         if res and res.get("message_id"):
             if flow.record_flow_card_message_id(flow_id, res["message_id"]):
@@ -105,7 +105,7 @@ def update_launch_card(flow: Any, now: float, *, force: bool = False, is_initial
     send_message_with_callback(flow.ui, snap["cid"], text, remember_card, reply_markup=markup, message_id=target_message)
 
 
-def dispatch_workspace_cancel(flow: Any, chat_id: int, *, expected_token: Optional[OperationToken] = None):
+def dispatch_workspace_cancel(flow: Any, chat_id: int, *, expected_token: OperationToken | None = None):
     with flow.workspace_dispatch_lock:
         allowed, ws_id, mid = flow.cancel_active_workspace(expected_token=expected_token)
         if not allowed:
@@ -131,33 +131,36 @@ def dispatch_workspace_cancel(flow: Any, chat_id: int, *, expected_token: Option
 def execute_timeout_side_effects(
     flow: Any,
     *,
-    flow_id: Optional[str],
+    flow_id: str | None,
     stage_at_timeout: str,
-    chat_id: Optional[int],
-    msg_id: Optional[int],
-    ws_id: Optional[str],
-    timeout_token: Optional[OperationToken],
+    chat_id: int | None,
+    msg_id: int | None,
+    ws_id: str | None,
+    timeout_token: OperationToken | None,
 ) -> None:
+    if timeout_token is None or not flow.owns_operation(timeout_token, stage_at_timeout):
+        return
     if stage_at_timeout == PowerFlowStage.WORKSPACE_RUNNING:
         if callable(flow.on_workspace_timeout_cb):
             try:
                 flow.on_workspace_timeout_cb()
             except Exception:
                 LOG.exception("Failed invoking on_workspace_timeout_cb")
-        if ws_id:
+        if ws_id and flow.owns_operation(timeout_token, stage_at_timeout):
             try:
                 flow.mqtt.publish_desktop_action("cancel_workspace", {"workspace_id": ws_id})
             except Exception:
                 LOG.exception("Failed publishing cancel_workspace on flow timeout")
 
-    if timeout_token is not None:
-        flow.reset_flow(expected_token=timeout_token)
-    else:
-        flow.reset_flow(expected_flow_id=flow_id, expected_stage=stage_at_timeout)
+    if not flow.reset_flow(expected_token=timeout_token, expected_stage=stage_at_timeout, expected_flow_id=flow_id):
+        return
 
     if chat_id:
         try:
             text, markup = get_flow_timeout_card(stage_at_timeout == PowerFlowStage.REBOOTING, flow.ui.templates.back_button)
-            flow.ui.send_message(chat_id, text, reply_markup=markup, message_id=msg_id)
+            flow.ui.send_message(
+                chat_id, text, reply_markup=markup, message_id=msg_id,
+                guard=lambda: flow.owns_reset_card(timeout_token),
+            )
         except Exception:
             LOG.exception("Failed to send flow timeout notification to chat %s", chat_id)

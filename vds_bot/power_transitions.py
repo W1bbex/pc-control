@@ -1,7 +1,7 @@
 """Timing, transition tables, and pure FSM decision rules for power/reboot/unlock flows."""
 
 import math
-from typing import Any, Literal, Optional, Tuple
+from typing import Any, Literal
 
 from .power_state import PowerFlowStage, parse_flow_stage
 
@@ -33,6 +33,7 @@ ALLOWED_STAGE_TRANSITIONS: dict[PowerFlowStage, frozenset[PowerFlowStage]] = {
     PowerFlowStage.POWERING_ON: frozenset(
         {
             PowerFlowStage.POWERING_ON,
+            PowerFlowStage.UNLOCK_FAILED,
             PowerFlowStage.UNLOCKING,
             PowerFlowStage.WAITING_WORKSPACE_DECISION,
             PowerFlowStage.WORKSPACE_RUNNING,
@@ -42,6 +43,7 @@ ALLOWED_STAGE_TRANSITIONS: dict[PowerFlowStage, frozenset[PowerFlowStage]] = {
     PowerFlowStage.REBOOTING: frozenset(
         {
             PowerFlowStage.REBOOTING,
+            PowerFlowStage.UNLOCK_FAILED,
             PowerFlowStage.UNLOCKING,
             PowerFlowStage.IDLE,
         }
@@ -93,13 +95,20 @@ def is_valid_stage_transition(from_stage: str, to_stage: str) -> bool:
     return dst in ALLOWED_STAGE_TRANSITIONS.get(src, frozenset())
 
 
+def checked_stage(current: str, target: PowerFlowStage) -> PowerFlowStage:
+    """Reject invalid edges within an operation. New operations start from IDLE."""
+    if not is_valid_stage_transition(current, target):
+        raise ValueError(f"Invalid power transition: {current} -> {target}")
+    return target
+
+
 def can_start_power_on(
     stage: str,
     expires_at: float,
     now: float,
     *,
     starting_power_on: bool,
-) -> Tuple[bool, bool]:
+) -> tuple[bool, bool]:
     """Return (allowed, expired_waiting_reset) for starting a power-on flow."""
     expired_waiting_reset = (
         stage == PowerFlowStage.WAITING_WORKSPACE_DECISION
@@ -112,7 +121,7 @@ def can_start_power_on(
     return True, expired_waiting_reset
 
 
-def decide_reboot_ack(result: Any, data: dict) -> Tuple[Literal["clear_cmd", "ignore", "fail"], Optional[str]]:
+def decide_reboot_ack(result: Any, data: dict) -> tuple[Literal["clear_cmd", "ignore", "fail"], str | None]:
     """Classify reboot ACK result into a pure FSM decision and optional failure reason."""
     if result == "executed":
         return "clear_cmd", None
@@ -126,7 +135,7 @@ def decide_graceful_shutdown(
     stage: str,
     created_at: float,
     reboot_started_at: float,
-    parsed_ts: Optional[float],
+    parsed_ts: float | None,
 ) -> Literal["noop", "ignore_stale", "mark_reboot_offline", "reset_flow"]:
     """Decide how a live graceful_shutdown signal affects the current flow stage."""
     if stage == PowerFlowStage.IDLE:
@@ -180,7 +189,7 @@ def decide_reboot_session(
     boot_id_changed: bool,
     same_boot_id: bool,
     reboot_with_unlock: bool,
-) -> Tuple[str, bool]:
+) -> tuple[str, bool]:
     """Return (decision, mark_offline) for session update while REBOOTING."""
     offline_signal = has_reboot_offline_signal(sys_status, session, mqtt_online=mqtt_online)
     effective_offline = was_offline or offline_signal
@@ -205,7 +214,7 @@ def unlock_ack_expired(sent_at, now):
     return sent_at > 0.0 and now - sent_at > UNLOCK_ACK_TIMEOUT_SECONDS
 
 
-def parse_graceful_shutdown_ts(event_ts: Any) -> Optional[float]:
+def parse_graceful_shutdown_ts(event_ts: Any) -> float | None:
     """Parse finite event timestamp from graceful_shutdown payload."""
     if event_ts is None or isinstance(event_ts, bool):
         return None
@@ -216,7 +225,7 @@ def parse_graceful_shutdown_ts(event_ts: Any) -> Optional[float]:
     return val if math.isfinite(val) else None
 
 
-def is_stale_graceful_shutdown(parsed_ts: Optional[float], flow_started_at: float) -> bool:
+def is_stale_graceful_shutdown(parsed_ts: float | None, flow_started_at: float) -> bool:
     """Return True when graceful_shutdown predates the current flow start window."""
     return bool(
         parsed_ts is not None
@@ -232,7 +241,7 @@ def decide_powering_on_session(
     auto_launch_workspace: bool,
     auto_launch_game: bool,
     selecting_mode: bool,
-) -> Tuple[Optional[str], bool]:
+) -> tuple[str | None, bool]:
     """Return (action, update_power_card) for session update in POWERING_ON."""
     if session != "unlocked":
         return None, True
@@ -246,9 +255,9 @@ def decide_powering_on_session(
 def decide_unlocking_session(
     session: str,
     *,
-    pending_unlock_command_id: Optional[str],
+    pending_unlock_command_id: str | None,
     unlock_attempts: int,
-) -> Tuple[Optional[str], bool]:
+) -> tuple[str | None, bool]:
     """Return (action, waiting_for_login) for session update in UNLOCKING."""
     if session == "unlocked":
         return "unlock_success", False
@@ -263,7 +272,7 @@ def decide_unlocking_session(
     return None, False
 
 
-def get_current_system_boot_id(mqtt: Any) -> Optional[str]:
+def get_current_system_boot_id(mqtt: Any) -> str | None:
     """Return active windows_system boot_id string from MQTT health state, if present."""
     health = getattr(mqtt, "health", None)
     components = getattr(health, "components", None)
@@ -288,12 +297,12 @@ def is_mqtt_online_for_reboot(mqtt: Any) -> bool:
 
 def decide_unlock_attempt(
     stage: str,
-    pending_unlock_command_id: Optional[str],
+    pending_unlock_command_id: str | None,
     pending_unlock_sent_at: float,
     unlock_attempts: int,
     dispatch_in_flight: bool,
     now: float,
-) -> Tuple[Literal["skip", "fail", "dispatch"], bool, Optional[str]]:
+) -> tuple[Literal["skip", "fail", "dispatch"], bool, str | None]:
     """Return (action, clear_pending_cmd, fail_reason) for claiming an unlock attempt."""
     if stage != PowerFlowStage.UNLOCKING:
         return "skip", False, None

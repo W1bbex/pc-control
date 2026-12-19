@@ -52,7 +52,7 @@ class TelegramDelivery:
         return bool(getattr(self._local, "event", False))
 
     def submit(self, chat_id, operation, callback=None):
-        result = Future()
+        result: Future = Future()
         with self._lock:
             if self._closed:
                 LOG.warning("Telegram delivery is closed for chat %s", chat_id)

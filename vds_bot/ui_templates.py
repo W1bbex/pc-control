@@ -187,7 +187,7 @@ class UiTemplatesMixin(UiMarkupsMixin):
         user_tag = f'<tg-emoji emoji-id="{user_id}">👤</tg-emoji> ' if user_id else ""
 
         state_val = getattr(pc_state, "state", None)
-        if hasattr(state_val, "value"):
+        if state_val is not None and hasattr(state_val, "value"):
             state_val = state_val.value
         state_val = str(state_val or "").upper()
 

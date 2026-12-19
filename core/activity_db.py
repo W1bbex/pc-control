@@ -13,7 +13,7 @@ import time
 from collections import deque
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 LOG = logging.getLogger("activity_db")
 
@@ -27,11 +27,11 @@ DB_PATH = _data_db if _data_db.exists() or not _root_db.exists() else _root_db
 
 
 class ActivityDB:
-    def __init__(self, db_path: Optional[Path] = None):
+    def __init__(self, db_path: Path | None = None):
         self.db_path = Path(db_path) if db_path else DB_PATH
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
-        self._conn: Optional[sqlite3.Connection] = None
+        self._conn: sqlite3.Connection | None = None
         self._recent_session_keys: deque[tuple[str, float]] = deque(maxlen=64)
         self._init_db()
 
@@ -107,12 +107,12 @@ class ActivityDB:
     def record_session(
         self,
         app_name: str,
-        window_title: Optional[str],
-        exe_path: Optional[str],
+        window_title: str | None,
+        exe_path: str | None,
         started_at: float,
         ended_at: float,
-        emoji_id: Optional[str] = None
-    ) -> Optional[int]:
+        emoji_id: str | None = None
+    ) -> int | None:
         duration = max(0.0, round(ended_at - started_at, 2))
         if duration < 0.2:
             return None  # Filter out transient flickers
@@ -173,7 +173,7 @@ class ActivityDB:
             ).fetchone()
             return row is not None
 
-    def get_activity_at(self, target_ts: float) -> Optional[Dict[str, Any]]:
+    def get_activity_at(self, target_ts: float) -> dict[str, Any] | None:
         """Find the active app and window at an exact timestamp."""
         with self._lock:
             conn = self._get_connection()
@@ -189,7 +189,7 @@ class ActivityDB:
             return dict(row) if row else None
 
     @staticmethod
-    def _day_bounds_ts(date_str: str) -> Optional[tuple[float, float]]:
+    def _day_bounds_ts(date_str: str) -> tuple[float, float] | None:
         try:
             naive_start = datetime.strptime(date_str.strip(), "%Y-%m-%d")
         except (ValueError, AttributeError):
@@ -203,9 +203,9 @@ class ActivityDB:
         cls,
         date_str: str,
         *,
-        day_start_ts: Optional[float] = None,
-        day_end_ts: Optional[float] = None,
-    ) -> Optional[tuple[float, float]]:
+        day_start_ts: float | None = None,
+        day_end_ts: float | None = None,
+    ) -> tuple[float, float] | None:
         if day_start_ts is not None and day_end_ts is not None:
             try:
                 start_val = float(day_start_ts)
@@ -217,7 +217,7 @@ class ActivityDB:
             return start_val, end_val
         return cls._day_bounds_ts(date_str)
 
-    def prune_old_sessions(self, retention_days: int, *, now: Optional[float] = None) -> int:
+    def prune_old_sessions(self, retention_days: int, *, now: float | None = None) -> int:
         """Delete closed sessions older than retention_days based on ended_at."""
         if retention_days is None or isinstance(retention_days, bool):
             return 0
@@ -244,9 +244,9 @@ class ActivityDB:
         self,
         date_str: str,
         *,
-        day_start_ts: Optional[float] = None,
-        day_end_ts: Optional[float] = None,
-    ) -> List[Dict[str, Any]]:
+        day_start_ts: float | None = None,
+        day_end_ts: float | None = None,
+    ) -> list[dict[str, Any]]:
         """Get aggregate usage per app clipped to the bounds of a specific day."""
         bounds = self._resolve_day_bounds(
             date_str,
@@ -280,9 +280,9 @@ class ActivityDB:
         date_str: str,
         limit: int = 50,
         *,
-        day_start_ts: Optional[float] = None,
-        day_end_ts: Optional[float] = None,
-    ) -> List[Dict[str, Any]]:
+        day_start_ts: float | None = None,
+        day_end_ts: float | None = None,
+    ) -> list[dict[str, Any]]:
         """Get chronological list of window switches clipped to a specific day."""
         bounds = self._resolve_day_bounds(
             date_str,
@@ -304,7 +304,7 @@ class ActivityDB:
                 (day_start_ts, day_end_ts, day_start_ts, limit)
             ).fetchall()
 
-        results: List[Dict[str, Any]] = []
+        results: list[dict[str, Any]] = []
         for r in rows:
             item = dict(r)
             clipped_start = max(float(item["started_at"]), day_start_ts)
@@ -326,10 +326,10 @@ class ActivityDB:
 
 
 def _clip_live_session(
-    live_session: Optional[Dict[str, Any]],
+    live_session: dict[str, Any] | None,
     day_start_ts: float,
     day_end_ts: float,
-) -> Optional[Dict[str, Any]]:
+) -> dict[str, Any] | None:
     if not isinstance(live_session, dict):
         return None
     app_name = str(live_session.get("app_name") or "").strip()
@@ -367,11 +367,11 @@ def _clip_live_session(
 
 
 def merge_live_session_into_summary(
-    summary: List[Dict[str, Any]],
-    live_session: Optional[Dict[str, Any]],
+    summary: list[dict[str, Any]],
+    live_session: dict[str, Any] | None,
     day_start_ts: float,
     day_end_ts: float,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Return a copy of summary merged with the active in-memory session clipped to the day bounds."""
     merged = [dict(item) for item in summary]
     clipped = _clip_live_session(live_session, day_start_ts, day_end_ts)
@@ -403,12 +403,12 @@ def merge_live_session_into_summary(
 
 
 def merge_live_session_into_timeline(
-    timeline: List[Dict[str, Any]],
-    live_session: Optional[Dict[str, Any]],
+    timeline: list[dict[str, Any]],
+    live_session: dict[str, Any] | None,
     day_start_ts: float,
     day_end_ts: float,
     limit: int = 50,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Return a copy of timeline merged with the active in-memory session clipped to the day bounds."""
     merged = [dict(item) for item in timeline]
     clipped = _clip_live_session(live_session, day_start_ts, day_end_ts)
@@ -442,7 +442,7 @@ def merge_live_session_into_timeline(
 
 
 # Global singleton instance
-_GLOBAL_DB: Optional[ActivityDB] = None
+_GLOBAL_DB: ActivityDB | None = None
 _GLOBAL_DB_LOCK = threading.Lock()
 
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from typing import Any, Optional, Tuple
+from typing import Any
 
 from .bot_state import get_app_state_lock
 
@@ -19,7 +19,7 @@ def is_pc_online_for_auto_led(
     sys_status: str,
     desk_status: str,
     session: str,
-) -> Tuple[bool, Optional[float]]:
+) -> tuple[bool, float | None]:
     """Single source of truth for whether the cooler Auto-LED should stay powered."""
     pc_online = (
         sys_status == "online"
@@ -36,7 +36,7 @@ def is_pc_online_for_auto_led(
     return pc_online, telem_age
 
 
-def _choose_led_command(desired_state: str, color: Any) -> Tuple[str, Any]:
+def _choose_led_command(desired_state: str, color: Any) -> tuple[str, Any]:
     if desired_state == "off":
         return "LED_OFF", None
     if color:
@@ -49,7 +49,7 @@ def _prepare_led_transition(
     pc_online: bool,
     esp_just_reconnected: bool,
     force_off: bool,
-) -> Optional[Tuple[int, str, str, Any]]:
+) -> tuple[int, str, str, Any] | None:
     with get_app_state_lock(app):
         user_led_pref = getattr(app, "user_led_state", "on")
         color = getattr(app, "user_led_color", None)

@@ -83,7 +83,7 @@ def hash_account_id(acc_id: str) -> str:
 def encode_account_ref(acc_id: str) -> str:
     """Encode account ID for <=64-byte Telegram callback_data."""
     raw = str(acc_id or "")
-    if len(f"ag_switch:classic:{raw}".encode("utf-8")) <= 64:
+    if len(f"ag_switch:classic:{raw}".encode()) <= 64:
         return raw
     return "#" + hash_account_id(raw)
 

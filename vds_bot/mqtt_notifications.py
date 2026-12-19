@@ -4,7 +4,8 @@
 from __future__ import annotations
 
 import html
-from typing import Any, Callable, Dict, Tuple
+from collections.abc import Callable
+from typing import Any
 
 _CODEX_DIAGNOSTIC_MESSAGES = {
     "already_running": "Codex ещё работает. Полностью закрой его и повтори проверку.",
@@ -44,7 +45,7 @@ def format_screenshot_caption(captured_at: str) -> str:
     return f"<b>🖼️ Скриншот экрана ПК</b>\n{captured_at} МСК"
 
 
-def format_codex_diagnostic_text(ack_data: Dict[str, Any]) -> str:
+def format_codex_diagnostic_text(ack_data: dict[str, Any]) -> str:
     variant = html.escape(str(ack_data.get("variant", "?")))
     state = ack_data.get("state")
     detail = _CODEX_DIAGNOSTIC_MESSAGES.get(str(state or ""), "Неизвестный результат.")
@@ -56,7 +57,7 @@ def format_codex_diagnostic_text(ack_data: Dict[str, Any]) -> str:
     return f"<b>Codex · вариант {variant}</b>\n\n{detail}"
 
 
-def format_stealth_exit_messages(reason: Any) -> Tuple[str, str, str]:
+def format_stealth_exit_messages(reason: Any) -> tuple[str, str, str]:
     reason_key = str(reason) if reason is not None else "local_hotkey"
     if reason_key in _STEALTH_EXIT_REASONS:
         alert_header, footer_reason = _STEALTH_EXIT_REASONS[reason_key]
@@ -80,12 +81,12 @@ def format_stealth_exit_messages(reason: Any) -> Tuple[str, str, str]:
     return alert_header, active_card_text, standalone_text
 
 
-def format_force_off_timeout_card(back_button_fn: Callable[[str], Any]) -> Tuple[str, Dict[str, Any]]:
+def format_force_off_timeout_card(back_button_fn: Callable[[str], Any]) -> tuple[str, dict[str, Any]]:
     text = "<b>⏱ Таймаут аварийного выключения</b>\n\nESP8266 не подтвердил команду. Питание ПК могло остаться включённым."
     return text, {"inline_keyboard": [back_button_fn("power_menu")]}
 
 
-def format_force_off_ack_card(result: Any, back_button_fn: Callable[[str], Any]) -> Tuple[str, Dict[str, Any]]:
+def format_force_off_ack_card(result: Any, back_button_fn: Callable[[str], Any]) -> tuple[str, dict[str, Any]]:
     if result == "executed":
         text = (
             "<b>⚡ Аварийное выключение принято ESP8266</b>\n\n"
@@ -134,7 +135,7 @@ def format_activity_error_card(
     date_str: str,
     error: Any,
     back_button_fn: Callable[[str], Any],
-) -> Tuple[str, Dict[str, Any]]:
+) -> tuple[str, dict[str, Any]]:
     safe_date = html.escape(date_str)
     safe_err = html.escape(str(error)[:200])
     markup = {

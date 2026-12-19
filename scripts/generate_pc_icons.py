@@ -6,7 +6,6 @@ Uses resvg-py for subpixel anti-aliased 100x100 WEBP rendering with needs_repain
 import io
 import logging
 import time
-from typing import Dict
 
 import requests
 import resvg_py
@@ -168,7 +167,7 @@ SVGS = {
 }
 
 
-def build_and_upload_pack(token: str, user_id: int, pack_name: str, pack_title: str) -> Dict[str, str]:
+def build_and_upload_pack(token: str, user_id: int, pack_name: str, pack_title: str) -> dict[str, str]:
     base_url = f"https://api.telegram.org/bot{token}"
     stickers_payload = []
     session = requests.Session()

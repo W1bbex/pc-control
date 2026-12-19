@@ -67,7 +67,7 @@ def send_preview():
         sys.exit(1)
 
     icons_file = Path(__file__).resolve().parent.parent / "resources" / "icons.json"
-    with open(icons_file, "r", encoding="utf-8") as f:
+    with open(icons_file, encoding="utf-8") as f:
         icons = json.load(f)
 
     DESCRIPTIONS["pc"] = "PC Control (Ноутбук в шапку)"

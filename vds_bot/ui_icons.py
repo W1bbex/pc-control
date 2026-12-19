@@ -85,7 +85,7 @@ def _load_canonical_icons():
     ]:
         if candidate.exists():
             try:
-                with open(candidate, "r", encoding="utf-8") as f:
+                with open(candidate, encoding="utf-8") as f:
                     data = json.load(f)
                     if isinstance(data, dict):
                         icons.update(data)

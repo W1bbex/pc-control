@@ -1,10 +1,11 @@
 """PCControlAgent core modules."""
-from typing import Any, Callable, Optional
+from collections.abc import Callable
+from typing import Any
 
 from .activity_db import ActivityDB, get_activity_db
 
 AppEmojiManager: Any = None
-extract_app_icon_png: Optional[Callable[..., Any]] = None
+extract_app_icon_png: Callable[..., Any] | None = None
 MediaManager: Any = None
 
 try:
@@ -21,7 +22,7 @@ try:
         launch_ide,
     )
 except (ImportError, AttributeError, OSError):
-    IDE_PROCESS_NAMES = ()  # type: ignore[assignment]
+    IDE_PROCESS_NAMES = ()
     AntigravityService = None  # type: ignore[assignment,misc]
     is_ide_running = None  # type: ignore[assignment]
     kill_ide = None  # type: ignore[assignment]

@@ -6,7 +6,7 @@ from __future__ import annotations
 import ctypes
 import logging
 from ctypes import wintypes
-from typing import Any, Optional
+from typing import Any
 
 LOG = logging.getLogger("stealth_guard.win32")
 
@@ -98,7 +98,7 @@ def lock_cursor_and_topmost(user32_api: Any, root_window: Any, *, set_pos: bool 
             LOG.debug("SetWindowPos error: %s", err)
 
 
-def restore_desktop_input_state(user32_api: Any, prev_hwnd: Optional[Any]) -> None:
+def restore_desktop_input_state(user32_api: Any, prev_hwnd: Any | None) -> None:
     """Release cursor clip, reactivate previous window, center cursor, and show cursor."""
     try:
         if not user32_api.ClipCursor(None):

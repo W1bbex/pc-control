@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any
 
 from .card_ownership import CardLease, discard_card_lease, is_card_owner, pop_card_lease
 
@@ -15,7 +15,7 @@ class PendingActivityEntry:
 
     req_id: str
     chat_id: int
-    msg_id: Optional[int]
+    msg_id: int | None
     requested_at: float
 
 
@@ -24,10 +24,10 @@ class PendingActivityStore:
 
     def __init__(self) -> None:
         self._entries: dict[str, PendingActivityEntry] = {}
-        self._latest_req_id: Optional[str] = None
+        self._latest_req_id: str | None = None
 
     @property
-    def latest(self) -> Optional[PendingActivityEntry]:
+    def latest(self) -> PendingActivityEntry | None:
         if self._latest_req_id is None:
             return None
         return self._entries.get(self._latest_req_id)
@@ -39,7 +39,7 @@ class PendingActivityStore:
         return req_id in self._entries
 
     def register(
-        self, req_id: str, chat_id: int, msg_id: Optional[int], now: float
+        self, req_id: str, chat_id: int, msg_id: int | None, now: float
     ) -> PendingActivityEntry:
         entry = PendingActivityEntry(
             req_id=req_id,
@@ -51,13 +51,13 @@ class PendingActivityStore:
         self._latest_req_id = req_id
         return entry
 
-    def cancel(self, req_id: str) -> Optional[PendingActivityEntry]:
+    def cancel(self, req_id: str) -> PendingActivityEntry | None:
         removed = self._entries.pop(req_id, None)
         if self._latest_req_id == req_id:
             self._latest_req_id = None
         return removed
 
-    def consume(self, resp_req_id: Optional[str]) -> Optional[PendingActivityEntry]:
+    def consume(self, resp_req_id: str | None) -> PendingActivityEntry | None:
         normalized = str(resp_req_id).strip() if resp_req_id is not None else ""
         if normalized:
             entry = self._entries.pop(normalized, None)
@@ -86,7 +86,7 @@ class PendingActivityStore:
                 expired.append(entry)
         return expired
 
-    def expire(self, now: float, ttl: float = 15.0) -> list[tuple[int, Optional[int]]]:
+    def expire(self, now: float, ttl: float = 15.0) -> list[tuple[int, int | None]]:
         return [(entry.chat_id, entry.msg_id) for entry in self.expire_entries(now, ttl=ttl) if entry.chat_id]
 
     def as_dict(self) -> dict[str, dict[str, Any]]:
@@ -110,13 +110,13 @@ def _get_or_create_activity_store(app: Any) -> PendingActivityStore:
 
 
 def register_pending_activity(
-    app: Any, req_id: str, chat_id: int, msg_id: Optional[int], now: float
+    app: Any, req_id: str, chat_id: int, msg_id: int | None, now: float
 ) -> PendingActivityEntry:
     """Register a pending activity request in app.pending_activity_store."""
     return _get_or_create_activity_store(app).register(req_id, chat_id, msg_id, now)
 
 
-def cancel_pending_activity(app: Any, req_id: str) -> Optional[PendingActivityEntry]:
+def cancel_pending_activity(app: Any, req_id: str) -> PendingActivityEntry | None:
     """Cancel a pending activity request and discard its card lease."""
     discard_card_lease(app, req_id)
     return _get_or_create_activity_store(app).cancel(req_id)
@@ -129,17 +129,17 @@ def clear_pending_activity(app: Any) -> None:
         discard_card_lease(app, req_id)
 
 
-def consume_pending_activity(app: Any, resp_req_id: Optional[str]) -> Optional[PendingActivityEntry]:
+def consume_pending_activity(app: Any, resp_req_id: str | None) -> PendingActivityEntry | None:
     """Pop matching pending activity request, ignoring stale req_ids."""
     return _get_or_create_activity_store(app).consume(resp_req_id)
 
 
 def expire_pending_activity_with_leases(
     app: Any, now: float, ttl: float = 15.0
-) -> list[tuple[int, Optional[int], Optional[CardLease]]]:
+) -> list[tuple[int, int | None, CardLease | None]]:
     """Expire stale pending activity requests, filtering out requests whose card lease is no longer owned."""
     store = _get_or_create_activity_store(app)
-    result: list[tuple[int, Optional[int], Optional[CardLease]]] = []
+    result: list[tuple[int, int | None, CardLease | None]] = []
     for entry in store.expire_entries(now, ttl=ttl):
         lease = pop_card_lease(app, entry.req_id)
         if lease is not None and not is_card_owner(app, lease):
@@ -149,6 +149,6 @@ def expire_pending_activity_with_leases(
     return result
 
 
-def expire_pending_activity(app: Any, now: float, ttl: float = 15.0) -> list[tuple[int, Optional[int]]]:
+def expire_pending_activity(app: Any, now: float, ttl: float = 15.0) -> list[tuple[int, int | None]]:
     """Expire stale pending activity requests and return (chat_id, msg_id) tuples still owning their card."""
     return [(chat_id, msg_id) for chat_id, msg_id, _lease in expire_pending_activity_with_leases(app, now, ttl=ttl)]

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from typing import Any, Optional
+from typing import Any
 
 from .power_state import PowerFlowStage
 from .power_transitions import (
@@ -27,9 +27,9 @@ def invoke_unlock_launch_cb(
     flow: Any,
     mode: str,
     chat_id: int,
-    card_id: Optional[int],
+    card_id: int | None,
     ws_id: str,
-    game_key: Optional[str],
+    game_key: str | None,
     vpn_key: str,
 ) -> None:
     if mode == "game":
@@ -50,7 +50,7 @@ def invoke_unlock_launch_cb(
         LOG.exception("Failed to invoke on_workspace_start_cb")
 
 
-def claim_unlock_attempt(flow: Any, now: float) -> tuple[bool, Optional[str]]:
+def claim_unlock_attempt(flow: Any, now: float) -> tuple[bool, str | None]:
     return flow.claim_unlock_attempt_state(now)
 
 
@@ -134,7 +134,7 @@ def handle_unlock_ack_result(
     data: dict[str, Any],
     attempts: int,
     cid: int,
-    mid: Optional[int],
+    mid: int | None,
 ) -> None:
     sess = data.get("session") or flow.mqtt.system_session
     if result == "executed":
@@ -163,7 +163,7 @@ def handle_unlock_ack_result(
         flow.on_unlock_failed(cid, f"Разблокировка не подтверждена ({result}).")
 
 
-def handle_unlock_decision(flow: Any, choice: str, chat_id: int, now: float, message_id: Optional[int] = None) -> None:
+def handle_unlock_decision(flow: Any, choice: str, chat_id: int, now: float, message_id: int | None = None) -> None:
     if choice == "flow_unlock_no":
         mid, stage = flow.snapshot_skip_unlock(message_id)
         text, markup = get_unlock_skipped_card(stage == PowerFlowStage.POWERING_ON, flow.ui.templates.back_button)

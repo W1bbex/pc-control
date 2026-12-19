@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import logging
 import socket
-from typing import Any, Callable, Dict, Optional, Set
+from collections.abc import Callable
+from typing import Any
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -13,7 +14,7 @@ from requests.adapters import HTTPAdapter
 LOG = logging.getLogger("media_manager.yandex")
 
 
-def build_yandex_headers(token: str) -> Dict[str, str]:
+def build_yandex_headers(token: str) -> dict[str, str]:
     return {
         "Authorization": f"OAuth {token}",
         "X-Yandex-Music-Client": "YandexMusicDesktopAppWindows/5.34.1",
@@ -22,7 +23,7 @@ def build_yandex_headers(token: str) -> Dict[str, str]:
     }
 
 
-def _get_best_phys_ip() -> Optional[str]:
+def _get_best_phys_ip() -> str | None:
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             sock.connect(("77.88.8.8", 53))
@@ -65,8 +66,8 @@ def mount_physical_lan_adapter(session: requests.Session) -> None:
 def fetch_liked_track_ids(
     request_fn: Callable[..., Any],
     yandex_uid: int,
-    headers: Dict[str, str],
-) -> Optional[Set[str]]:
+    headers: dict[str, str],
+) -> set[str] | None:
     resp = request_fn(
         "GET",
         f"https://api.music.yandex.net/users/{yandex_uid}/likes/tracks",
@@ -90,7 +91,7 @@ def fetch_liked_track_ids(
 def post_track_like_toggle(
     request_fn: Callable[..., Any],
     yandex_uid: int,
-    headers: Dict[str, str],
+    headers: dict[str, str],
     track_id: str,
     currently_liked: bool,
 ) -> bool:

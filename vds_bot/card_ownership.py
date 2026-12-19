@@ -5,15 +5,15 @@ from __future__ import annotations
 
 import inspect
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any
 
 
 @dataclass(frozen=True)
 class CardLease:
     """Snapshot of the active Telegram card ownership at async-dispatch time."""
 
-    chat_id: Optional[int]
-    message_id: Optional[int]
+    chat_id: int | None
+    message_id: int | None
     view: str
     revision: int
 
@@ -22,8 +22,8 @@ class CardLease:
 class CardOwnership:
     """Single source of truth for the active Telegram card's chat, message_id, view, and revision."""
 
-    chat_id: Optional[int] = None
-    message_id: Optional[int] = None
+    chat_id: int | None = None
+    message_id: int | None = None
     view: str = "main"
     revision: int = 0
 
@@ -31,8 +31,8 @@ class CardOwnership:
         self,
         view: str,
         *,
-        chat_id: Optional[int] = None,
-        message_id: Optional[int] = None,
+        chat_id: int | None = None,
+        message_id: int | None = None,
         update_message_id: bool = False,
     ) -> int:
         self.view = view
@@ -43,7 +43,7 @@ class CardOwnership:
         self.revision += 1
         return self.revision
 
-    def replace_message_id(self, expected_message_id: Optional[int], new_message_id: int) -> bool:
+    def replace_message_id(self, expected_message_id: int | None, new_message_id: int) -> bool:
         if expected_message_id is not None and self.message_id != expected_message_id:
             return False
         self.message_id = new_message_id
@@ -52,9 +52,9 @@ class CardOwnership:
     def capture(
         self,
         *,
-        chat_id: Optional[int] = None,
-        message_id: Optional[int] = None,
-        view: Optional[str] = None,
+        chat_id: int | None = None,
+        message_id: int | None = None,
+        view: str | None = None,
     ) -> CardLease:
         return CardLease(
             chat_id=chat_id if chat_id is not None else self.chat_id,
@@ -75,7 +75,7 @@ class CardOwnership:
         return True
 
 
-def _as_opt_int(val: Any) -> Optional[int]:
+def _as_opt_int(val: Any) -> int | None:
     return val if (isinstance(val, int) and not isinstance(val, bool)) else None
 
 
@@ -104,8 +104,8 @@ def navigate_card(
     app: Any,
     view: str,
     *,
-    chat_id: Optional[int] = None,
-    message_id: Optional[int] = None,
+    chat_id: int | None = None,
+    message_id: int | None = None,
     set_main_menu_id: bool = False,
 ) -> int:
     """Advance card ownership to a new view/message and mirror public menu fields."""
@@ -121,9 +121,9 @@ def navigate_card(
 def capture_card_lease(
     app: Any,
     *,
-    chat_id: Optional[int] = None,
-    message_id: Optional[int] = None,
-    view: Optional[str] = None,
+    chat_id: int | None = None,
+    message_id: int | None = None,
+    view: str | None = None,
 ) -> CardLease:
     """Capture an immutable ownership lease for the current or specified card view."""
     ownership = get_card_ownership(app)
@@ -166,9 +166,9 @@ def record_card_lease(
     app: Any,
     key: str,
     *,
-    chat_id: Optional[int] = None,
-    message_id: Optional[int] = None,
-    view: Optional[str] = None,
+    chat_id: int | None = None,
+    message_id: int | None = None,
+    view: str | None = None,
 ) -> CardLease:
     """Capture and associate a CardLease with an in-flight async request key."""
     lease = capture_card_lease(app, chat_id=chat_id, message_id=message_id, view=view)
@@ -176,7 +176,7 @@ def record_card_lease(
     return lease
 
 
-def pop_card_lease(app: Any, key: Optional[str]) -> Optional[CardLease]:
+def pop_card_lease(app: Any, key: str | None) -> CardLease | None:
     """Pop and return the stored CardLease for key, if present."""
     if not key:
         return None
@@ -186,7 +186,7 @@ def pop_card_lease(app: Any, key: Optional[str]) -> Optional[CardLease]:
     return None
 
 
-def discard_card_lease(app: Any, key: Optional[str]) -> None:
+def discard_card_lease(app: Any, key: str | None) -> None:
     """Remove any stored CardLease for key without returning it."""
     pop_card_lease(app, key)
 
@@ -203,10 +203,10 @@ def send_card_guarded(
     chat_id: int,
     text: str,
     *,
-    lease: Optional[CardLease] = None,
+    lease: CardLease | None = None,
     lock: Any = None,
     reply_markup: Any = None,
-    message_id: Optional[int] = None,
+    message_id: int | None = None,
     allow_same_view_revision: bool = False,
 ) -> Any:
     """Send or edit a Telegram card only while `lease` owns it, checking both immediately and at delivery time."""

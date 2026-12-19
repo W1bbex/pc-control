@@ -5,7 +5,7 @@ import logging
 import os
 import tempfile
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 LOG = logging.getLogger(__name__)
 
@@ -14,8 +14,8 @@ def write_bytes_atomic(
     path: Path | str,
     content: bytes,
     *,
-    mode: Optional[int] = None,
-    parent_mode: Optional[int] = None,
+    mode: int | None = None,
+    parent_mode: int | None = None,
     verify_readback: bool = False,
 ) -> None:
     """Write and fsync bytes into a unique sibling temp file before atomic replace."""
@@ -59,8 +59,8 @@ def write_text_atomic(
     path: Path | str,
     content: str,
     *,
-    mode: Optional[int] = None,
-    parent_mode: Optional[int] = None,
+    mode: int | None = None,
+    parent_mode: int | None = None,
     verify_readback: bool = False,
 ) -> None:
     """Write and fsync UTF-8 text into a unique sibling temp file before atomic replace."""
@@ -77,10 +77,10 @@ def write_json_atomic(
     path: Path | str,
     payload: Any,
     *,
-    indent: Optional[int] = None,
+    indent: int | None = None,
     ensure_ascii: bool = True,
-    mode: Optional[int] = None,
-    parent_mode: Optional[int] = None,
+    mode: int | None = None,
+    parent_mode: int | None = None,
     verify_readback: bool = False,
 ) -> None:
     """Serialize JSON and write atomically via a unique sibling temp file."""

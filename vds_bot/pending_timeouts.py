@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, List, Tuple
+from typing import Any
 
 from .bot_state import get_app_state_lock
 from .card_ownership import CardLease, is_card_owner, pop_card_lease, send_card_guarded
@@ -20,9 +20,9 @@ LOG = logging.getLogger("pc-control-bot.pending_timeouts")
 SCREENSHOT_TIMEOUT_SECONDS = 35
 
 
-def _pop_expired_screenshots_locked(app: Any, now: float) -> List[Any]:
+def _pop_expired_screenshots_locked(app: Any, now: float) -> list[Any]:
     pending_map = app.pending.screenshots
-    timed_out: List[Any] = []
+    timed_out: list[Any] = []
     for cmd_id, pending in list(pending_map.items()):
         if now - pending.get("requested_at", 0) >= SCREENSHOT_TIMEOUT_SECONDS:
             pending_map.pop(cmd_id, None)
@@ -30,9 +30,9 @@ def _pop_expired_screenshots_locked(app: Any, now: float) -> List[Any]:
     return timed_out
 
 
-def _pop_expired_console_locked(app: Any, now: float) -> List[Any]:
+def _pop_expired_console_locked(app: Any, now: float) -> list[Any]:
     pending_map = app.console_state.pending_cmds
-    timed_out: List[Any] = []
+    timed_out: list[Any] = []
     for cmd_id, pending in list(pending_map.items()):
         started_at = pending.get("started_at", now) if isinstance(pending, dict) else now
         if now - started_at >= 60.0:
@@ -41,7 +41,7 @@ def _pop_expired_console_locked(app: Any, now: float) -> List[Any]:
     return timed_out
 
 
-def _pop_expired_ag_deadlines_locked(app: Any, now: float) -> List[Any]:
+def _pop_expired_ag_deadlines_locked(app: Any, now: float) -> list[Any]:
     pending_telem = app.pending.telemetry_cmd_ids
     pending_ag = app.pending.antigravity_cmd_ids
     cmd_timestamps = app.pending.timestamps
@@ -50,7 +50,7 @@ def _pop_expired_ag_deadlines_locked(app: Any, now: float) -> List[Any]:
     pending_telem.pop(None, None)
     pending_ag.pop(None, None)
 
-    timed_out_ag: List[Any] = []
+    timed_out_ag: list[Any] = []
     for cmd_id, ts in list(cmd_timestamps.items()):
         custom_deadline = cmd_deadlines.get(cmd_id)
         is_expired = now >= float(custom_deadline) if custom_deadline is not None else (now - float(ts) >= 60.0)
@@ -70,7 +70,7 @@ def _pop_expired_ag_deadlines_locked(app: Any, now: float) -> List[Any]:
     return timed_out_ag
 
 
-def collect_expired_pending_locked(app: Any, now: float) -> Tuple[List[Any], List[Any], List[Any], List[Any]]:
+def collect_expired_pending_locked(app: Any, now: float) -> tuple[list[Any], list[Any], list[Any], list[Any]]:
     """Collect and evict expired pending commands while holding app state lock."""
     return (
         _pop_expired_screenshots_locked(app, now),
@@ -80,7 +80,7 @@ def collect_expired_pending_locked(app: Any, now: float) -> Tuple[List[Any], Lis
     )
 
 
-def _notify_screenshot_timeouts(app: Any, timed_out_screenshots: List[Any]) -> None:
+def _notify_screenshot_timeouts(app: Any, timed_out_screenshots: list[Any]) -> None:
     for pending in timed_out_screenshots:
         chat_id = pending.get("chat_id") if isinstance(pending, dict) else None
         if not chat_id:
@@ -91,7 +91,7 @@ def _notify_screenshot_timeouts(app: Any, timed_out_screenshots: List[Any]) -> N
             LOG.debug("Screenshot timeout notify failed: %s", exc)
 
 
-def _notify_console_timeouts(app: Any, timed_out_console: List[Any]) -> None:
+def _notify_console_timeouts(app: Any, timed_out_console: list[Any]) -> None:
     for pending in timed_out_console:
         if not (isinstance(pending, dict) and pending.get("chat_id")):
             continue
@@ -102,7 +102,7 @@ def _notify_console_timeouts(app: Any, timed_out_console: List[Any]) -> None:
             LOG.debug("Console timeout notify failed: %s", exc)
 
 
-def _notify_ag_timeouts(app: Any, timed_out_ag: List[Any], app_lock) -> None:
+def _notify_ag_timeouts(app: Any, timed_out_ag: list[Any], app_lock) -> None:
     for ag_item in timed_out_ag:
         if not (isinstance(ag_item, tuple) and len(ag_item) >= 3):
             continue
@@ -123,7 +123,7 @@ def _notify_ag_timeouts(app: Any, timed_out_ag: List[Any], app_lock) -> None:
             LOG.debug("Antigravity timeout notify failed: %s", exc)
 
 
-def _notify_activity_timeouts(app: Any, timed_out_activity: List[Any], app_lock) -> None:
+def _notify_activity_timeouts(app: Any, timed_out_activity: list[Any], app_lock) -> None:
     for act_item in timed_out_activity or []:
         act_chat, act_msg = act_item[0], act_item[1]
         act_lease = act_item[2] if isinstance(act_item, tuple) and len(act_item) >= 3 else None
@@ -144,10 +144,10 @@ def _notify_activity_timeouts(app: Any, timed_out_activity: List[Any], app_lock)
 
 def notify_timed_out_items(
     app: Any,
-    timed_out_screenshots: List[Any],
-    timed_out_console: List[Any],
-    timed_out_ag: List[Any],
-    timed_out_activity: List[Any],
+    timed_out_screenshots: list[Any],
+    timed_out_console: list[Any],
+    timed_out_ag: list[Any],
+    timed_out_activity: list[Any],
 ) -> None:
     """Send Telegram timeout notifications for expired requests outside state locks."""
     app_lock = get_app_state_lock(app)

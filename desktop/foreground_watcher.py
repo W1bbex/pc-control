@@ -6,7 +6,7 @@ import logging
 import sys
 import time
 from dataclasses import dataclass
-from typing import Any, Literal, Optional
+from typing import Any, Literal
 
 from core.app_emoji_manager import IGNORED_PROCESSES
 from core.runtime_config import activity_privacy_flags
@@ -26,7 +26,7 @@ def _resolve_os_fn(name: str, fallback: Any) -> Any:
 
 
 def _update_title_and_emoji(
-    agent: Any, exe_key: Optional[str], target_app: Any, title: Optional[str], in_chat: bool, *, publish_now: bool
+    agent: Any, exe_key: str | None, target_app: Any, title: str | None, in_chat: bool, *, publish_now: bool
 ) -> None:
     enabled, include_titles, _ = activity_privacy_flags(getattr(agent, "config", None))
     stored_title = title if include_titles else ""
@@ -55,8 +55,8 @@ class ForegroundWatcherState:
     """Pure state machine governing foreground window resolution, backoff, and title tracking."""
 
     resolved_hwnd: Any = None
-    last_exe_key: Optional[str] = None
-    last_title: Optional[str] = None
+    last_exe_key: str | None = None
+    last_title: str | None = None
     unresolved_hwnd: Any = None
     unresolved_retries: int = 0
     next_resolve_at: float = 0.0
@@ -100,7 +100,7 @@ class ForegroundWatcherState:
             self.next_resolve_at = now + backoff
 
     def on_resolved(
-        self, hwnd: Any, exe_name: str, title: Optional[str]
+        self, hwnd: Any, exe_name: str, title: str | None
     ) -> Literal["app_changed", "title_changed", "noop"]:
         self.resolved_hwnd = hwnd
         self.unresolved_hwnd = None
@@ -116,7 +116,7 @@ class ForegroundWatcherState:
             return "title_changed"
         return "noop"
 
-    def on_title_polled(self, title: Optional[str]) -> bool:
+    def on_title_polled(self, title: str | None) -> bool:
         if title != self.last_title:
             self.last_title = title
             return True

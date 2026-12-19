@@ -28,7 +28,7 @@ class TelemetryHistory:
         self.path = Path(path)
         self.retention_days = retention_days
         self.lock = threading.Lock()
-        self.last_cleanup = 0
+        self.last_cleanup: float = 0.0
         self._initialize()
 
     def _connect(self):
