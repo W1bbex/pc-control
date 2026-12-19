@@ -108,22 +108,14 @@ def ensure_mqtt_thread(
         log.exception("Failed to recover MQTT in %s ensure_mqtt_connection", label.lower())
 
 
-def parse_and_validate_command(
+def _parse_command_envelope(
     command,
     *,
-    topic: str,
     acknowledge,
-    remember_command,
-    max_id_len: int = 80,
-    log=LOG,
-    label: str = "command",
-    return_expires: bool = False,
-):
-    """Validate envelope, expiry, args schema, and idempotency for incoming MQTT commands.
-
-    Returns ``(command_id, action, args)`` (or 4-tuple with ``expires`` when
-    ``return_expires=True``) when ready for execution, or ``None`` if ignored/rejected.
-    """
+    max_id_len: int,
+    log,
+    label: str,
+) -> tuple[str, str, dict, int] | None:
     if not isinstance(command, dict):
         log.warning("Ignoring non-object %s payload", label)
         return None
@@ -151,6 +143,35 @@ def parse_and_validate_command(
     if not command_id or len(command_id) > max_id_len:
         log.warning("Ignoring %s with invalid or missing id: %r", label, command_id)
         return None
+    return command_id, action, args, expires
+
+
+def parse_and_validate_command(
+    command,
+    *,
+    topic: str,
+    acknowledge,
+    remember_command,
+    max_id_len: int = 80,
+    log=LOG,
+    label: str = "command",
+    return_expires: bool = False,
+):
+    """Validate envelope, expiry, args schema, and idempotency for incoming MQTT commands.
+
+    Returns ``(command_id, action, args)`` (or 4-tuple with ``expires`` when
+    ``return_expires=True``) when ready for execution, or ``None`` if ignored/rejected.
+    """
+    parsed = _parse_command_envelope(
+        command,
+        acknowledge=acknowledge,
+        max_id_len=max_id_len,
+        log=log,
+        label=label,
+    )
+    if parsed is None:
+        return None
+    command_id, action, args, expires = parsed
 
     sig_ok, sig_reason = verify_command_signature(command, topic=topic)
     if not sig_ok:
@@ -291,6 +312,38 @@ def _decode_process_output(raw) -> str:
     return data.decode("utf-8", errors="replace").strip()
 
 
+def _wait_shutdown_process(proc, *, use_pipes: bool, timeout: float) -> tuple[int | None, str, str]:
+    if use_pipes:
+        out, err = proc.communicate(timeout=timeout)
+        return getattr(proc, "returncode", None), _decode_process_output(out), _decode_process_output(err)
+    rc = None
+    wait_fn = getattr(proc, "wait", None)
+    if callable(wait_fn):
+        wait_res = wait_fn(timeout=timeout)
+        if type(wait_res) is int:
+            rc = wait_res
+    if rc is None:
+        raw_rc = getattr(proc, "returncode", None)
+        if type(raw_rc) is int:
+            rc = raw_rc
+    return rc, "", ""
+
+
+def _reap_timed_out_process(proc, *, use_pipes: bool) -> None:
+    kill_fn = getattr(proc, "kill", None)
+    if callable(kill_fn):
+        try:
+            kill_fn()
+        except OSError:
+            pass
+    reap_fn = getattr(proc, "communicate", None) if use_pipes else getattr(proc, "wait", None)
+    if callable(reap_fn):
+        try:
+            reap_fn(timeout=1.0)
+        except (OSError, subprocess.SubprocessError) as exc:
+            LOG.debug("shutdown.exe reap failed after timeout: %s", exc)
+
+
 def _execute_windows_shutdown_command(
     command_id: str,
     action: str,
@@ -314,38 +367,10 @@ def _execute_windows_shutdown_command(
     else:
         proc = popen_fn(cmd)
 
-    stderr_text = ""
-    stdout_text = ""
-    rc = None
     try:
-        if use_pipes:
-            out, err = proc.communicate(timeout=timeout)
-            stdout_text = _decode_process_output(out)
-            stderr_text = _decode_process_output(err)
-            rc = getattr(proc, "returncode", None)
-        else:
-            wait_fn = getattr(proc, "wait", None)
-            if callable(wait_fn):
-                wait_res = wait_fn(timeout=timeout)
-                if type(wait_res) is int:
-                    rc = wait_res
-            if rc is None:
-                raw_rc = getattr(proc, "returncode", None)
-                if type(raw_rc) is int:
-                    rc = raw_rc
+        rc, stdout_text, stderr_text = _wait_shutdown_process(proc, use_pipes=use_pipes, timeout=timeout)
     except subprocess.TimeoutExpired:
-        kill_fn = getattr(proc, "kill", None)
-        if callable(kill_fn):
-            try:
-                kill_fn()
-            except OSError:
-                pass
-        reap_fn = getattr(proc, "communicate", None) if use_pipes else getattr(proc, "wait", None)
-        if callable(reap_fn):
-            try:
-                reap_fn(timeout=1.0)
-            except (OSError, subprocess.SubprocessError) as exc:
-                LOG.debug("shutdown.exe reap failed after timeout: %s", exc)
+        _reap_timed_out_process(proc, use_pipes=use_pipes)
         LOG.warning("shutdown.exe %s timed out after %.1fs for command %s", flag, timeout, command_id)
         acknowledge(
             command_id,

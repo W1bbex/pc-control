@@ -99,6 +99,64 @@ def _close_quietly(stream) -> None:
             LOG.debug("Stream close failed: %s", exc)
 
 
+def _terminate_timed_out_shell(proc, t_out: threading.Thread, t_err: threading.Thread) -> None:
+    pid = getattr(proc, "pid", None)
+    if os.name == "nt" and type(pid) is int and pid > 0:
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            LOG.debug("taskkill failed for pid %s: %s", proc.pid, exc)
+    try:
+        proc.kill()
+    except OSError as exc:
+        LOG.debug("Process kill failed after timeout: %s", exc)
+    try:
+        proc.wait(timeout=5)
+    except (OSError, subprocess.SubprocessError) as exc:
+        LOG.debug("Process wait failed after timeout kill: %s", exc)
+    t_out.join(timeout=2.0)
+    t_err.join(timeout=2.0)
+    if not t_out.is_alive():
+        _close_quietly(proc.stdout)
+    if not t_err.is_alive():
+        _close_quietly(proc.stderr)
+
+
+def _cleanup_failed_shell(proc) -> None:
+    if proc is None:
+        return
+    try:
+        proc.kill()
+    except OSError as exc:
+        LOG.debug("Process kill failed during error cleanup: %s", exc)
+    try:
+        proc.wait(timeout=1)
+    except (OSError, subprocess.SubprocessError) as exc:
+        LOG.debug("Process wait failed during error cleanup: %s", exc)
+    _close_quietly(proc.stdout)
+    _close_quietly(proc.stderr)
+
+
+def _format_shell_output(text: str, dropped_bytes: int, *, max_chars: int, include_counts: bool) -> str:
+    if len(text) > max_chars:
+        if include_counts:
+            clipped = len(text) - max_chars
+            extra = f" + {dropped_bytes} Б" if dropped_bytes > 0 else ""
+            return text[:max_chars] + f"\n... [обрезано {clipped} симв.{extra}]"
+        return text[:max_chars] + "\n... [обрезано]"
+    if dropped_bytes > 0:
+        if include_counts:
+            return text + f"\n... [обрезано +{dropped_bytes} Б]"
+        return text + "\n... [обрезано]"
+    return text
+
+
 def run_shell_command(
     cmd_text: str,
     use_ps: bool = False,
@@ -144,32 +202,7 @@ def run_shell_command(
         try:
             proc.wait(timeout=timeout_s)
         except subprocess.TimeoutExpired:
-            pid = getattr(proc, "pid", None)
-            if os.name == "nt" and type(pid) is int and pid > 0:
-                try:
-                    subprocess.run(
-                        ["taskkill", "/F", "/T", "/PID", str(pid)],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        timeout=3,
-                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                    )
-                except (OSError, subprocess.SubprocessError) as exc:
-                    LOG.debug("taskkill failed for pid %s: %s", proc.pid, exc)
-            try:
-                proc.kill()
-            except OSError as exc:
-                LOG.debug("Process kill failed after timeout: %s", exc)
-            try:
-                proc.wait(timeout=5)
-            except (OSError, subprocess.SubprocessError) as exc:
-                LOG.debug("Process wait failed after timeout kill: %s", exc)
-            t_out.join(timeout=2.0)
-            t_err.join(timeout=2.0)
-            if not t_out.is_alive():
-                _close_quietly(proc.stdout)
-            if not t_err.is_alive():
-                _close_quietly(proc.stderr)
+            _terminate_timed_out_shell(proc, t_out, t_err)
             return 124, "", f"Command timed out after {timeout_s}s"
 
         t_out.join(timeout=2.0)
@@ -182,31 +215,11 @@ def run_shell_command(
         stderr = raw_err.decode("utf-8", errors="replace")
         code = int(proc.returncode if proc.returncode is not None else 0)
     except Exception as e:
-        if proc is not None:
-            try:
-                proc.kill()
-            except OSError as exc:
-                LOG.debug("Process kill failed during error cleanup: %s", exc)
-            try:
-                proc.wait(timeout=1)
-            except (OSError, subprocess.SubprocessError) as exc:
-                LOG.debug("Process wait failed during error cleanup: %s", exc)
-            _close_quietly(proc.stdout)
-            _close_quietly(proc.stderr)
+        _cleanup_failed_shell(proc)
         return -1, "", f"Execution error: {e}"
 
-    if len(stdout) > MAX_SHELL_STDOUT_CHARS:
-        clipped = len(stdout) - MAX_SHELL_STDOUT_CHARS
-        extra = f" + {dropped_out} Б" if dropped_out > 0 else ""
-        stdout = stdout[:MAX_SHELL_STDOUT_CHARS] + f"\n... [обрезано {clipped} симв.{extra}]"
-    elif dropped_out > 0:
-        stdout = stdout + f"\n... [обрезано +{dropped_out} Б]"
-
-    if len(stderr) > MAX_SHELL_STDERR_CHARS:
-        stderr = stderr[:MAX_SHELL_STDERR_CHARS] + "\n... [обрезано]"
-    elif dropped_err > 0:
-        stderr = stderr + "\n... [обрезано]"
-
+    stdout = _format_shell_output(stdout, dropped_out, max_chars=MAX_SHELL_STDOUT_CHARS, include_counts=True)
+    stderr = _format_shell_output(stderr, dropped_err, max_chars=MAX_SHELL_STDERR_CHARS, include_counts=False)
     return code, stdout, stderr
 
 

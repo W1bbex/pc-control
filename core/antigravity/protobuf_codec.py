@@ -87,19 +87,6 @@ def get_field(data: bytes, field_num: int) -> bytes | None:
     return None
 
 
-def find_varint_field(data: bytes, target_field: int) -> int | None:
-    offset = 0
-    while offset < len(data):
-        tag, next_offset = read_varint(data, offset)
-        wire_type = tag & 7
-        current_field = tag >> 3
-        if current_field == target_field and wire_type == 0:
-            value, _ = read_varint(data, next_offset)
-            return value
-        offset = skip_field(data, next_offset, wire_type)
-    return None
-
-
 def is_personal_account_email(email: str) -> bool:
     lowered = email.lower()
     return any(lowered.endswith(domain) for domain in PERSONAL_DOMAINS)
@@ -212,30 +199,3 @@ def create_minimal_user_status_payload(email: str) -> bytes:
 
 def create_string_value_payload(value: str) -> bytes:
     return encode_string_field(3, value)
-
-
-def extract_oauth_token_details_from_unified_state(outer_b64: str) -> dict | None:
-    try:
-        topic_blob = base64.b64decode(outer_b64, validate=True)
-        for sentinel_key, payload in decode_unified_state_topic_entries(topic_blob):
-            if sentinel_key != "oauthTokenInfoSentinelKey":
-                continue
-            access_bytes = get_field(payload, 1)
-            refresh_bytes = get_field(payload, 3)
-            expiry_bytes = get_field(payload, 4)
-            id_bytes = get_field(payload, 5)
-            if not (access_bytes and refresh_bytes and expiry_bytes):
-                continue
-            expiry_ts = find_varint_field(expiry_bytes, 1)
-            if not expiry_ts:
-                continue
-            return {
-                "access_token": access_bytes.decode("utf-8"),
-                "refresh_token": refresh_bytes.decode("utf-8"),
-                "expiry_timestamp": expiry_ts,
-                "id_token": id_bytes.decode("utf-8") if id_bytes else None,
-                "is_gcp_tos": find_varint_field(payload, 6) == 1,
-            }
-    except Exception:
-        return None
-    return None

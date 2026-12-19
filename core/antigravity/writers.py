@@ -3,12 +3,11 @@ from __future__ import annotations
 import base64
 import json
 import logging
-import os
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from core.antigravity.models import (
     AccountRecord,
@@ -56,6 +55,7 @@ from core.antigravity.win_cred import (
     restore_windows_credential_snapshot,
     write_windows_credential,
 )
+from core.runtime_config import get_env
 
 
 def _read_item(con: sqlite3.Connection, key: str) -> str | None:
@@ -399,6 +399,61 @@ def switch_account(
     return validated, warning_msg
 
 
+def _detect_ide_email(appdata: Path | None) -> str | None:
+    ide_db = get_ide_state_db_path(appdata)
+    if not ide_db.is_file():
+        return None
+    try:
+        con = sqlite3.connect(f"file:{ide_db.resolve().as_posix()}?mode=ro", uri=True, timeout=1.5)
+        try:
+            raw_auth = _read_item(con, "antigravityAuthStatus")
+        finally:
+            con.close()
+        parsed = json.loads(raw_auth) if raw_auth else None
+        if isinstance(parsed, dict) and isinstance(parsed.get("email"), str):
+            return parsed["email"].strip() or None
+    except Exception:
+        return None
+    return None
+
+
+def _detect_agy_email(
+    home: Path | None,
+    cred_email: str | None,
+    accounts: Sequence[AccountRecord] | None,
+) -> str | None:
+    cli_token_file = get_agy_cli_token_path(home)
+    if cli_token_file.is_file():
+        try:
+            agy_email = extract_email_from_credential_payload(cli_token_file.read_text(encoding="utf-8"), accounts=accounts)
+            if agy_email:
+                return agy_email
+        except Exception:
+            pass
+    marker = get_unified_session_marker_path(home)
+    accounts_file = get_google_accounts_path(home)
+    marker_exists = marker.is_file()
+    accounts_exists = accounts_file.is_file()
+    if marker_exists and cred_email and not accounts_exists:
+        return cred_email
+    if marker_exists and cred_email and accounts_exists:
+        try:
+            if marker.stat().st_mtime >= accounts_file.stat().st_mtime:
+                return cred_email
+        except Exception:
+            pass
+    if accounts_exists:
+        try:
+            parsed = json.loads(accounts_file.read_text(encoding="utf-8"))
+            if isinstance(parsed, dict) and isinstance(parsed.get("active"), str):
+                active = parsed["active"].strip()
+                if active:
+                    return active
+        except Exception:
+            pass
+    return cred_email if (marker_exists and cred_email) else None
+
+
 def detect_current_accounts(
     *,
     home: Path | None = None,
@@ -411,79 +466,18 @@ def detect_current_accounts(
     try:
         raw_cred = read_cred()
         cred_email = extract_email_from_credential_payload(raw_cred, accounts=accounts)
-        if raw_cred and (
-            home is not None
-            or read_cred is read_active_windows_credential
-            or bool(os.environ.get("AG_NATIVE_TOKENS_PATH", "").strip())
-        ):
+        should_capture = home is not None or read_cred is read_active_windows_credential or bool(get_env("AG_NATIVE_TOKENS_PATH", "").strip())
+        if raw_cred and should_capture:
             try:
                 capture_native_unified_credential(raw_cred, home=home, accounts=accounts)
             except Exception as exc:
-                logging.getLogger("pc-control.antigravity.writers").warning(
-                    "Failed to capture native unified credential: %s", exc
-                )
+                logging.getLogger("pc-control.antigravity.writers").warning("Failed to capture native unified credential: %s", exc)
     except Exception:
         cred_email = None
-
-    ide_email: str | None = None
-    ide_db = get_ide_state_db_path(appdata)
-    if ide_db.is_file():
-        try:
-            con = sqlite3.connect(
-                f"file:{ide_db.resolve().as_posix()}?mode=ro", uri=True, timeout=1.5
-            )
-            try:
-                raw_auth = _read_item(con, "antigravityAuthStatus")
-            finally:
-                con.close()
-            if raw_auth:
-                parsed = json.loads(raw_auth)
-                if isinstance(parsed, dict) and isinstance(parsed.get("email"), str):
-                    ide_email = parsed["email"].strip() or None
-        except Exception:
-            ide_email = None
-
-    agy_email: str | None = None
-    cli_token_file = get_agy_cli_token_path(home)
-    if cli_token_file.is_file():
-        try:
-            agy_email = extract_email_from_credential_payload(
-                cli_token_file.read_text(encoding="utf-8"),
-                accounts=accounts,
-            )
-        except Exception:
-            agy_email = None
-
-    if not agy_email:
-        marker = get_unified_session_marker_path(home)
-        accounts_file = get_google_accounts_path(home)
-        marker_exists = marker.is_file()
-        accounts_exists = accounts_file.is_file()
-        prefer_unified = False
-        if marker_exists and cred_email:
-            if not accounts_exists:
-                prefer_unified = True
-            else:
-                try:
-                    prefer_unified = marker.stat().st_mtime >= accounts_file.stat().st_mtime
-                except Exception:
-                    prefer_unified = False
-        if prefer_unified:
-            agy_email = cred_email
-        elif accounts_exists:
-            try:
-                parsed = json.loads(accounts_file.read_text(encoding="utf-8"))
-                if isinstance(parsed, dict) and isinstance(parsed.get("active"), str):
-                    agy_email = parsed["active"].strip() or None
-            except Exception:
-                agy_email = None
-        if not agy_email and marker_exists and cred_email:
-            agy_email = cred_email
-
     return {
         "credential_store": cred_email,
-        "ide": ide_email,
-        "agy": agy_email,
+        "ide": _detect_ide_email(appdata),
+        "agy": _detect_agy_email(home, cred_email, accounts),
     }
 
 

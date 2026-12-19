@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from typing import Callable
+from collections.abc import Callable
 
 from core.antigravity.models import AccountRecord
 from core.antigravity.native_store import keep_active_vault_token_fresh
@@ -219,6 +219,82 @@ class BackgroundQuotaWorker:
                     self._syncing = False
                     self._version += 1
 
+    def _select_warmup_candidates(
+        self,
+        accounts: list[AccountRecord],
+        *,
+        target_email: str | None,
+        skip_restricted: bool,
+        scope: str,
+        use_dedup: bool,
+        now: float,
+        recent_snapshot: dict[tuple[str, str], float],
+    ) -> tuple[list[tuple[AccountRecord, list[str]]], str]:
+        if target_email is not None:
+            target = next(
+                (a for a in accounts if a.email.lower() == target_email.lower()),
+                None,
+            )
+            if target is None:
+                return [], f"Account not found: {target_email}"
+            if skip_restricted and is_restricted_account(target):
+                return [], f"{target.email} is Restricted."
+            return [(target, ["manual"])], ""
+
+        raw = find_warmup_candidates(
+            accounts,
+            skip_restricted=skip_restricted,
+            now=now,
+            scope=scope,
+        )
+        candidates: list[tuple[AccountRecord, list[str]]] = []
+        for acc, reasons in raw:
+            pending = (
+                [r for r in reasons if (acc.email.lower(), r) not in recent_snapshot]
+                if use_dedup
+                else list(reasons)
+            )
+            if pending:
+                candidates.append((acc, pending))
+        if not candidates:
+            return [], "No accounts ready for warmup."
+        return candidates, ""
+
+    def _refresh_pinged_accounts(
+        self,
+        updated_accounts: list[AccountRecord],
+        pinged_indices: list[int],
+    ) -> None:
+        if self._post_ping_delay_sec > 0:
+            self._stop_event.wait(self._post_ping_delay_sec)
+        subset = [updated_accounts[idx] for idx in pinged_indices]
+        try:
+            refreshed_subset, _ = self._refresh_fn(subset)
+            for idx, ref_acc in zip(pinged_indices, refreshed_subset, strict=False):
+                updated_accounts[idx] = ref_acc
+        except Exception as exc:
+            LOG.warning("Post-warmup quota refresh failed: %s", exc)
+
+    def _record_warmup_results(
+        self,
+        updated_accounts: list[AccountRecord],
+        pinged: list[dict],
+        settings: AppSettings,
+    ) -> None:
+        with self._lock:
+            self._accounts = updated_accounts
+            if pinged:
+                last = pinged[-1]
+                label = mask_email(
+                    last["email"],
+                    settings.email_display,
+                    name=last["name"],
+                )
+                reason_txt = "+".join(last["reasons"])
+                self._last_warmup_event = f"{label} ({reason_txt})"
+                self._last_warmup_at = time.time()
+            self._version += 1
+
     def _execute_warmup(
         self,
         accounts: list[AccountRecord],
@@ -237,40 +313,17 @@ class BackgroundQuotaWorker:
             self._prune_recently_pinged(now)
             recent_snapshot = dict(self._recently_pinged)
 
-        if target_email is not None:
-            target = next(
-                (a for a in accounts if a.email.lower() == target_email.lower()),
-                None,
-            )
-            if target is None:
-                return {"pinged": [], "errors": {}, "skipped_msg": f"Account not found: {target_email}"}
-            if skip_restricted and is_restricted_account(target):
-                return {"pinged": [], "errors": {}, "skipped_msg": f"{target.email} is Restricted."}
-            candidates = [(target, ["manual"])]
-        else:
-            raw = find_warmup_candidates(
-                accounts,
-                skip_restricted=skip_restricted,
-                now=now,
-                scope=scope,
-            )
-            candidates = []
-            for acc, reasons in raw:
-                if use_dedup:
-                    pending = [
-                        r for r in reasons if (acc.email.lower(), r) not in recent_snapshot
-                    ]
-                else:
-                    pending = list(reasons)
-                if pending:
-                    candidates.append((acc, pending))
-
+        candidates, skipped_msg = self._select_warmup_candidates(
+            accounts,
+            target_email=target_email,
+            skip_restricted=skip_restricted,
+            scope=scope,
+            use_dedup=use_dedup,
+            now=now,
+            recent_snapshot=recent_snapshot,
+        )
         if not candidates:
-            return {
-                "pinged": [],
-                "errors": {},
-                "skipped_msg": "No accounts ready for warmup.",
-            }
+            return {"pinged": [], "errors": {}, "skipped_msg": skipped_msg}
 
         pinged: list[dict] = []
         errors: dict[str, str] = {}
@@ -306,31 +359,35 @@ class BackgroundQuotaWorker:
                 errors[acc.email] = str(exc)
 
         if pinged_indices and not self._stop_event.is_set():
-            if self._post_ping_delay_sec > 0:
-                self._stop_event.wait(self._post_ping_delay_sec)
-            subset = [updated_accounts[idx] for idx in pinged_indices]
-            try:
-                refreshed_subset, _ = self._refresh_fn(subset)
-                for idx, ref_acc in zip(pinged_indices, refreshed_subset, strict=False):
-                    updated_accounts[idx] = ref_acc
-            except Exception as exc:
-                LOG.warning("Post-warmup quota refresh failed: %s", exc)
+            self._refresh_pinged_accounts(updated_accounts, pinged_indices)
 
-        with self._lock:
-            self._accounts = updated_accounts
-            if pinged:
-                last = pinged[-1]
-                label = mask_email(
-                    last["email"],
-                    settings.email_display,
-                    name=last["name"],
-                )
-                reason_txt = "+".join(last["reasons"])
-                self._last_warmup_event = f"{label} ({reason_txt})"
-                self._last_warmup_at = time.time()
-            self._version += 1
-
+        self._record_warmup_results(updated_accounts, pinged, settings)
         return {"pinged": pinged, "errors": errors, "skipped_msg": ""}
+
+    def _decide_cycle_action(self, now: float) -> tuple[bool, bool]:
+        do_sync = False
+        do_warmup_only = False
+        with self._lock:
+            settings = self._settings
+            accounts = list(self._accounts)
+            last_sync = self._last_sync_at
+            if self._manual_sync_pending:
+                self._manual_sync_pending = False
+                do_sync = True
+            elif self._has_newly_expired_running_bucket(accounts, now):
+                if now - self._expired_recheck_ts >= 60.0:
+                    self._expired_recheck_ts = now
+                    do_sync = True
+            elif settings.auto_refresh:
+                interval_sec = max(60, int(settings.refresh_interval_min) * 60)
+                if last_sync is None or (now - last_sync) >= interval_sec:
+                    do_sync = True
+
+            if self._warmup_pending:
+                self._warmup_pending = False
+                if settings.auto_warmup and not do_sync:
+                    do_warmup_only = True
+        return do_sync, do_warmup_only
 
     def _run_loop(self) -> None:
         with self._lock:
@@ -347,31 +404,7 @@ class BackgroundQuotaWorker:
             if self._stop_event.is_set():
                 break
 
-            now = time.time()
-            do_sync = False
-            do_warmup_only = False
-
-            with self._lock:
-                settings = self._settings
-                accounts = list(self._accounts)
-                last_sync = self._last_sync_at
-                if self._manual_sync_pending:
-                    self._manual_sync_pending = False
-                    do_sync = True
-                elif self._has_newly_expired_running_bucket(accounts, now):
-                    if now - self._expired_recheck_ts >= 60.0:
-                        self._expired_recheck_ts = now
-                        do_sync = True
-                elif settings.auto_refresh:
-                    interval_sec = max(60, int(settings.refresh_interval_min) * 60)
-                    if last_sync is None or (now - last_sync) >= interval_sec:
-                        do_sync = True
-
-                if self._warmup_pending:
-                    self._warmup_pending = False
-                    if settings.auto_warmup and not do_sync:
-                        do_warmup_only = True
-
+            do_sync, do_warmup_only = self._decide_cycle_action(time.time())
             try:
                 if do_sync:
                     self._perform_sync(run_auto_warmup=True)
