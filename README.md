@@ -1,13 +1,13 @@
 <div align="center">
 
-# 🖥️ PC Control
+# PC Control
 
 **Включить домашний ПК из Telegram, войти в Windows и собрать рабочий сетап с VPN.**
 
 [![Version](https://img.shields.io/badge/Version-2.1-8B5CF6?style=for-the-badge)](./core/runtime_config.py)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![Firmware](https://img.shields.io/badge/ESP8266-Arduino%20C%2B%2B-00979D?style=for-the-badge&logo=espressif&logoColor=white)](./hardware/esp8266/pc_remote_mqtt/pc_remote_mqtt.ino)
-[![Tests](https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/W1bbex/459f378489d53b17ac5961f94e7a5184/raw/pc-control.json&style=for-the-badge)](#-тестирование)
+[![Tests](https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/W1bbex/459f378489d53b17ac5961f94e7a5184/raw/pc-control.json&style=for-the-badge)](#тестирование)
 [![Docs](https://img.shields.io/badge/Обзор%20проекта-w1bbex.ru-0F172A?style=for-the-badge)](https://w1bbex.ru/ru/pc-control/)
 
 </div>
@@ -50,7 +50,7 @@
 
 ---
 
-## 🏗️ Архитектура
+## Архитектура
 
 ```text
 Telegram UI  <──HTTPS──>  VDS Bot & FSM (Linux, Python)
@@ -78,7 +78,7 @@ Telegram UI  <──HTTPS──>  VDS Bot & FSM (Linux, Python)
 
 ---
 
-## 📁 Структура репозитория
+## Структура репозитория
 
 ```text
 pc-control/
@@ -99,7 +99,7 @@ pc-control/
 
 ---
 
-## ⚙️ Конфигурация и запуск
+## Конфигурация и запуск
 
 Проект разделяет **секреты** (`.env`, `secrets.h`) и **операционные настройки** (`config.json`).
 
@@ -161,7 +161,7 @@ pc-control/
 
 ---
 
-## 🧪 Тестирование
+## Тестирование
 
 Установите зависимости разработки из [`requirements-dev.txt`](./requirements-dev.txt) и запустите весь набор тестов из корня:
 
@@ -177,7 +177,7 @@ pc-control/
 
 ---
 
-## 🔒 Примечания по безопасности
+## Примечания по безопасности
 
 - Системный агент восстанавливает историю команд из `boot-state.json.bak`. Если в истории обнаружено повреждение и ни одна копия не читается как корректная, агент прерывает запуск и сохраняет файлы для диагностики.
 - Все каналы между ESP8266, Windows-агентами и брокером защищены TLS. Подпись HMAC-SHA256 JSON-команд включает MQTT-топик назначения. При настроенном `MQTT_HMAC_SECRET` обновляйте координатор и оба Windows-агента в одном окне обслуживания. Режим `MQTT_REQUIRE_HMAC=1` требует ключ при запуске. Физический ввод на кнопке защищён лимитом попыток с сохранением состояния блокировки в EEPROM.

@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   windows:
     runs-on: windows-latest
@@ -58,7 +62,7 @@ jobs:
       - name: Check ESP8266 firmware timeouts
         run: python hardware/esp8266/check_esp_timeouts.py hardware/esp8266/pc_remote_mqtt/pc_remote_mqtt.ino
       - name: Run test suite
-        run: python -m pytest tests -q --junitxml=junit.xml --cov=core --cov=desktop --cov=system --cov=vds_bot --cov-report=term-missing:skip-covered
+        run: python -m pytest tests -q --junitxml=junit.xml --cov=core --cov=desktop --cov=system --cov=vds_bot --cov-report=term-missing:skip-covered --cov-fail-under=78
       - name: Update test badge in Gist
         if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
@@ -132,6 +136,7 @@ jobs:
         run: |
           python -m pytest \
             tests/test_activity_logger.py \
+            tests/test_architecture_boundaries.py \
             tests/test_auto_backup.py \
             tests/test_bot_instance_lock.py \
             tests/test_bot_routers.py \

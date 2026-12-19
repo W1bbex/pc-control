@@ -7,27 +7,109 @@ requires-python = ">=3.10"
 testpaths = ["tests"]
 norecursedirs = ["backups", ".venv", ".agents", "scripts", "data"]
 cache_dir = ".cache/pytest"
+addopts = "-q"
+markers = [
+    "windows: tests that require Windows APIs or launchers",
+    "linux: tests that require POSIX/Linux APIs",
+    "integration: slower multi-component tests",
+]
 
 [tool.ruff]
 target-version = "py310"
+line-length = 120
 extend-exclude = ["backups", ".venv", ".agents", "data", "logs", "web_review"]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "T201", "PIE", "RUF", "C901"]
+select = ["E", "F", "W", "I", "B", "UP", "T201", "PIE", "RUF", "C901", "PLW0603"]
 ignore = ["E501", "E402", "RUF001", "RUF002", "RUF003"]
 
 [tool.ruff.lint.mccabe]
-max-complexity = 20
+max-complexity = 12
 
 [tool.ruff.lint.per-file-ignores]
-"scripts/*.py" = ["T201", "C901"]
-"tests/*.py" = ["T201", "B", "PIE", "RUF", "C901"]
+"scripts/*.py" = ["T201", "C901", "UP006", "UP012", "UP015", "UP035"]
+"tests/*.py" = ["T201", "B", "PIE", "RUF", "C901", "UP012", "UP015", "UP041"]
 "hardware/esp8266/check_esp_timeouts.py" = ["T201"]
+# Ratchet: pre-existing legacy debt (shrink-only)
+"boot_agent.py" = ["C901"]
+"core/__init__.py" = ["UP035", "UP045"]
+"core/activity_db.py" = ["PLW0603", "UP006", "UP035", "UP045"]
+"core/agent_common.py" = ["C901"]
+"core/antigravity/bg_worker.py" = ["C901", "UP035"]
+"core/antigravity/native_store.py" = ["UP035"]
+"core/antigravity/process.py" = ["UP035"]
+"core/antigravity/quota_client.py" = ["UP035"]
+"core/antigravity/service.py" = ["C901", "UP035"]
+"core/antigravity/writers.py" = ["C901", "UP035"]
+"core/app_emoji_manager.py" = ["UP015", "UP035", "UP045"]
+"core/atomic_files.py" = ["UP045"]
+"core/media_commands.py" = ["C901"]
+"core/media_defaults.py" = ["PLW0603", "UP006", "UP015", "UP035", "UP045"]
+"core/media_manager.py" = ["UP006", "UP035", "UP045"]
+"core/media_yandex.py" = ["UP006", "UP035", "UP045"]
+"core/mqtt_fallback.py" = ["C901"]
+"core/premium_checker.py" = ["UP006", "UP015", "UP035", "UP045"]
+"core/process_utils.py" = ["C901"]
+"core/runtime_config.py" = ["PLW0603", "UP006", "UP035", "UP045"]
+"core/stealth_guard.py" = ["UP006", "UP035", "UP045"]
+"core/stealth_hotkeys.py" = ["UP006", "UP035", "UP045"]
+"core/stealth_win32.py" = ["UP045"]
+"core/yandex_music_client.py" = ["UP006", "UP035", "UP045"]
+"desktop/codex_launch.py" = ["C901"]
+"desktop/constants.py" = ["UP015"]
+"desktop/foreground_watcher.py" = ["UP045"]
+"desktop/launcher.py" = ["C901"]
+"desktop/mqtt_runtime.py" = ["C901"]
+"desktop/os_events.py" = ["PLW0603", "UP006", "UP035", "UP045"]
+"desktop/stealth.py" = ["C901"]
+"desktop/telemetry.py" = ["C901"]
+"desktop/vpn_manager.py" = ["C901"]
+"desktop/vpn_probes.py" = ["C901", "UP015", "UP035"]
+"desktop/window_utils.py" = ["C901", "UP035"]
+"system/process_manager.py" = ["C901", "UP012"]
+"system/session_manager.py" = ["C901", "PLW0603"]
+"vds_bot/action_helpers.py" = ["C901"]
+"vds_bot/antigravity_ack.py" = ["UP045"]
+"vds_bot/antigravity_ui.py" = ["UP012"]
+"vds_bot/auto_led.py" = ["UP006", "UP035", "UP045"]
+"vds_bot/bot.py" = ["C901", "UP045"]
+"vds_bot/bot_state.py" = ["UP045"]
+"vds_bot/card_ownership.py" = ["UP045"]
+"vds_bot/console_service.py" = ["C901"]
+"vds_bot/dashboard_refresher.py" = ["UP035", "UP045"]
+"vds_bot/health_engine.py" = ["C901", "UP045"]
+"vds_bot/monitoring.py" = ["C901", "UP015"]
+"vds_bot/mqtt_notifications.py" = ["UP006", "UP035"]
+"vds_bot/pending_activity.py" = ["UP045"]
+"vds_bot/pending_timeouts.py" = ["UP006", "UP035"]
+"vds_bot/physical_button.py" = ["C901"]
+"vds_bot/physical_ui.py" = ["UP045"]
+"vds_bot/power_effects.py" = ["UP045"]
+"vds_bot/power_flow.py" = ["UP045"]
+"vds_bot/power_state.py" = ["UP006", "UP035", "UP045"]
+"vds_bot/power_transitions.py" = ["UP006", "UP035", "UP045"]
+"vds_bot/power_ui.py" = ["UP006", "UP035", "UP045"]
+"vds_bot/power_unlock.py" = ["UP045"]
+"vds_bot/routers/antigravity_router.py" = ["C901", "UP045"]
+"vds_bot/routers/command_router.py" = ["UP035"]
+"vds_bot/routers/physical_router.py" = ["UP035"]
+"vds_bot/telegram_poller.py" = ["UP035"]
+"vds_bot/ui_icons.py" = ["UP015"]
+"vds_bot/ui_markups.py" = ["C901"]
+"vds_bot/ui_templates.py" = ["C901"]
+"vds_bot/workspace_runner.py" = ["C901", "UP045"]
 
 [tool.mypy]
-python_version = "3.13"
+python_version = "3.10"
 explicit_package_bases = true
 ignore_missing_imports = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+check_untyped_defs = true
+no_implicit_optional = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+strict_equality = true
 files = [
     "agent.py",
     "boot_agent.py",
@@ -35,4 +117,108 @@ files = [
     "desktop",
     "system",
     "vds_bot",
+]
+
+# Ratchet: pre-existing untyped modules (shrink-only)
+[[tool.mypy.overrides]]
+module = [
+    "core.agent_common",
+    "core.antigravity.oauth_refresh",
+    "core.antigravity.quota_client",
+    "core.antigravity.win_cred",
+    "core.app_emoji_manager",
+    "core.hardware_utils",
+    "core.media_catalog",
+    "core.media_commands",
+    "core.media_yandex",
+    "core.process_utils",
+    "core.runtime_config",
+    "core.stealth_guard",
+    "desktop.constants",
+    "desktop.mqtt_runtime",
+    "desktop.os_events",
+    "desktop.vpn_manager",
+    "desktop.window_utils",
+    "system",
+    "system.action_dispatcher",
+    "system.constants",
+    "system.hardware_monitor",
+    "system.session_manager",
+    "vds_bot.action_helpers",
+    "vds_bot.antigravity_ack",
+    "vds_bot.console_service",
+    "vds_bot.instance_lock",
+    "vds_bot.mqtt_dispatcher",
+    "vds_bot.pending_timeouts",
+    "vds_bot.physical_events",
+    "vds_bot.player_ui",
+    "vds_bot.power_effects",
+    "vds_bot.power_flow",
+    "vds_bot.power_scheduler",
+    "vds_bot.power_transitions",
+    "vds_bot.power_ui",
+    "vds_bot.routers.antigravity_router",
+    "vds_bot.routers.command_router",
+    "vds_bot.routers.console_router",
+    "vds_bot.routers.monitoring_router",
+    "vds_bot.routers.physical_router",
+    "vds_bot.routers.player_router",
+    "vds_bot.routers.power_router",
+    "vds_bot.routers.workspace_router",
+    "vds_bot.telegram_ui",
+    "vds_bot.ui_icons",
+    "vds_bot.ui_markups",
+    "vds_bot.workspace_runner",
+    "vds_bot.workspace_ui",
+]
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
+
+# Ratchet: pre-existing legacy modules failing check_untyped_defs (shrink-only)
+[[tool.mypy.overrides]]
+module = [
+    "agent",
+    "boot_agent",
+    "core.activity_logger",
+    "core.icon_extractor",
+    "core.media_manager",
+    "core.mqtt_fallback",
+    "desktop.action_dispatcher",
+    "desktop.codex_launch",
+    "desktop.launcher",
+    "desktop.sensors",
+    "desktop.stealth",
+    "desktop.telemetry",
+    "system.process_manager",
+    "vds_bot.bot",
+    "vds_bot.health_engine",
+    "vds_bot.history",
+    "vds_bot.monitoring",
+    "vds_bot.mqtt_gateway",
+    "vds_bot.physical_button",
+    "vds_bot.player_manager",
+    "vds_bot.telegram_delivery",
+    "vds_bot.ui_templates",
+]
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
+check_untyped_defs = false
+
+# Ratchet: pre-existing unused type-ignore comments (shrink-only)
+[[tool.mypy.overrides]]
+module = [
+    "core",
+    "core.antigravity.service",
+]
+warn_unused_ignores = false
+
+[tool.coverage.run]
+branch = false
+omit = ["*/__main__.py"]
+
+[tool.coverage.report]
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "if __name__ == .__main__.:",
 ]
