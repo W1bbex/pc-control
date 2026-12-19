@@ -14,16 +14,10 @@ Only creates archives if code actually changed (or --force).
 from __future__ import annotations
 
 import argparse
-import fnmatch
-import hashlib
-import io
 import json
 import logging
 import os
-import subprocess
 import sys
-import tarfile
-import time
 import uuid
 import zipfile
 from dataclasses import dataclass
@@ -32,9 +26,37 @@ from pathlib import Path
 from typing import Literal
 
 try:
-    from scripts.vds_manifest import VDS_MANIFEST_FILES as _VDS_MANIFEST_FILES
+    from scripts.backup_collectors import (
+        VDS_MANIFEST_FILES,
+        collect_local_code_files,
+        collect_vds_code_files,
+        read_local_code_files,
+    )
+    from scripts.backup_manifest import (
+        MAX_BACKUP_RETENTION,
+        _load_previous_manifest,
+        _mode_state_file,
+        build_manifest,
+        compare_manifests,
+        rotate_backups,
+        verify_existing_backup_archive,
+    )
 except ImportError:
-    from vds_manifest import VDS_MANIFEST_FILES as _VDS_MANIFEST_FILES
+    from backup_collectors import (
+        VDS_MANIFEST_FILES,
+        collect_local_code_files,
+        collect_vds_code_files,
+        read_local_code_files,
+    )
+    from backup_manifest import (
+        MAX_BACKUP_RETENTION,
+        _load_previous_manifest,
+        _mode_state_file,
+        build_manifest,
+        compare_manifests,
+        rotate_backups,
+        verify_existing_backup_archive,
+    )
 
 # Ensure UTF-8 on Windows
 if hasattr(sys.stdout, "reconfigure"):
@@ -49,42 +71,6 @@ STATE_FILE = BACKUPS_DIR / ".backup_state.json"
 LOGS_DIR = BASE_DIR / "logs"
 LOG_FILE = LOGS_DIR / "auto_backup.log"
 
-VDS_HOST = os.getenv("VDS_HOST", "vds")
-REMOTE_VDS_DIR = "/opt/pc-control-bot/current"
-
-# Extensions considered "source code"
-CODE_EXTENSIONS = {
-    ".py", ".json", ".example", ".txt", ".ini", ".cfg", ".toml",
-    ".cs", ".csproj", ".sln", ".config",
-    ".ino", ".h", ".hpp", ".c", ".cpp",
-    ".bat", ".cmd", ".ps1", ".sh", ".service", ".yaml", ".yml", ".md"
-}
-
-# Directories and patterns strictly excluded from code backup
-EXCLUDE_DIRS = {
-    "__pycache__", ".cache", ".pytest_cache", ".venv", "venv",
-    ".git", ".agents", "backups", "logs", "data", "bin", "obj",
-    "releases", "web_review"
-}
-
-EXCLUDE_FILES = {
-    "*.db", "*.sqlite", "*.sqlite3", "*.wal", "*.shm",
-    "*.exe", "*.dll", "*.pdb", "*.obj", "*.bin", "*.zip",
-    "*.tar", "*.gz", "*.7z", "*.iso", "*.pyc", "*.pyo",
-    "*.png", "*.jpg", "*.jpeg", "*.ico", "*.svg", "*.webp",
-    "*.mp3", "*.wav", "*.flac", "*.log",
-    ".env", "*.env", "config.json", "secrets.h", "*secrets.h*"
-}
-
-VDS_MANIFEST_FILES = list(_VDS_MANIFEST_FILES)
-
-VDS_OPTIONAL_FILES = [
-    "pc-control-bot.env.example",
-    "pc-control-bot.service",
-]
-
-MAX_BACKUP_RETENTION = 12  # Keep last 12 weekly archives
-
 
 def setup_logger(scheduled: bool = False) -> logging.Logger:
     logger = logging.getLogger("pc_control_backup")
@@ -92,13 +78,10 @@ def setup_logger(scheduled: bool = False) -> logging.Logger:
     logger.handlers.clear()
 
     formatter = logging.Formatter("%(asctime)s [%(levelname)s] %(message)s", "%Y-%m-%d %H:%M:%S")
-
-    # Console handler
     ch = logging.StreamHandler(sys.stdout)
     ch.setFormatter(formatter)
     logger.addHandler(ch)
 
-    # File handler for scheduled / background runs
     if scheduled or LOGS_DIR.exists():
         LOGS_DIR.mkdir(parents=True, exist_ok=True)
         fh = logging.FileHandler(str(LOG_FILE), encoding="utf-8")
@@ -108,448 +91,6 @@ def setup_logger(scheduled: bool = False) -> logging.Logger:
     return logger
 
 
-def is_excluded_file(path: Path) -> bool:
-    for part in path.parts:
-        if part in EXCLUDE_DIRS:
-            return True
-    name = path.name.lower()
-    for pat in EXCLUDE_FILES:
-        if fnmatch.fnmatch(name, pat):
-            return True
-    if path.suffix.lower() not in CODE_EXTENSIONS and name not in {".gitignore"}:
-        return True
-    return False
-
-
-def _collect_git_unignored_files(
-    base_path: Path,
-    *,
-    git_errors: list[str] | None = None,
-    logger: logging.Logger | None = None,
-) -> list[Path] | None:
-    if not (base_path / ".git").exists():
-        return None
-    git_dir = base_path / ".git"
-    try:
-        proc = subprocess.run(
-            ["git", "-C", str(base_path), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-            capture_output=True,
-            timeout=15,
-        )
-    except Exception as exc:
-        detail = f"{git_dir}: git ls-files failed ({exc})"
-        if git_errors is not None:
-            git_errors.append(detail)
-        if logger is not None:
-            logger.error("Failed reading git file index for backup: %s", detail)
-        return None
-    if proc.returncode != 0:
-        err_out = proc.stderr.decode("utf-8", errors="replace").strip() if proc.stderr else ""
-        detail = f"{git_dir}: git ls-files exited {proc.returncode}" + (f" ({err_out})" if err_out else "")
-        if git_errors is not None:
-            git_errors.append(detail)
-        if logger is not None:
-            logger.error("Failed reading git file index for backup: %s", detail)
-        return None
-    out: list[Path] = []
-    for raw_rel in proc.stdout.split(b"\x00"):
-        if not raw_rel:
-            continue
-        rel_str = raw_rel.decode("utf-8", errors="surrogateescape")
-        rel_path = Path(rel_str)
-        if not is_excluded_file(rel_path):
-            cand = base_path / rel_path
-            if cand.is_file():
-                out.append(cand)
-    out.sort(key=lambda p: str(p.relative_to(base_path)))
-    return out
-
-
-def collect_local_code_files(
-    base_path: Path,
-    *,
-    walk_errors: list[str] | None = None,
-    logger: logging.Logger | None = None,
-) -> list[Path]:
-    git_errors: list[str] = []
-    git_files = _collect_git_unignored_files(base_path, git_errors=git_errors, logger=logger)
-    if git_errors:
-        if walk_errors is not None:
-            walk_errors.extend(git_errors)
-        if logger is not None:
-            logger.error("Refusing unfiltered directory fallback after git index failure in %s", base_path)
-        return []
-    if git_files is not None and walk_errors is None:
-        return git_files
-
-    def _on_walk_error(exc: OSError) -> None:
-        detail = f"{exc.filename or base_path}: {exc}"
-        if walk_errors is not None:
-            walk_errors.append(detail)
-        if logger is not None:
-            logger.warning("Failed traversing directory during backup scan: %s", detail)
-
-    code_files: list[Path] = []
-    for root, dirs, files in os.walk(base_path, onerror=_on_walk_error):
-        dirs[:] = [d for d in dirs if d not in EXCLUDE_DIRS]
-        root_path = Path(root)
-        for f in files:
-            p = root_path / f
-            if not is_excluded_file(p.relative_to(base_path)):
-                code_files.append(p)
-    if git_files is not None:
-        allowed = set(git_files)
-        code_files = [p for p in code_files if p in allowed]
-    code_files.sort(key=lambda p: str(p.relative_to(base_path)))
-    return code_files
-
-
-def run_ssh_command(cmd: str, timeout: int = 15, *, decode: bool = True) -> tuple[int, str | bytes, str]:
-    try:
-        kwargs = {}
-        if sys.platform == "win32":
-            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-        proc = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", VDS_HOST, cmd],
-            capture_output=True,
-            text=False,
-            timeout=timeout,
-            **kwargs,
-        )
-        raw_out = proc.stdout or b""
-        stdout: str | bytes = raw_out.decode("utf-8", errors="replace") if decode else raw_out
-        stderr = proc.stderr.decode("utf-8", errors="replace") if proc.stderr else ""
-        return proc.returncode, stdout, stderr
-    except Exception as e:
-        return 1, "" if decode else b"", str(e)
-
-
-def collect_vds_code_files(logger: logging.Logger) -> dict[str, bytes]:
-    logger.info("Connecting to VDS (%s) to fetch live production code in single batch...", VDS_HOST)
-    vds_files: dict[str, bytes] = {}
-    all_targets = [*VDS_MANIFEST_FILES, *VDS_OPTIONAL_FILES]
-
-    # 1. Batch fetch via single SSH command and compressed tar stream
-    try:
-        kwargs = {}
-        if sys.platform == "win32":
-            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-        file_args = " ".join(all_targets)
-        remote_cmd = f"tar --ignore-failed-read -czf - -C {REMOTE_VDS_DIR} {file_args} 2>/dev/null"
-        proc = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", VDS_HOST, remote_cmd],
-            capture_output=True,
-            timeout=20,
-            **kwargs,
-        )
-        if proc.returncode == 0 and proc.stdout:
-            with tarfile.open(fileobj=io.BytesIO(proc.stdout), mode="r:gz") as tar:
-                for member in tar.getmembers():
-                    if member.isfile():
-                        f = tar.extractfile(member)
-                        if f is not None:
-                            with f:
-                                clean_name = member.name.lstrip("./")
-                                vds_files[clean_name] = f.read()
-                                logger.debug("Fetched remote %s (%d bytes)", clean_name, len(vds_files[clean_name]))
-        elif proc.returncode != 0:
-            err_text = proc.stderr.decode("utf-8", errors="replace").strip() if isinstance(proc.stderr, bytes) else (proc.stderr or "")
-            logger.warning("Single-batch fetch exited with code %s: %s", proc.returncode, err_text)
-    except Exception as e:
-        logger.warning("Single-batch fetch failed: %s. Falling back to per-file fetch...", e)
-
-    # 2. Fallback for missing required files (and optional files only if batch yielded nothing)
-    missing_required = [fn for fn in VDS_MANIFEST_FILES if fn not in vds_files]
-    fallback_targets = missing_required if vds_files else all_targets
-    for fn in fallback_targets:
-        code, stdout, _stderr = run_ssh_command(f"cat {REMOTE_VDS_DIR}/{fn} 2>/dev/null", timeout=10, decode=False)
-        if code == 0 and stdout is not None:
-            raw_bytes = stdout if isinstance(stdout, bytes) else stdout.encode("utf-8")
-            vds_files[fn] = raw_bytes
-            logger.debug("Fetched remote %s (%d bytes)", fn, len(raw_bytes))
-        else:
-            logger.debug("Remote file %s not present on VDS", fn)
-
-    still_missing = [fn for fn in VDS_MANIFEST_FILES if fn not in vds_files]
-    if still_missing:
-        logger.error(
-            "Incomplete VDS backup: missing %d/%d required files (%s)",
-            len(still_missing),
-            len(VDS_MANIFEST_FILES),
-            ", ".join(still_missing[:10]),
-        )
-        return {}
-
-    logger.info("Fetched %d files from VDS production.", len(vds_files))
-    return vds_files
-
-
-def read_local_code_files(
-    local_files: list[Path],
-    base_path: Path,
-    logger: logging.Logger | None = None,
-    *,
-    failed_files: list[str] | None = None,
-) -> dict[str, bytes]:
-    blobs: dict[str, bytes] = {}
-    for fp in local_files:
-        rel = str(fp.relative_to(base_path)).replace("\\", "/")
-        try:
-            blobs[rel] = fp.read_bytes()
-        except Exception as exc:
-            if failed_files is not None:
-                failed_files.append(rel)
-            if logger is not None:
-                logger.warning("Skipping unreadable local file %s: %s", rel, exc)
-    return {k: blobs[k] for k in sorted(blobs)}
-
-
-def verify_existing_backup_archive(
-    backups_dir: Path,
-    previous_manifest: dict,
-    logger: logging.Logger,
-) -> bool:
-    if not isinstance(previous_manifest, dict):
-        return False
-    prev_name = previous_manifest.get("archive_name")
-    candidate: Path | None = None
-    if isinstance(prev_name, str) and prev_name.strip():
-        try:
-            resolved_dir = backups_dir.resolve()
-            cand_path = (backups_dir / prev_name).resolve()
-            if cand_path.parent != resolved_dir or not cand_path.is_file():
-                logger.warning("Recorded backup archive is missing or invalid: %s", prev_name)
-                return False
-            candidate = cand_path
-        except Exception as exc:
-            logger.warning("Failed to resolve recorded backup archive %r: %s", prev_name, exc)
-            return False
-    else:
-        archives = sorted(backups_dir.glob("pc_control_backup_*.zip"), key=lambda p: p.stat().st_mtime)
-        if not archives:
-            logger.warning("No existing backup archives found in %s despite unchanged state.", backups_dir)
-            return False
-        candidate = archives[-1]
-
-    try:
-        manifest = _read_verified_archive_manifest(candidate)
-        if manifest["combined_sha256"] != previous_manifest.get("combined_sha256"):
-            logger.warning("Existing backup archive %s manifest hash mismatch.", candidate.name)
-            return False
-        if manifest["files"] != previous_manifest.get("files"):
-            logger.warning("Existing backup archive %s manifest file map mismatch.", candidate.name)
-            return False
-        return True
-    except Exception as exc:
-        logger.warning("Failed integrity check for existing backup archive %s: %s", candidate.name, exc)
-        return False
-
-
-def build_manifest(
-    local_files: list[Path] | dict[str, bytes],
-    vds_files: dict[str, bytes],
-    base_path: Path,
-) -> dict:
-    file_map = {}
-    total_bytes = 0
-    tree_hasher = hashlib.sha256()
-
-    local_blobs = (
-        {k: local_files[k] for k in sorted(local_files)}
-        if isinstance(local_files, dict)
-        else read_local_code_files(local_files, base_path)
-    )
-
-    # 1. Local files
-    for rel, content in local_blobs.items():
-        h = hashlib.sha256(content).hexdigest()
-        size = len(content)
-        total_bytes += size
-        file_map[f"local:{rel}"] = {"size": size, "sha256": h}
-        tree_hasher.update(f"{rel}:{h}\n".encode("utf-8"))
-
-    # 2. VDS files
-    for fn, content in sorted(vds_files.items()):
-        h = hashlib.sha256(content).hexdigest()
-        size = len(content)
-        total_bytes += size
-        file_map[f"vds:{fn}"] = {"size": size, "sha256": h}
-        tree_hasher.update(f"vds:{fn}:{h}\n".encode("utf-8"))
-
-    combined_sha256 = tree_hasher.hexdigest()
-
-    return {
-        "timestamp": int(time.time()),
-        "iso_date": datetime.now().isoformat(timespec="seconds"),
-        "total_code_bytes": total_bytes,
-        "total_files": len(file_map),
-        "combined_sha256": combined_sha256,
-        "files": file_map,
-    }
-
-
-def _is_nonneg_int(val: object) -> bool:
-    return isinstance(val, int) and not isinstance(val, bool) and val >= 0
-
-
-def _is_valid_manifest(manifest: object) -> bool:
-    """Validate structure and nested member types of a backup manifest dictionary."""
-    if not isinstance(manifest, dict) or not manifest:
-        return False
-    combined = manifest.get("combined_sha256")
-    if not isinstance(combined, str) or not combined:
-        return False
-    if not _is_nonneg_int(manifest.get("total_code_bytes")):
-        return False
-    files = manifest.get("files")
-    if not isinstance(files, dict):
-        return False
-    for key, meta in files.items():
-        if not isinstance(key, str) or not key.startswith(("local:", "vds:")):
-            return False
-        if not isinstance(meta, dict):
-            return False
-        if not isinstance(meta.get("sha256"), str):
-            return False
-        if not _is_nonneg_int(meta.get("size")):
-            return False
-    return True
-
-
-def _manifest_mode(manifest: dict) -> str:
-    if manifest.get("incomplete") is True or manifest.get("backup_mode") == "partial":
-        return "partial"
-    files = manifest.get("files")
-    if isinstance(files, dict) and any(k.startswith("vds:") for k in files):
-        return "full"
-    return "local"
-
-
-def _mode_state_file(state_file: Path, mode: str) -> Path:
-    return state_file.with_name(f"{state_file.stem}.{mode}{state_file.suffix}")
-
-
-def _read_manifest_file(path: Path, logger: logging.Logger) -> dict | None:
-    try:
-        loaded = json.loads(path.read_text(encoding="utf-8"))
-    except Exception as exc:
-        logger.warning("Failed to read previous state file %s: %s", path.name, exc)
-        return None
-    if not _is_valid_manifest(loaded):
-        logger.warning("Ignoring malformed previous state in %s", path.name)
-        return None
-    return loaded
-
-
-def _load_previous_manifest(state_file: Path, run_mode: str, logger: logging.Logger) -> dict:
-    mode_file = _mode_state_file(state_file, run_mode)
-    if mode_file.exists():
-        loaded = _read_manifest_file(mode_file, logger)
-        return loaded if loaded is not None else {}
-    if state_file.exists():
-        loaded = _read_manifest_file(state_file, logger)
-        if loaded is not None and _manifest_mode(loaded) == run_mode:
-            return loaded
-    return {}
-
-
-def compare_manifests(current: dict, previous: dict) -> tuple[bool, list[str], int]:
-    if not _is_valid_manifest(previous):
-        return True, ["Initial backup (no previous state found)"], current["total_code_bytes"]
-
-    if current["combined_sha256"] == previous.get("combined_sha256"):
-        return False, [], 0
-
-    curr_files = current["files"]
-    prev_files = previous["files"]
-
-    changes: list[str] = []
-    for k, v in curr_files.items():
-        if k not in prev_files:
-            changes.append(f"+ Added: {k} ({v['size']} bytes)")
-        elif v["sha256"] != prev_files[k]["sha256"]:
-            delta = v["size"] - prev_files[k]["size"]
-            sign = "+" if delta >= 0 else ""
-            changes.append(f"~ Modified: {k} (delta {sign}{delta} bytes)")
-
-    for k in prev_files:
-        if k not in curr_files:
-            changes.append(f"- Removed: {k}")
-
-    size_delta = current["total_code_bytes"] - previous["total_code_bytes"]
-    return True, changes, size_delta
-
-
-def _read_verified_archive_manifest(arc_path: Path) -> dict:
-    """Read an archive only if every member matches the manifest."""
-    with zipfile.ZipFile(arc_path, "r") as zf:
-        names = zf.namelist()
-        if len(set(names)) != len(names):
-            raise ValueError("Duplicate archive members")
-        manifest = json.loads(zf.read("backup_manifest.json").decode("utf-8"))
-        if not _is_valid_manifest(manifest):
-            raise ValueError("Invalid archive manifest")
-        expected_paths = {"backup_manifest.json"}
-        for key, meta in manifest["files"].items():
-            scope, relative_path = key.split(":", 1)
-            prefix = "local" if scope == "local" else "vds_server_live"
-            arc_name = f"{prefix}/{relative_path}"
-            if zf.getinfo(arc_name).file_size != meta["size"]:
-                raise ValueError(f"Size mismatch for {arc_name}")
-            digest = hashlib.sha256()
-            with zf.open(arc_name) as member:
-                for chunk in iter(lambda: member.read(1024 * 1024), b""):
-                    digest.update(chunk)
-            if digest.hexdigest() != meta["sha256"]:
-                raise ValueError(f"SHA-256 mismatch for {arc_name}")
-            expected_paths.add(arc_name)
-        if set(names) != expected_paths:
-            raise ValueError("Unexpected archive members")
-        return manifest
-
-
-def _classify_backup_archive(arc_path: Path) -> str:
-    """Classify an existing backup ZIP as 'full', 'local', 'partial', or 'corrupt'."""
-    try:
-        manifest = _read_verified_archive_manifest(arc_path)
-        if manifest.get("incomplete") is True or manifest.get("backup_mode") == "partial":
-            return "partial"
-        vds_names = {k[len("vds:"):] for k in manifest["files"] if k.startswith("vds:")}
-        if not vds_names:
-            return "local"
-        if all(req in vds_names for req in VDS_MANIFEST_FILES):
-            return "full"
-        return "partial"
-    except Exception:
-        return "corrupt"
-
-
-def rotate_backups(
-    backups_dir: Path,
-    logger: logging.Logger,
-    keep: int = MAX_BACKUP_RETENTION,
-    *,
-    buckets: tuple[str, ...] = ("full", "local", "partial"),
-):
-    archives = sorted(backups_dir.glob("pc_control_backup_*.zip"), key=lambda p: (p.stat().st_mtime, p.name))
-    grouped: dict[str, list[Path]] = {"full": [], "local": [], "partial": []}
-    for arc in archives:
-        kind = _classify_backup_archive(arc)
-        if kind == "corrupt":
-            logger.warning("Ignoring incomplete or unreadable archive during rotation: %s", arc.name)
-            continue
-        grouped[kind].append(arc)
-    for kind in buckets:
-        bucket = grouped.get(kind, [])
-        if len(bucket) > keep:
-            for arc in bucket[:-keep]:
-                try:
-                    arc.unlink()
-                    logger.info("Rotated old %s backup archive: %s", kind, arc.name)
-                except Exception as e:
-                    logger.warning("Could not delete old archive %s: %s", arc.name, e)
-
-
 def create_backup_archive(
     archive_path: Path,
     local_files: list[Path] | dict[str, bytes],
@@ -557,14 +98,13 @@ def create_backup_archive(
     manifest: dict,
     base_path: Path,
     logger: logging.Logger,
-):
+) -> None:
     archive_path.parent.mkdir(parents=True, exist_ok=True)
     temp_path = archive_path.with_name(f".{archive_path.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
 
     logger.info("Creating backup archive: %s", archive_path.name)
     try:
         with zipfile.ZipFile(temp_path, mode="w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-            # 1. Local files
             if isinstance(local_files, dict):
                 for rel, content in sorted(local_files.items()):
                     zf.writestr(f"local/{rel}", content)
@@ -573,12 +113,9 @@ def create_backup_archive(
                     rel = str(fp.relative_to(base_path)).replace("\\", "/")
                     zf.write(fp, arcname=f"local/{rel}")
 
-            # 2. VDS live production files
             for fn, content in vds_files.items():
-                arc_name = f"vds_server_live/{fn}"
-                zf.writestr(arc_name, content)
+                zf.writestr(f"vds_server_live/{fn}", content)
 
-            # 3. Manifest
             manifest_str = json.dumps(manifest, indent=2, ensure_ascii=False)
             zf.writestr("backup_manifest.json", manifest_str)
 
@@ -612,59 +149,23 @@ def _decide_backup_action(
 ) -> BackupDecision:
     effective_vds_failed = vds_failed and not skip_vds
     if local_failed and not force:
-        return BackupDecision(
-            action="abort",
-            exit_code=1,
-            reason="local_fetch_failed",
-            mark_incomplete=True,
-            update_state_and_rotate=False,
-        )
+        return BackupDecision("abort", 1, "local_fetch_failed", True, False)
     if effective_vds_failed and not force:
-        return BackupDecision(
-            action="abort",
-            exit_code=1,
-            reason="vds_fetch_failed",
-            mark_incomplete=True,
-            update_state_and_rotate=False,
-        )
+        return BackupDecision("abort", 1, "vds_fetch_failed", True, False)
     if not has_changed and not force and existing_archive_ok:
-        return BackupDecision(
-            action="skip",
-            exit_code=0,
-            reason="unchanged_verified",
-            mark_incomplete=False,
-            update_state_and_rotate=False,
-        )
+        return BackupDecision("skip", 0, "unchanged_verified", False, False)
     is_complete = (not local_failed) and (not effective_vds_failed)
     if dry_run:
-        return BackupDecision(
-            action="dry_run",
-            exit_code=0,
-            reason="dry_run",
-            mark_incomplete=not is_complete,
-            update_state_and_rotate=False,
-        )
+        return BackupDecision("dry_run", 0, "dry_run", not is_complete, False)
     if not is_complete:
-        return BackupDecision(
-            action="write_partial",
-            exit_code=0,
-            reason="forced_incomplete",
-            mark_incomplete=True,
-            update_state_and_rotate=False,
-        )
+        return BackupDecision("write_partial", 0, "forced_incomplete", True, False)
     if has_changed:
         reason = "changes_detected"
     elif force:
         reason = "forced"
     else:
         reason = "rebuild_missing_or_corrupt"
-    return BackupDecision(
-        action="write_complete",
-        exit_code=0,
-        reason=reason,
-        mark_incomplete=False,
-        update_state_and_rotate=True,
-    )
+    return BackupDecision("write_complete", 0, reason, False, True)
 
 
 def _collect_vds_snapshot(skip_vds: bool, logger: logging.Logger) -> tuple[dict[str, bytes], bool]:
@@ -855,7 +356,7 @@ def run_backup(force: bool = False, dry_run: bool = False, skip_vds: bool = Fals
     return decision.exit_code
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description="Automated PCControlAgent Code Backup Tool")
     parser.add_argument("--force", action="store_true", help="Force backup creation even if no code changed")
     parser.add_argument("--dry-run", action="store_true", help="Scan and check differences without creating archive")

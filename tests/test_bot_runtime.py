@@ -376,24 +376,28 @@ def test_auto_backup_imports_os_and_collects_code_files():
 
 
 def test_auto_backup_excludes_env_files():
-    assert ".env" not in auto_backup.CODE_EXTENSIONS
-    assert ".env" in auto_backup.EXCLUDE_FILES
-    assert "*.env" in auto_backup.EXCLUDE_FILES
-    assert "pc-control-bot.env" not in auto_backup.VDS_MANIFEST_FILES
+    from scripts import backup_collectors
 
-    assert auto_backup.is_excluded_file(Path(".env"))
-    assert auto_backup.is_excluded_file(Path("sub/.env"))
-    assert auto_backup.is_excluded_file(Path("config.env"))
-    assert not auto_backup.is_excluded_file(Path(".gitignore"))
-    assert not auto_backup.is_excluded_file(Path("pc-control-bot.env.example"))
+    assert ".env" not in backup_collectors.CODE_EXTENSIONS
+    assert ".env" in backup_collectors.EXCLUDE_FILES
+    assert "*.env" in backup_collectors.EXCLUDE_FILES
+    assert "pc-control-bot.env" not in backup_collectors.VDS_MANIFEST_FILES
+
+    assert backup_collectors.is_excluded_file(Path(".env"))
+    assert backup_collectors.is_excluded_file(Path("sub/.env"))
+    assert backup_collectors.is_excluded_file(Path("config.env"))
+    assert not backup_collectors.is_excluded_file(Path(".gitignore"))
+    assert not backup_collectors.is_excluded_file(Path("pc-control-bot.env.example"))
 
 
 
 def test_auto_backup_and_gitignore_exclude_secrets_and_firmware_builds():
     import subprocess
 
-    assert auto_backup.is_excluded_file(Path("hardware/esp8266/pc_remote_mqtt/secrets.h"))
-    assert auto_backup.is_excluded_file(Path("data/activity.db"))
+    from scripts import backup_collectors
+
+    assert backup_collectors.is_excluded_file(Path("hardware/esp8266/pc_remote_mqtt/secrets.h"))
+    assert backup_collectors.is_excluded_file(Path("data/activity.db"))
     proc = subprocess.run(
         [
             "git",

@@ -10,7 +10,7 @@ from zipfile import ZipFile
 
 import pytest
 
-from scripts import auto_backup
+from scripts import auto_backup, backup_collectors
 
 
 def test_backup_omits_private_config_and_keeps_example(tmp_path, monkeypatch):
@@ -42,13 +42,11 @@ def test_backup_omits_private_config_and_keeps_example(tmp_path, monkeypatch):
 
 
 def test_auto_backup_rejects_tar_exit_2_and_cleans_temp_zip(tmp_path):
-    from scripts import auto_backup
-
     logger = MagicMock()
     bad_proc = MagicMock(returncode=2, stdout=b"corrupt", stderr=b"fatal tar err")
-    with patch.object(auto_backup.subprocess, "run", return_value=bad_proc), \
-         patch.object(auto_backup, "run_ssh_command", return_value=(1, "", "err")):
-        res = auto_backup.collect_vds_code_files(logger)
+    with patch.object(backup_collectors.subprocess, "run", return_value=bad_proc), \
+         patch.object(backup_collectors, "run_ssh_command", return_value=(1, "", "err")):
+        res = backup_collectors.collect_vds_code_files(logger)
     assert res == {}
 
     archive_path = tmp_path / "out.zip"
@@ -90,9 +88,9 @@ def test_collect_vds_code_files_rejects_partial_vds_fetch(tmp_path, monkeypatch)
 
     partial_proc = MagicMock(returncode=0, stdout=buf.getvalue(), stderr=b"")
     logger = logging.getLogger(__name__)
-    with patch.object(auto_backup.subprocess, "run", return_value=partial_proc), \
-         patch.object(auto_backup, "run_ssh_command", return_value=(1, "", "ssh closed")):
-        assert auto_backup.collect_vds_code_files(logger) == {}
+    with patch.object(backup_collectors.subprocess, "run", return_value=partial_proc), \
+         patch.object(backup_collectors, "run_ssh_command", return_value=(1, "", "ssh closed")):
+        assert backup_collectors.collect_vds_code_files(logger) == {}
 
     backups = tmp_path / "backups"
     backups.mkdir(parents=True, exist_ok=True)
@@ -247,7 +245,7 @@ def test_auto_backup_includes_toml_and_blocks_rotation_on_walk_error(tmp_path, m
     collected = auto_backup.collect_local_code_files(tmp_path)
     assert (tmp_path / "pyproject.toml") in collected
 
-    real_walk = auto_backup.os.walk
+    real_walk = backup_collectors.os.walk
 
     def walk_with_perm_error(top, *args, **kwargs):
         onerror = kwargs.get("onerror")
@@ -255,7 +253,7 @@ def test_auto_backup_includes_toml_and_blocks_rotation_on_walk_error(tmp_path, m
             onerror(PermissionError(13, "Access is denied", str(locked_dir)))
         yield from real_walk(top, *args, **kwargs)
 
-    with patch.object(auto_backup.os, "walk", side_effect=walk_with_perm_error), \
+    with patch.object(backup_collectors.os, "walk", side_effect=walk_with_perm_error), \
          patch.object(auto_backup, "rotate_backups") as mock_rotate:
         assert auto_backup.run_backup(force=False, skip_vds=True) == 1
         mock_rotate.assert_not_called()
@@ -311,11 +309,11 @@ def test_auto_backup_verifies_member_completeness_and_separates_rotation_pools(t
     (tmp_path / "run.cmd").write_bytes(b"@echo off\r\n")
     assert (tmp_path / "run.cmd") in auto_backup.collect_local_code_files(tmp_path)
     cp1251_bytes = "# Комм\n".encode("cp1251")
-    with patch.object(auto_backup.subprocess, "run", return_value=MagicMock(returncode=1, stdout=b"", stderr=b"no")), \
-         patch.object(auto_backup, "VDS_MANIFEST_FILES", ["vds_bot/bot.py"]), \
-         patch.object(auto_backup, "VDS_OPTIONAL_FILES", []), \
-         patch.object(auto_backup, "run_ssh_command", return_value=(0, cp1251_bytes, "")):
-        fetched = auto_backup.collect_vds_code_files(logger)
+    with patch.object(backup_collectors.subprocess, "run", return_value=MagicMock(returncode=1, stdout=b"", stderr=b"no")), \
+         patch.object(backup_collectors, "VDS_MANIFEST_FILES", ["vds_bot/bot.py"]), \
+         patch.object(backup_collectors, "VDS_OPTIONAL_FILES", []), \
+         patch.object(backup_collectors, "run_ssh_command", return_value=(0, cp1251_bytes, "")):
+        fetched = backup_collectors.collect_vds_code_files(logger)
         assert fetched["vds_bot/bot.py"] == cp1251_bytes
 
     # 4. List-shaped state file does not crash run_backup
