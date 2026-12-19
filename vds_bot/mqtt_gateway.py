@@ -11,7 +11,7 @@ import paho.mqtt.client as mqtt
 
 from core.command_auth import sign_command_payload
 
-from .health_engine import HealthEngine, _parse_ts
+from .health_engine import HealthEngine, parse_ts
 
 LOG = logging.getLogger("pc-control-bot.mqtt_gateway")
 UNLOCK_CONFIRM_SECONDS = 3.0
@@ -207,7 +207,7 @@ class MqttGateway:
 
     def _record_windows_session(self, session, current, boot_id, ts, retained, source):
         component = self.health.components["windows_session"]
-        sample_ts = _parse_ts(ts)
+        sample_ts = parse_ts(ts)
         candidate = None
         if session == "unlocked":
             session = "unknown"

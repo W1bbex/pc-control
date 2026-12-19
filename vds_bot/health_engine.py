@@ -11,7 +11,7 @@ LOG = logging.getLogger("pc-control-bot.health_engine")
 PC_LIFECYCLE_COMPONENTS = ("windows_system", "windows_session", "windows_desktop", "telemetry")
 
 
-def _parse_ts(ts):
+def parse_ts(ts):
     """Safely convert an incoming timestamp to a finite float or None."""
     if ts is None or isinstance(ts, bool):
         return None
@@ -76,7 +76,7 @@ class ComponentState:
             self.boot_id = boot_id
 
         # Safely coerce ts to float to prevent TypeError '<' not supported between str and float
-        parsed_ts = _parse_ts(ts)
+        parsed_ts = parse_ts(ts)
         if ts is not None and parsed_ts is None:
             log(logging.WARNING, "Invalid non-numeric ts received for %s: %r", self.name, ts)
         ts = parsed_ts
@@ -172,72 +172,72 @@ class HealthEngine:
         with self.transaction():
             return self._update(component, status, boot_id, ts, is_retained)
 
-    def _update(self, component, status, boot_id, ts, is_retained):
-        if component in self.components:
-            comp = self.components[component]
-            old_boot_id = comp.boot_id
+    @staticmethod
+    def _resolve_lifecycle_event(comp, old_boot_id, boot_id, parsed_ts, is_retained) -> tuple[float, bool]:
+        msg_ts = (
+            parsed_ts
+            if (parsed_ts is not None and parsed_ts > 0)
+            else (comp.last_ts if comp.last_ts > 0 else time.time())
+        )
+        reboot_detected = bool(
+            boot_id
+            and ((old_boot_id and boot_id != old_boot_id) or (old_boot_id is None and not is_retained))
+        )
+        return msg_ts, reboot_detected
 
-            # Only live, accepted PC lifecycle components with valid timestamps may clear shutdown flags.
-            # Auxiliary 24/7 components (esp, mqtt_broker, telegram) stay online while the PC is off.
-            parsed_ts = _parse_ts(ts)
-            invalid_ts = ts is not None and parsed_ts is None
-
-            if (
-                component in PC_LIFECYCLE_COMPONENTS
-                and not invalid_ts
-                and status in ("online", "unlocked", "locked", "fresh")
-            ):
-                msg_ts = parsed_ts if (parsed_ts is not None and parsed_ts > 0) else (
-                    comp.last_ts if comp.last_ts > 0 else time.time()
-                )
-                reboot_detected = bool(
-                    boot_id and (
-                        (old_boot_id and boot_id != old_boot_id)
-                        or (old_boot_id is None and not is_retained)
-                    )
-                )
-                if not reboot_detected:
-                    if self.graceful_shutdown_at > 0 and msg_ts <= self.graceful_shutdown_at:
-                        self._record_log(
-                            logging.INFO,
-                            "Ignored pre-shutdown heartbeat from %s (ts=%.2f <= shutdown_ts)",
-                            component,
-                            msg_ts,
-                        )
-                        return False
-                    if self.shutdown_observed_at > 0 and msg_ts <= self.shutdown_observed_at:
-                        self._record_log(
-                            logging.INFO,
-                            "Ignored pre-shutdown heartbeat from %s (ts=%.2f <= shutdown_observed_at)",
-                            component,
-                            msg_ts,
-                        )
-                        return False
-
-            accepted = comp.update(status, boot_id, ts, is_retained, log=self._record_log)
-            future_skew = getattr(comp, "_last_future_skew", False)
-            if (
-                component in PC_LIFECYCLE_COMPONENTS
-                and accepted
-                and not invalid_ts
-                and not future_skew
-                and status in ("online", "unlocked", "locked", "fresh")
-            ):
-                msg_ts = parsed_ts if (parsed_ts is not None and parsed_ts > 0) else (
-                    comp.last_ts if comp.last_ts > 0 else time.time()
-                )
-                reboot_detected = bool(
-                    boot_id and (
-                        (old_boot_id and boot_id != old_boot_id)
-                        or (old_boot_id is None and not is_retained)
-                    )
-                )
-                if reboot_detected or msg_ts > self.shutdown_observed_at:
-                    self.clear_shutdown_observed()
-                if reboot_detected or msg_ts > self.graceful_shutdown_at:
-                    self.clear_graceful_shutdown()
-            return accepted
+    def _is_pre_shutdown_heartbeat(self, component, msg_ts: float) -> bool:
+        if self.graceful_shutdown_at > 0 and msg_ts <= self.graceful_shutdown_at:
+            self._record_log(
+                logging.INFO,
+                "Ignored pre-shutdown heartbeat from %s (ts=%.2f <= shutdown_ts)",
+                component,
+                msg_ts,
+            )
+            return True
+        if self.shutdown_observed_at > 0 and msg_ts <= self.shutdown_observed_at:
+            self._record_log(
+                logging.INFO,
+                "Ignored pre-shutdown heartbeat from %s (ts=%.2f <= shutdown_observed_at)",
+                component,
+                msg_ts,
+            )
+            return True
         return False
+
+    def _update(self, component, status, boot_id, ts, is_retained):
+        if component not in self.components:
+            return False
+        comp = self.components[component]
+        old_boot_id = comp.boot_id
+
+        # Only live, accepted PC lifecycle components with valid timestamps may clear shutdown flags.
+        # Auxiliary 24/7 components (esp, mqtt_broker, telegram) stay online while the PC is off.
+        parsed_ts = parse_ts(ts)
+        invalid_ts = ts is not None and parsed_ts is None
+        is_live_lifecycle = (
+            component in PC_LIFECYCLE_COMPONENTS
+            and not invalid_ts
+            and status in ("online", "unlocked", "locked", "fresh")
+        )
+
+        if is_live_lifecycle:
+            msg_ts, reboot_detected = self._resolve_lifecycle_event(
+                comp, old_boot_id, boot_id, parsed_ts, is_retained
+            )
+            if not reboot_detected and self._is_pre_shutdown_heartbeat(component, msg_ts):
+                return False
+
+        accepted = comp.update(status, boot_id, ts, is_retained, log=self._record_log)
+        future_skew = getattr(comp, "_last_future_skew", False)
+        if is_live_lifecycle and accepted and not future_skew:
+            msg_ts, reboot_detected = self._resolve_lifecycle_event(
+                comp, old_boot_id, boot_id, parsed_ts, is_retained
+            )
+            if reboot_detected or msg_ts > self.shutdown_observed_at:
+                self.clear_shutdown_observed()
+            if reboot_detected or msg_ts > self.graceful_shutdown_at:
+                self.clear_graceful_shutdown()
+        return accepted
 
     def get_status(self, component):
         with self._lock:
@@ -272,7 +272,7 @@ class HealthEngine:
         is_retained=False,
     ) -> bool:
         now = time.time()
-        parsed_ts = _parse_ts(ts) if ts is not None else None
+        parsed_ts = parse_ts(ts) if ts is not None else None
         if ts is None:
             now_ts = now
         elif parsed_ts is None:
