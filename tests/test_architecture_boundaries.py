@@ -229,3 +229,74 @@ def test_conftest_ignores_windows_modules_on_non_win32(monkeypatch) -> None:
 
     monkeypatch.setattr(conftest_mod.sys, "platform", "win32")
     assert conftest_mod.pytest_ignore_collect(ROOT / "tests" / "test_media_player.py", None) is None
+
+
+def test_no_sys_modules_test_shims() -> None:
+    forbidden_targets = {"agent", "boot_agent"}
+    violations: list[str] = []
+    for path in _iter_prod_files():
+        rel = path.relative_to(ROOT).as_posix()
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "get"
+                and isinstance(node.func.value, ast.Attribute)
+                and node.func.value.attr == "modules"
+                and isinstance(node.func.value.value, ast.Name)
+                and node.func.value.value.id == "sys"
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and node.args[0].value in forbidden_targets
+            ):
+                violations.append(f"{rel}:{node.lineno} uses sys.modules.get({node.args[0].value!r})")
+    assert not violations, f"sys.modules test shims found: {violations}"
+
+
+def test_no_silent_broad_except_pass() -> None:
+    violations: list[str] = []
+    for path in _iter_prod_files():
+        rel = path.relative_to(ROOT).as_posix()
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ExceptHandler):
+                continue
+            if len(node.body) != 1 or not isinstance(node.body[0], ast.Pass):
+                continue
+            is_broad = node.type is None or (
+                isinstance(node.type, ast.Name) and node.type.id in {"Exception", "BaseException"}
+            )
+            if is_broad:
+                kind = "bare except" if node.type is None else f"except {node.type.id}"
+                violations.append(f"{rel}:{node.lineno} {kind}: pass")
+    assert not violations, f"Silent broad except: pass found: {violations}"
+
+
+def test_no_global_statements() -> None:
+    violations: list[str] = []
+    for path in _iter_prod_files():
+        rel = path.relative_to(ROOT).as_posix()
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Global):
+                violations.append(f"{rel}:{node.lineno} global {', '.join(node.names)}")
+    assert not violations, f"global statements found in prod code: {violations}"
+
+
+def test_future_annotations_present() -> None:
+    violations: list[str] = []
+    for path in _iter_prod_files():
+        if path.name == "__init__.py":
+            continue
+        rel = path.relative_to(ROOT).as_posix()
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        has_future = any(
+            isinstance(node, ast.ImportFrom)
+            and node.module == "__future__"
+            and any(alias.name == "annotations" for alias in node.names)
+            for node in tree.body
+        )
+        if not has_future:
+            violations.append(rel)
+    assert not violations, f"Missing 'from __future__ import annotations': {violations}"
