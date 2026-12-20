@@ -8,7 +8,6 @@ import pytest
 
 import vds_bot.bot as bot_mod
 import vds_bot.power_flow as power_flow_mod
-from agent import PCControlAgent
 from vds_bot.bot import PcControlBotApp
 from vds_bot.health_engine import HealthEngine
 from vds_bot.history import TelemetryHistory
@@ -17,8 +16,6 @@ from vds_bot.mqtt_dispatcher import unpack_screenshot_payload
 from vds_bot.physical_button import PhysicalButtonManager
 from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
 from vds_bot.telegram_ui import TelegramBotApi
-
-pytestmark = pytest.mark.windows
 
 
 class MockTelegramUi:
@@ -350,7 +347,10 @@ def test_workspace_minimize_all_failure_renders_retry_button(tmp_path, monkeypat
     assert last_edited["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "minimize_windows"
 
 
+@pytest.mark.windows
 def test_agent_get_idle_seconds_returns_int_or_none():
+    from agent import PCControlAgent
+
     idle = PCControlAgent.get_idle_seconds()
     assert idle is None or isinstance(idle, int), "get_idle_seconds must return int or None"
 

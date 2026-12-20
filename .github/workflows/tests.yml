@@ -137,7 +137,7 @@ jobs:
       - name: Type-check VDS bot and core
         run: python -m mypy vds_bot core
       - name: Run VDS bot and cross-platform tests
-        run: python -m pytest tests -m "not windows" -q --cov=vds_bot --cov-report=term-missing:skip-covered --cov-fail-under=84
+        run: python -m pytest tests -m "not windows" -q --cov=vds_bot --cov-report=term-missing:skip-covered --cov-fail-under=85
 
   esp8266:
     runs-on: ubuntu-latest

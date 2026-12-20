@@ -5,8 +5,6 @@ import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-import pytest
-
 import vds_bot.bot as bot_mod
 import vds_bot.power_flow as power_flow_mod
 from vds_bot.bot import PcControlBotApp
@@ -14,10 +12,6 @@ from vds_bot.health_engine import HealthEngine
 from vds_bot.physical_button import PhysicalButtonManager
 from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
 from vds_bot.routers.workspace_router import route_workspace_callback
-
-pytestmark = pytest.mark.windows
-
-
 
 
 class MockTelegramUi:
