@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Pure UI text and inline-keyboard builders for physical button and Morse unlock flows."""
 
+from __future__ import annotations
+
 import time
 from typing import Any
 

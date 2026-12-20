@@ -1,5 +1,7 @@
 """Controlled, user-triggered comparison of Windows application launch methods."""
 
+from __future__ import annotations
+
 import logging
 import os
 import subprocess

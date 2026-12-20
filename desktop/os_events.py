@@ -7,6 +7,8 @@ Provides:
 - Foreground window and active process identification helpers using Win32 API.
 """
 
+from __future__ import annotations
+
 import ctypes
 import io
 import json

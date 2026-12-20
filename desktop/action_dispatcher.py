@@ -1,5 +1,7 @@
 """Action execution and command validation mixin for desktop agent."""
 
+from __future__ import annotations
+
 import concurrent.futures
 import ctypes
 import logging

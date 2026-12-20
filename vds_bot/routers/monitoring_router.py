@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Monitoring Router: handles callbacks for dashboard navigation, settings, telemetry, screenshots, history charts, sound, and LED."""
 
+from __future__ import annotations
+
 import logging
 import threading
 import time

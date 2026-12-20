@@ -1,5 +1,7 @@
 """Lifetime OS lock with diagnostic PID metadata, on Linux and Windows."""
 
+from __future__ import annotations
+
 import errno
 import os
 import sys

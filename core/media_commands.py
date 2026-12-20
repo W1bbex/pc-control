@@ -1,5 +1,7 @@
 """Playback commands for a Windows media session or keyboard fallback."""
 
+from __future__ import annotations
+
 import ctypes
 import logging
 import sys

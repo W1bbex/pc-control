@@ -1,5 +1,7 @@
 """Resolve catalog metadata and cover URLs for a Windows media session."""
 
+from __future__ import annotations
+
 import logging
 
 import requests

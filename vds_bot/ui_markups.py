@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Inline keyboard markup builders for PC Control Bot."""
 
+from __future__ import annotations
+
 import logging
 
 from .ui_icons import (

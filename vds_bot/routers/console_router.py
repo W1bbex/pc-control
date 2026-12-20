@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Console Router: handles callbacks for interactive terminal, target/shell toggling, and quick commands."""
 
+from __future__ import annotations
+
 import logging
 
 from vds_bot.card_ownership import navigate_card

@@ -4,6 +4,8 @@ Media Player Management Service for PC Control Bot.
 Handles Yandex Music / Windows media transport cards, debounced live updates, and business chat routing.
 """
 
+from __future__ import annotations
+
 import logging
 import threading
 import time

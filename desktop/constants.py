@@ -1,5 +1,7 @@
 """Shared constants and environment configuration for desktop agent modules."""
 
+from __future__ import annotations
+
 import json
 import logging
 import sys

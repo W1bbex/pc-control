@@ -1,5 +1,7 @@
 """Stealth mode, window minimize and display power control mixin."""
 
+from __future__ import annotations
+
 import ctypes
 import json
 import logging

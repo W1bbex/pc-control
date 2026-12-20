@@ -1,5 +1,7 @@
 """Serialise Telegram operations per chat without blocking MQTT event handling."""
 
+from __future__ import annotations
+
 import logging
 import threading
 import time

@@ -4,6 +4,8 @@
 Thin modular coordinator delegating to desktop mixins and services.
 """
 
+from __future__ import annotations
+
 import concurrent.futures
 import ctypes
 import json

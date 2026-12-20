@@ -1,5 +1,7 @@
 """Persistence for the system agent's bounded command history."""
 
+from __future__ import annotations
+
 import json
 import logging
 from pathlib import Path

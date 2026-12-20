@@ -1,5 +1,7 @@
 """Hardware sensor helper for reading elevated sensor snapshots."""
 
+from __future__ import annotations
+
 import json
 import logging
 import subprocess

@@ -2,6 +2,8 @@
 
 """Telemetry formatting, history and threshold alerts for the Telegram UI."""
 
+from __future__ import annotations
+
 import html
 import logging
 import math

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Shared LED presets and action helpers for VDS bot routers."""
 
+from __future__ import annotations
+
 import logging
 
 from .bot_state import get_app_state_lock

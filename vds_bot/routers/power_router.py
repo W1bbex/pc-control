@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Power Router: handles callbacks for power, locks, displays, stealth, sleep, reboot, and shutdown."""
 
+from __future__ import annotations
+
 import logging
 import math
 import time

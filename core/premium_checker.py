@@ -3,6 +3,8 @@ Module for checking Telegram Premium status of users with persistent 24-hour cac
 Prevents redundant calls to Telegram Bot API and enables graceful UI adaptation.
 """
 
+from __future__ import annotations
+
 import json
 import logging
 import os

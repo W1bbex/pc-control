@@ -1,5 +1,7 @@
 """Application launcher, workspace coordinator and process killer mixin."""
 
+from __future__ import annotations
+
 import ctypes
 import glob
 import inspect

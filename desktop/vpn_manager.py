@@ -1,5 +1,7 @@
 """VPN management mixin for Happ VPN and INCY VPN automation."""
 
+from __future__ import annotations
+
 import logging
 import os
 import shutil

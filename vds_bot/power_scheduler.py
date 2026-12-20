@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Power Scheduling and Lifecycle Watchdog Service for PC Control Bot."""
 
+from __future__ import annotations
+
 import logging
 import math
 import time

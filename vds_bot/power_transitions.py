@@ -1,5 +1,7 @@
 """Timing, transition tables, and pure FSM decision rules for power/reboot/unlock flows."""
 
+from __future__ import annotations
+
 import math
 from typing import Any, Literal
 

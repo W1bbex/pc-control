@@ -4,6 +4,8 @@ MQTT Event Dispatcher and Message Handler for PC Control Bot.
 Processes incoming telemetry, screenshot frames, action ACKs, and hardware events.
 """
 
+from __future__ import annotations
+
 import json
 import logging
 import threading

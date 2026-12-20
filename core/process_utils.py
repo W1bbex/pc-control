@@ -1,5 +1,7 @@
 """Shared process inspection utilities for Windows agents."""
 
+from __future__ import annotations
+
 import logging
 import os
 import subprocess

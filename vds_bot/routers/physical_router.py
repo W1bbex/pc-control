@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Physical Router: handles callbacks for hardware button password management and Morse unlock patterns."""
 
+from __future__ import annotations
+
 import logging
 from collections.abc import Callable
 from typing import Any

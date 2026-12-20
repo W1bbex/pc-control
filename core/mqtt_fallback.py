@@ -1,5 +1,7 @@
 """MQTT connection fallback that retains hostname-based TLS validation."""
 
+from __future__ import annotations
+
 import ipaddress
 import logging
 import socket

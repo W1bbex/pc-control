@@ -1,5 +1,7 @@
 """Atomic persistence for local text, binary, and JSON state."""
 
+from __future__ import annotations
+
 import json
 import logging
 import os

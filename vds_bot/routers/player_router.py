@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Player Router: handles callbacks for media player controls, tracks, and sound/volume."""
 
+from __future__ import annotations
+
 import logging
 import math
 import time

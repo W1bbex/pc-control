@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Command Router: parses and executes slash-commands and text messages."""
 
+from __future__ import annotations
+
 import logging
 import time
 import uuid

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Shared lifecycle, MQTT setup, validation, and action helpers for desktop and system agents."""
 
+from __future__ import annotations
+
 import ctypes
 import logging
 import ssl

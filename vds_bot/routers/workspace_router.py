@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Workspace Router: handles callbacks for apps menu, single app launches, workspace setup, and game launches."""
 
+from __future__ import annotations
+
 import html
 import logging
 

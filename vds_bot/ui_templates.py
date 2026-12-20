@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """UI layout templates and text formatters for Telegram Bot."""
 
+from __future__ import annotations
+
 import html
 import logging
 

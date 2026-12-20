@@ -1,5 +1,7 @@
 """Shared hardware telemetry helpers (CPU, IP, NVIDIA GPU, network rates) for Windows agents."""
 
+from __future__ import annotations
+
 import platform
 import socket
 import subprocess

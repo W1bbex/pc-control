@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Pure Telegram presentation builders for workspace and game setup flows."""
 
+from __future__ import annotations
+
 import html
 
 from .ui_icons import ICONS

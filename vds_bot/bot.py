@@ -5,6 +5,8 @@ Integrates modular services: UI Templates, Workspace Runner, Player Manager, Con
 Power Scheduler, MQTT Dispatcher, and Telegram routers.
 """
 
+from __future__ import annotations
+
 import concurrent.futures
 import logging
 import os

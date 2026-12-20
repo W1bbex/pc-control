@@ -1,5 +1,7 @@
 """Shared runtime paths, environment loading, boot time, and safety constants for Windows agents."""
 
+from __future__ import annotations
+
 import json
 import logging
 import os

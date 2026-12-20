@@ -4,6 +4,8 @@ Remote Console Execution Service for PC Control Bot.
 Handles dispatching PowerShell / CMD commands to Desktop and SYSTEM agents, and formatting streaming outputs.
 """
 
+from __future__ import annotations
+
 import html
 import logging
 import time

@@ -1,5 +1,7 @@
 """Telemetry collection and system metrics mixin for desktop agent."""
 
+from __future__ import annotations
+
 import ctypes
 import json
 import logging

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Shared timezone helpers for the VDS bot service."""
 
+from __future__ import annotations
+
 from datetime import timedelta, timezone, tzinfo
 
 MOSCOW: tzinfo
