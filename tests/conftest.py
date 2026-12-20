@@ -1,5 +1,7 @@
+import ast
 import os
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -105,6 +107,27 @@ def _isolate_vds_runtime_state(tmp_path, monkeypatch):
         mod = sys.modules.get(mod_name)
         if mod is not None:
             monkeypatch.setattr(mod, "HISTORY_DB_PATH", history_db, raising=False)
+
+
+def _has_windows_pytestmark(path: Path) -> bool:
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
+    except (OSError, SyntaxError, UnicodeDecodeError):
+        return False
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "pytestmark" for target in node.targets
+        ):
+            if "mark.windows" in ast.unparse(node.value):
+                return True
+    return False
+
+
+def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool | None:
+    if sys.platform != "win32" and collection_path.suffix == ".py" and collection_path.name.startswith("test_"):
+        if _has_windows_pytestmark(collection_path):
+            return True
+    return None
 
 
 

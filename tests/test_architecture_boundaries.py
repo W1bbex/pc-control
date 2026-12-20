@@ -210,3 +210,22 @@ def test_vds_ui_modules_do_not_import_storage_or_transport() -> None:
                 if _matches_forbidden_ui_module(name):
                     violations.append(f"{rel}:{node.lineno} imports {name}")
     assert not violations, f"UI module storage/transport import violations: {violations}"
+
+
+def test_conftest_ignores_windows_modules_on_non_win32(monkeypatch) -> None:
+    import importlib.util
+
+    conftest_path = ROOT / "tests" / "conftest.py"
+    spec = importlib.util.spec_from_file_location("pc_control_test_conftest", conftest_path)
+    assert spec is not None and spec.loader is not None
+    conftest_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(conftest_mod)
+
+    monkeypatch.setattr(conftest_mod.sys, "platform", "linux")
+    for win_name in ("test_media_player.py", "test_runtime_resilience.py", "test_session0_and_unlock.py"):
+        assert conftest_mod.pytest_ignore_collect(ROOT / "tests" / win_name, None) is True
+    for cross_name in ("test_vds_history.py", "test_bot_runtime.py"):
+        assert conftest_mod.pytest_ignore_collect(ROOT / "tests" / cross_name, None) is None
+
+    monkeypatch.setattr(conftest_mod.sys, "platform", "win32")
+    assert conftest_mod.pytest_ignore_collect(ROOT / "tests" / "test_media_player.py", None) is None
