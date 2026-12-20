@@ -526,3 +526,131 @@ def test_launcher_skips_missing_optional_app_and_strips_child_secrets(monkeypatc
     assert "MQTT_PASSWORD" not in child_env
     assert "WINDOWS_PASSWORD" not in child_env
     assert child_env.get("CUSTOM_PUBLIC_FLAG") == "visible-value"
+
+
+def test_desktop_action_dispatcher_routes_all_handlers_and_errors():
+    from desktop.action_dispatcher import ActionDispatcherMixin
+
+    disp = ActionDispatcherMixin()
+    disp.config = {"apps": {"ChatGPT": ["C:\\Apps\\ChatGPT.exe"]}}
+    acked = []
+    disp.acknowledge = lambda cid, status, payload=None: acked.append((cid, status, payload))
+    disp.collect_telemetry = MagicMock(return_value={"ok": True})
+    disp.top_processes = MagicMock(return_value=[{"name": "a.exe"}])
+    disp.make_screenshot = MagicMock(return_value={"bytes": 10})
+    disp.cancel_workspace = MagicMock(return_value={"cancelled": True})
+    disp.minimize_all_windows = MagicMock()
+    disp.minimize_workspace_windows = MagicMock(return_value=False)
+    disp.turn_off_displays = MagicMock(return_value={"off": True})
+    disp.handle_stealth_action = MagicMock(return_value={"stealth": "failed"})
+    disp.set_volume = MagicMock(return_value=None)
+    disp.send_key_esc = MagicMock(return_value={"success": True})
+    svc = MagicMock()
+    svc.get_overview.return_value = {"accounts": []}
+    svc.switch_account.return_value = {"switched": True}
+    svc.run_warmup.return_value = {"success": True}
+    svc.update_setting.return_value = {"updated": True}
+    svc.restart_ide.return_value = {"restarted": True}
+    svc.export_accounts.return_value = {"accounts": [{"id": 1}], "exported_at": "t"}
+    disp.antigravity_service = svc
+
+    disp.execute_action("1", "telemetry", {})
+    disp.execute_action("2", "top_processes", {})
+    disp.execute_action("3", "screenshot", {})
+    disp.execute_action("4", "cancel_workspace", {"workspace_id": "w1"})
+    disp.execute_action("5", "minimize_all", {"verify_codex": True})
+    disp.execute_action("6", "minimize_all", {})
+    disp.execute_action("7", "screen_off", {})
+    disp.execute_action("8", "stealth_mode", {"state": "on"})
+    disp.execute_action("9", "volume", {"percent": 10})
+    disp.execute_action("10", "send_key", {"key": "f13"})
+    disp.execute_action("11", "antigravity_list", {"live": True})
+    disp.execute_action("12", "antigravity_switch", {"account_id": "a1", "target": "ide"})
+    disp.execute_action("13", "antigravity_warmup", {"email": "a@b.c"})
+    disp.execute_action("14", "antigravity_settings", {"key": "k", "value": 1})
+    disp.execute_action("15", "antigravity_restart", {})
+    disp.execute_action("16", "antigravity_export", {})
+    disp.execute_action("17", "totally_unknown", {})
+    disp.collect_telemetry.side_effect = PermissionError("denied")
+    disp.execute_action("18", "telemetry", {})
+
+    statuses = {cid: st for cid, st, _ in acked}
+    assert statuses["1"] == "executed"
+    assert statuses["2"] == "executed"
+    assert statuses["3"] == "executed"
+    assert statuses["4"] == "executed"
+    assert statuses["5"] == "failed"
+    assert statuses["6"] == "executed"
+    assert statuses["7"] == "executed"
+    assert statuses["8"] == "failed"
+    assert statuses["9"] == "failed"
+    assert statuses["10"] == "failed"
+    assert statuses["11"] == "executed"
+    assert statuses["12"] == "executed"
+    assert statuses["13"] == "executed"
+    assert statuses["14"] == "executed"
+    assert statuses["15"] == "executed"
+    assert statuses["16"] == "executed"
+    assert statuses["17"] == "unknown_action"
+    assert statuses["18"] == "permission_denied"
+
+    fake_u32 = MagicMock()
+    fake_u32.LockWorkStation.return_value = 0
+    with patch("desktop.action_dispatcher.ctypes.windll.user32", fake_u32):
+        disp.execute_action("19", "lock", {})
+    assert dict((c, s) for c, s, _ in acked)["19"] == "failed"
+    fake_u32.LockWorkStation.return_value = 1
+    with patch("desktop.action_dispatcher.ctypes.windll.user32", fake_u32):
+        disp.execute_action("20", "lock", {})
+    assert dict((c, s) for c, s, _ in acked)["20"] == "executed"
+
+
+def test_window_utils_find_visible_and_minimize_cancel():
+    import types
+
+    from desktop import window_utils as wu
+
+    cancel = MagicMock()
+    cancel.wait.return_value = True
+    assert wu.minimize_workspace_windows_impl(MagicMock(), MagicMock(), MagicMock(), cancel) is False
+
+    cancel.wait.side_effect = [False, True]
+    min_all = MagicMock()
+    assert wu.minimize_workspace_windows_impl(MagicMock(), min_all, MagicMock(), cancel) is False
+    min_all.assert_called_once()
+
+    cancel.wait.side_effect = [False, False, True]
+    assert wu.minimize_workspace_windows_impl(MagicMock(), min_all, lambda *a, **kw: 123, cancel) is False
+
+    fake_user32 = MagicMock()
+    fake_user32.OpenDesktopW.return_value = 10
+    fake_user32.GetThreadDesktop.return_value = 5
+    fake_user32.IsWindowVisible.return_value = True
+    fake_user32.IsIconic.return_value = False
+    fake_user32.GetWindowTextLengthW.return_value = 4
+
+    def fake_enum(cb, _lp):
+        cb(777, 0)
+        return True
+
+    def fake_pid(_hwnd, ref):
+        ref._obj.value = 42
+
+    fake_user32.EnumWindows.side_effect = fake_enum
+    fake_user32.GetWindowThreadProcessId.side_effect = fake_pid
+    fake_psutil = types.SimpleNamespace(
+        process_iter=lambda _attrs: [types.SimpleNamespace(info={"pid": 42, "name": "ChatGPT.exe"})]
+    )
+    assert wu.find_visible_window(fake_user32, fake_psutil, ["chatgpt.exe"], exclude_minimized=True) == 777
+    assert wu.find_visible_window(fake_user32, fake_psutil, ["other.exe"]) is None
+
+    fake_user32.EnumWindows.side_effect = RuntimeError("enum boom")
+    assert wu.find_visible_window(fake_user32, fake_psutil, ["chatgpt.exe"], exclude_minimized=False) is None
+    with pytest.raises(RuntimeError, match="enum boom"):
+        wu.find_visible_window(fake_user32, fake_psutil, ["chatgpt.exe"], exclude_minimized=True)
+
+    fallback_u32 = MagicMock()
+    fallback_u32.keybd_event.side_effect = RuntimeError("blocked")
+    with patch("desktop.window_utils.time.sleep"), patch.dict("sys.modules", {"pyautogui": MagicMock()}):
+        res = wu.simulate_key_esc(fallback_u32, count=1, delay=0.0)
+    assert res["success"] is True

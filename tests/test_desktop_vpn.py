@@ -677,3 +677,32 @@ def test_connect_incy_vpn_aborts_when_existing_process_fails_to_stop(tmp_path):
     assert res == {"verified": False, "reason": "failed_to_stop_existing_incy"}
     assert json.loads(pref_file.read_text(encoding="utf-8"))["autoConnect"] is False
     mock_popen.assert_not_called()
+
+
+def test_vpn_probes_stop_incy_escalation_and_prefs_validation(tmp_path):
+    from desktop import vpn_probes
+
+    assert vpn_probes.load_incy_preferences(tmp_path / "missing.json") == {}
+    bad_type = tmp_path / "list.json"
+    bad_type.write_text("[1, 2]", encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid INCY preferences"):
+        vpn_probes.load_incy_preferences(bad_type)
+
+    with patch("desktop.vpn_probes.psutil.process_iter", side_effect=OSError("no access")):
+        assert vpn_probes.stop_incy_processes() is False
+
+    stubborn = MagicMock(info={"name": "incy.exe", "pid": 555})
+    stubborn.pid = 555
+    with (
+        patch("desktop.vpn_probes.psutil.process_iter", return_value=[stubborn]),
+        patch("desktop.vpn_probes.psutil.wait_procs", side_effect=[([], [stubborn]), ([], [stubborn])]),
+    ):
+        assert vpn_probes.stop_incy_processes() is False
+    stubborn.terminate.assert_called_once()
+    stubborn.kill.assert_called_once()
+
+    with (
+        patch("desktop.vpn_probes.psutil.process_iter", return_value=[stubborn]),
+        patch("desktop.vpn_probes.psutil.wait_procs", side_effect=RuntimeError("wait failed")),
+    ):
+        assert vpn_probes.stop_incy_processes() is False

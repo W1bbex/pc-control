@@ -185,3 +185,59 @@ def test_session_manager_single_instance_and_boot_info(monkeypatch: pytest.Monke
     )
     info = session_manager.get_boot_info(allow_subprocess=False)
     assert info["boot_type"] == "cold_boot"
+
+
+def test_hardware_monitor_sensor_retries_and_telemetry_fallbacks(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from system import hardware_monitor as hm
+
+    hw = hm.HardwareMonitorMixin()
+    monkeypatch.setattr(hm, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(hm, "BASE_DIR", tmp_path / "base")
+    monkeypatch.delenv("PROGRAMDATA", raising=False)
+    monkeypatch.delenv("ALLUSERSPROFILE", raising=False)
+
+    assert hm.HardwareMonitorMixin._find_sensor_snapshot() == tmp_path / "data" / "admin-sensors.json"
+    assert hw.read_sensors() == []
+
+    snap = tmp_path / "data" / "admin-sensors.json"
+    snap.parent.mkdir(parents=True)
+    snap.write_text('[{"type": "Temperature", "value": 42}]', encoding="utf-8")
+    assert hw.read_sensors() == [{"type": "Temperature", "value": 42}]
+
+    old_ts = 1.0
+    with patch("system.hardware_monitor.time.time", return_value=100.0):
+        import os
+
+        os.utime(snap, (old_ts, old_ts))
+        assert hw.read_sensors() == []
+
+    with (
+        patch("system.hardware_monitor.time.sleep"),
+        patch.object(type(snap), "read_text", side_effect=PermissionError("locked")),
+    ):
+        assert hw.read_sensors() == []
+
+    snap.write_text("{bad json", encoding="utf-8")
+    assert hw.read_sensors() == []
+
+    snap.write_text('[{"hardware_type": "Cpu", "type": "Temperature", "value": "NaN"}, {"type": "Fan", "value": "bad"}]', encoding="utf-8")
+    parts = [
+        SimpleNamespace(device="C:\\", mountpoint="C:\\", fstype="NTFS", opts="rw"),
+        SimpleNamespace(device="C:\\", mountpoint="C:\\", fstype="NTFS", opts="rw"),
+        SimpleNamespace(device="D:\\", mountpoint="D:\\", fstype="FAT32", opts="rw"),
+    ]
+    with (
+        patch("system.hardware_monitor.psutil.disk_partitions", return_value=parts),
+        patch("system.hardware_monitor.psutil.disk_usage", side_effect=OSError("offline")),
+        patch("system.hardware_monitor.active_console_session", return_value={"session": "unlocked"}),
+        patch.object(hw, "query_gpu", return_value=None),
+        patch.object(hw, "network_rates", return_value={}),
+        patch.object(hw, "get_cpu_name", return_value="CPU"),
+        patch.object(hw, "get_local_ip", return_value="127.0.0.1"),
+    ):
+        tel = hw.collect_telemetry()
+    assert tel["disks"] == []
+    assert tel["cpu"]["temp_c"] is None
+    assert len(tel["sensors"]) == 1

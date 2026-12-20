@@ -749,3 +749,57 @@ def test_stealth_manager_handles_null_config_and_serializes_concurrent_actions()
     t1.join(timeout=2)
     t2.join(timeout=2)
     assert host._prev_mute_state is False
+
+
+def test_stealth_manager_edge_states_and_errors(tmp_path, monkeypatch):
+    from core import stealth_guard
+
+    mgr = StealthManager({"stealth_mode": {"secret_hotkey": "Win+W+1"}})
+    exited = MagicMock()
+    exited.poll.return_value = 0
+    mgr._process = exited
+    assert mgr.is_active() is False
+
+    running = MagicMock(pid=1234)
+    running.poll.return_value = None
+    mgr._process = running
+    assert mgr.activate() is True
+
+    mgr._process = None
+    with patch("subprocess.Popen", side_effect=OSError("no python")):
+        assert mgr.activate() is False
+        assert mgr.toggle() is False
+
+    with patch("subprocess.Popen", return_value=running):
+        assert mgr.toggle() is True
+    assert mgr.toggle() is False
+
+    bad_reason = tmp_path / "exit.json"
+    bad_reason.write_text("{broken", encoding="utf-8")
+    monkeypatch.setattr(stealth_guard, "EXIT_REASON_FILE", bad_reason)
+    assert mgr.get_last_exit_reason() == "local_hotkey"
+
+
+def test_stealth_overlay_callbacks_and_connectivity(tmp_path, monkeypatch):
+    from core import stealth_guard
+
+    overlay = stealth_guard.StealthOverlay(hotkey="Win+W+1")
+    assert overlay._mouse_callback(0, 0, 0) == 1
+    with patch.object(stealth_guard, "user32") as mock_u32:
+        mock_u32.CallNextHookEx.return_value = 7
+        assert overlay._mouse_callback(-1, 0, 0) == 7
+        assert overlay._keyboard_callback(-1, 0, 0) == 7
+
+    assert overlay._advance_sequence_hotkey(0x5B, 1.0) is False
+    assert overlay._advance_sequence_hotkey(ord("W"), 1.0) is False
+    assert overlay._advance_sequence_hotkey(ord("W"), 10.0) is False
+
+    with patch.object(stealth_guard, "write_json_atomic", side_effect=OSError("disk full")):
+        overlay._persist_exit_reason("test", tmp_path / "x.json")
+    overlay._stopped.set()
+    overlay.stop("ignored")
+    assert overlay.exit_reason == "unknown"
+
+    with patch("socket.socket") as mock_sock:
+        mock_sock.return_value = MagicMock()
+        assert stealth_guard.check_network_connectivity(timeout=0.1) is True

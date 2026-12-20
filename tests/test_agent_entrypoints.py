@@ -169,3 +169,142 @@ def test_desktop_agent_main_loop_iteration_and_run_lifecycle() -> None:
     fake_ag.run.assert_called_once()
     fake_k32.ReleaseMutex.assert_called_once_with(99)
     fake_k32.CloseHandle.assert_called_once_with(99)
+
+
+def test_system_agent_config_validation_and_env_overrides(tmp_path, monkeypatch):
+    import boot_agent
+
+    missing_cfg = tmp_path / "missing.json"
+    monkeypatch.setattr(boot_agent, "CONFIG_PATH", missing_cfg)
+    monkeypatch.setattr(boot_agent, "ensure_env_loaded", lambda: None)
+    with pytest.raises(SystemExit):
+        boot_agent.SystemAgent()
+
+    bad_cfg = tmp_path / "bad.json"
+    bad_cfg.write_text("{invalid", encoding="utf-8")
+    monkeypatch.setattr(boot_agent, "CONFIG_PATH", bad_cfg)
+    with pytest.raises(SystemExit):
+        boot_agent.SystemAgent()
+
+    valid_cfg = tmp_path / "config.json"
+    valid_cfg.write_text('{"mqtt": {}}', encoding="utf-8")
+    monkeypatch.setattr(boot_agent, "CONFIG_PATH", valid_cfg)
+    monkeypatch.setenv("MQTT_HOST", "broker.local")
+    monkeypatch.setenv("MQTT_PORT", "1883")
+    monkeypatch.setenv("MQTT_FALLBACK_IP", "10.0.0.2")
+    monkeypatch.setenv("MQTT_USERNAME", "sys")
+    monkeypatch.setenv("MQTT_PASSWORD", "pw")
+    monkeypatch.setenv("WINDOWS_PASSWORD", "winpw")
+    monkeypatch.setattr(boot_agent.SystemAgent, "load_state", lambda self: None)
+    monkeypatch.setattr(boot_agent.SystemAgent, "setup_mqtt_client", lambda self: None)
+    sa = boot_agent.SystemAgent()
+    assert sa.config["mqtt"]["host"] == "broker.local"
+    assert sa.config["mqtt"]["port"] == 1883
+    assert sa.config["mqtt"]["fallback_ip"] == "10.0.0.2"
+    assert sa.config["unlock"]["password"] == "winpw"
+
+
+def test_system_agent_connect_shutdown_and_run_loop():
+    import queue
+
+    import boot_agent
+
+    sa = boot_agent.SystemAgent.__new__(boot_agent.SystemAgent)
+    sa.config = {"mqtt": {"host": "broker.local", "port": 1883}, "telemetry_interval_seconds": 10}
+    sa.stop_event = threading.Event()
+    sa.mqtt = MagicMock()
+    sa.mqtt._connect_timeout = None
+    sa.mqtt.connect.side_effect = [OSError("down"), None]
+    sa.stop_event.wait = MagicMock(return_value=False)
+    assert sa.connect_with_retry(max_attempts=2, timeout_per_attempt=5) is True
+    sa.mqtt.connect.side_effect = OSError("always down")
+    assert sa.connect_with_retry(max_attempts=1, timeout_per_attempt=5) is False
+
+    fake_con = MagicMock(WM_QUERYENDSESSION=17, WM_ENDSESSION=22)
+    with patch.dict("sys.modules", {"win32con": fake_con}):
+        assert sa._handle_shutdown_window_message(0, 17, 0, 0) == 1
+        assert sa._handle_shutdown_window_message(0, 22, 0, 0) == 0
+        assert sa._handle_shutdown_window_message(0, 22, 1, 0x80000000) == 0
+        default_cb = MagicMock(return_value=9)
+        assert sa._handle_shutdown_window_message(0, 999, 0, 0, default_handler=default_cb) == 9
+        sa._turn_off_led_esp = MagicMock()
+        with patch("boot_agent.time.sleep"):
+            assert sa._handle_shutdown_window_message(0, 22, 1, 0) == 0
+        assert sa._shutdown_detected is True
+        assert sa.stop_event.is_set() is True
+
+    sa.stop_event = threading.Event()
+    sa.command_queue = queue.Queue()
+    sa.command_queue.put({"id": "c1", "action": "telemetry"})
+    sa.mqtt_online = True
+    sa._ensure_hosts_mapping = MagicMock()
+    sa._start_shutdown_watcher = MagicMock()
+    sa.connect_with_retry = MagicMock(return_value=True)
+    sa.ensure_mqtt_connection = MagicMock()
+    sa.process_command = MagicMock(side_effect=lambda _cmd: sa.stop_event.set())
+    sa.publish_status = MagicMock()
+    sa.collect_telemetry = MagicMock(return_value={"ok": True})
+    sa._shutdown_action_executor = MagicMock()
+    sa._turn_off_led_esp = MagicMock()
+    with patch("boot_agent.time.sleep"):
+        sa.run()
+    sa.process_command.assert_called_once()
+    sa.publish_status.assert_called_once()
+    sa.collect_telemetry.assert_called_once()
+    sa.mqtt.loop_stop.assert_called_once()
+    sa.mqtt.disconnect.assert_called_once()
+
+    sa.stop_event = threading.Event()
+    sa.command_queue = queue.Queue()
+    sa.publish_status = MagicMock(side_effect=RuntimeError("status boom"))
+    sa.collect_telemetry = MagicMock(side_effect=RuntimeError("tel boom"))
+    sa.ensure_mqtt_connection = MagicMock(side_effect=[None, RuntimeError("loop boom")])
+    sa.stop_event.wait = MagicMock(side_effect=lambda _s: sa.stop_event.set())
+    with patch("boot_agent.time.sleep"):
+        sa.run()
+    sa.publish_status.assert_called_once()
+    sa.collect_telemetry.assert_called_once()
+
+
+def test_desktop_agent_state_media_and_loop_resilience(tmp_path, monkeypatch):
+    import agent
+
+    state_file = tmp_path / "state.json"
+    monkeypatch.setattr(agent, "STATE_PATH", state_file)
+    ag = agent.PCControlAgent.__new__(agent.PCControlAgent)
+    ag.processed_ids = ["prev"]
+    ag.load_state()
+    assert ag.processed_ids == []
+
+    state_file.write_text("{corrupt", encoding="utf-8")
+    ag.processed_ids = ["keep"]
+    ag.load_state()
+    assert ag.processed_ids == ["keep"]
+
+    state_file.write_text('{"processed_ids": ["a", "b"]}', encoding="utf-8")
+    ag.load_state()
+    assert ag.processed_ids == ["a", "b"]
+
+    ag.mqtt_online = False
+    ag.mqtt = MagicMock()
+    ag.publish_media_status({"title": "Song", "is_playing": True})
+    ag.mqtt.publish.assert_not_called()
+
+    ag.mqtt_online = True
+    ag.publish_media_status({"title": "Song", "is_playing": True})
+    ag.mqtt.publish.assert_called_once()
+
+    ag.state_lock = threading.Lock()
+    ag.command_queue = MagicMock()
+    ag.command_queue.get.side_effect = __import__("queue").Empty()
+    ag.stop_event = threading.Event()
+    ag.config = {"telemetry_interval_seconds": 10}
+    ag.ensure_mqtt_connection = MagicMock()
+    ag.check_stealth_offline_watchdog = MagicMock()
+    ag.check_stealth_process_exit = MagicMock()
+    ag.publish_telemetry = MagicMock(side_effect=RuntimeError("tel boom"))
+    ag.publish_status = MagicMock(side_effect=RuntimeError("status boom"))
+    ag._prune_activity_db_if_due = MagicMock()
+    ag._run_main_loop_iteration(10, 0.0)
+    ag.publish_telemetry.assert_called_once()
+    ag.publish_status.assert_called_once()
