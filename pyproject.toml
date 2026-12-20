@@ -20,7 +20,7 @@ line-length = 120
 extend-exclude = ["backups", ".venv", ".agents", "data", "logs", "web_review"]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "UP", "T201", "PIE", "RUF", "C901", "PLW0603"]
+select = ["E", "F", "W", "I", "B", "UP", "ASYNC", "T201", "PIE", "RUF", "C901", "PLW0603"]
 ignore = ["E501", "E402", "RUF001", "RUF002", "RUF003"]
 
 [tool.ruff.lint.mccabe]

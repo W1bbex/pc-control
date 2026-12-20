@@ -1,6 +1,7 @@
 # Secrets and Environment Variables
-.env
+.env*
 *.env
+!.env.example
 !vds_bot/pc-control-bot.env.example
 .mcp.json
 config.json
