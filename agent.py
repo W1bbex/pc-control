@@ -123,7 +123,7 @@ def configure_logging():
     formatter = logging.Formatter("%(asctime)s %(levelname)s %(threadName)s %(message)s")
 
     file_handler = logging.handlers.RotatingFileHandler(
-        LOG_DIR / "agent.log", maxBytes=2_000_000, backupCount=3, encoding="utf-8",
+        LOG_DIR / "agent.log", maxBytes=10 * 1024 * 1024, backupCount=5, encoding="utf-8",
     )
     file_handler.setFormatter(formatter)
 

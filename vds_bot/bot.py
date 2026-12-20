@@ -60,6 +60,7 @@ from .workspace_runner import WORKSPACE_STEPS as WORKSPACE_STEPS
 from .workspace_runner import WorkspaceRunner
 
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
+# stdout logging is captured by systemd journald without duplicating rotating files.
 logging.basicConfig(level=logging.INFO, format=LOG_FORMAT)
 LOG = logging.getLogger("pc-control-bot")
 

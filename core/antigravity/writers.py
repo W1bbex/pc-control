@@ -57,6 +57,8 @@ from core.antigravity.win_cred import (
 )
 from core.runtime_config import get_env
 
+LOG = logging.getLogger(__name__)
+
 
 def _read_item(con: sqlite3.Connection, key: str) -> str | None:
     row = con.execute("SELECT value FROM ItemTable WHERE key = ?", (key,)).fetchone()
@@ -428,8 +430,8 @@ def _detect_agy_email(
             agy_email = extract_email_from_credential_payload(cli_token_file.read_text(encoding="utf-8"), accounts=accounts)
             if agy_email:
                 return agy_email
-        except Exception:
-            pass
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            LOG.debug("Failed to read agy CLI token file %s: %s", cli_token_file, exc)
     marker = get_unified_session_marker_path(home)
     accounts_file = get_google_accounts_path(home)
     marker_exists = marker.is_file()
@@ -440,8 +442,8 @@ def _detect_agy_email(
         try:
             if marker.stat().st_mtime >= accounts_file.stat().st_mtime:
                 return cred_email
-        except Exception:
-            pass
+        except OSError as exc:
+            LOG.debug("Failed to stat session marker or accounts file: %s", exc)
     if accounts_exists:
         try:
             parsed = json.loads(accounts_file.read_text(encoding="utf-8"))
@@ -449,8 +451,8 @@ def _detect_agy_email(
                 active = parsed["active"].strip()
                 if active:
                     return active
-        except Exception:
-            pass
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            LOG.debug("Failed to read active account from %s: %s", accounts_file, exc)
     return cred_email if (marker_exists and cred_email) else None
 
 

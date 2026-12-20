@@ -37,8 +37,8 @@ def configure_logging():
     )
     handler = logging.handlers.RotatingFileHandler(
         LOG_DIR / "boot-agent.log",
-        maxBytes=2_000_000,
-        backupCount=3,
+        maxBytes=10 * 1024 * 1024,
+        backupCount=5,
         encoding="utf-8",
     )
     handler.setFormatter(formatter)

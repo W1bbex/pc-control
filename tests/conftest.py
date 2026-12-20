@@ -26,7 +26,7 @@ try:
     import core.runtime_config as _preloaded_runtime_cfg
 
     _preloaded_runtime_cfg._ENV_LOADED = True
-except Exception:
+except ImportError:
     pass
 
 # Pytest 9.x cleanup_dead_symlinks() stats Windows junctions like pytest-current, which raises WinError 5 here.
@@ -51,7 +51,7 @@ if sys.platform == "win32":
 
         _pytest.pathlib.cleanup_dead_symlinks = _safe_cleanup_symlinks
         _pytest.pathlib.cleanup_numbered_dir = _safe_cleanup_numbered
-    except Exception:
+    except (ImportError, AttributeError):
         pass
 
 
