@@ -3,6 +3,7 @@ import subprocess
 import threading
 import time
 from ctypes import wintypes
+from dataclasses import dataclass, field
 
 import psutil
 
@@ -63,14 +64,23 @@ def release_single_instance(mutex):
         LOG.debug("Single-instance mutex cleanup failed: %s", exc)
 
 
-_console_session_cache = None
-_console_session_cache_time = 0.0
-_console_session_cache_lock = threading.Lock()
+@dataclass
+class _ConsoleSessionCache:
+    payload: dict | None = None
+    updated_at: float = 0.0
+    lock: threading.Lock = field(default_factory=threading.Lock)
 
-_cached_boot_info = None
-_cached_boot_info_time = 0.0
-_boot_info_lock = threading.Lock()
-_boot_info_refresh_in_flight = False
+
+@dataclass
+class _BootInfoCache:
+    info: dict | None = None
+    updated_at: float = 0.0
+    refresh_in_flight: bool = False
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+
+_CONSOLE_CACHE = _ConsoleSessionCache()
+_BOOT_CACHE = _BootInfoCache()
 
 
 def _query_fast_startup_enabled():
@@ -86,26 +96,24 @@ def _query_fast_startup_enabled():
 
 
 def _refresh_boot_info_bg():
-    global _boot_info_refresh_in_flight
     try:
         get_boot_info(allow_subprocess=True)
     finally:
-        with _boot_info_lock:
-            _boot_info_refresh_in_flight = False
+        with _BOOT_CACHE.lock:
+            _BOOT_CACHE.refresh_in_flight = False
 
 
 def get_boot_info(allow_subprocess: bool = True):
     """Detect boot type (cold_boot, hybrid_boot, resume) from Windows Event Log and registry (cached)."""
-    global _cached_boot_info, _cached_boot_info_time, _boot_info_refresh_in_flight
-    with _boot_info_lock:
-        if _cached_boot_info is not None:
-            if _cached_boot_info.get("boot_type") != "unknown":
-                return dict(_cached_boot_info)
-            if (time.monotonic() - _cached_boot_info_time) < 60.0:
-                return dict(_cached_boot_info)
+    with _BOOT_CACHE.lock:
+        if _BOOT_CACHE.info is not None:
+            if _BOOT_CACHE.info.get("boot_type") != "unknown":
+                return dict(_BOOT_CACHE.info)
+            if (time.monotonic() - _BOOT_CACHE.updated_at) < 60.0:
+                return dict(_BOOT_CACHE.info)
         if not allow_subprocess:
-            if not _boot_info_refresh_in_flight:
-                _boot_info_refresh_in_flight = True
+            if not _BOOT_CACHE.refresh_in_flight:
+                _BOOT_CACHE.refresh_in_flight = True
                 threading.Thread(target=_refresh_boot_info_bg, name="boot-info-refresh", daemon=True).start()
             return {
                 "boot_type": "unknown",
@@ -160,15 +168,15 @@ def get_boot_info(allow_subprocess: bool = True):
     except Exception as e:
         LOG.warning("Could not read boot type from event log: %s", e)
 
-    with _boot_info_lock:
-        _cached_boot_info_time = time.monotonic()
-        _cached_boot_info = {
+    with _BOOT_CACHE.lock:
+        _BOOT_CACHE.updated_at = time.monotonic()
+        _BOOT_CACHE.info = {
             "boot_type": boot_type,
             "boot_code": boot_code,
             "boot_label": boot_label,
             "fast_startup_enabled": fast_startup_enabled,
         }
-        return dict(_cached_boot_info)
+        return dict(_BOOT_CACHE.info)
 
 
 class WTSINFOEX_LEVEL1_W(ctypes.Structure):
@@ -304,17 +312,15 @@ def active_console_session(ttl=0.5):
     Returns honest states: no_console, login_screen, locked, unlocked, unknown.
     Compatible with Session 0 service isolation.
     """
-    global _console_session_cache, _console_session_cache_time
     now = time.monotonic()
-    with _console_session_cache_lock:
-        if _console_session_cache is not None and (now - _console_session_cache_time) < ttl:
-            return dict(_console_session_cache)
+    with _CONSOLE_CACHE.lock:
+        if _CONSOLE_CACHE.payload is not None and (now - _CONSOLE_CACHE.updated_at) < ttl:
+            return dict(_CONSOLE_CACHE.payload)
 
     def _cache_and_return(payload):
-        global _console_session_cache, _console_session_cache_time
-        with _console_session_cache_lock:
-            _console_session_cache = dict(payload)
-            _console_session_cache_time = time.monotonic()
+        with _CONSOLE_CACHE.lock:
+            _CONSOLE_CACHE.payload = dict(payload)
+            _CONSOLE_CACHE.updated_at = time.monotonic()
         return dict(payload)
 
     kernel32 = ctypes.windll.kernel32

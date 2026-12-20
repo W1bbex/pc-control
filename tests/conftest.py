@@ -25,7 +25,7 @@ if ROOT_DIR not in sys.path:
 try:
     import core.runtime_config as _preloaded_runtime_cfg
 
-    _preloaded_runtime_cfg._ENV_LOADED = True
+    _preloaded_runtime_cfg._ENV_STATE.loaded = True
 except ImportError:
     pass
 
@@ -78,7 +78,7 @@ def _isolate_vds_runtime_state(tmp_path, monkeypatch):
         except ImportError:
             runtime_cfg = None
     if runtime_cfg is not None:
-        monkeypatch.setattr(runtime_cfg, "_ENV_LOADED", True)
+        monkeypatch.setattr(runtime_cfg._ENV_STATE, "loaded", True)
 
     flow_state = tmp_path / "flow_state.json"
     bot_state = tmp_path / "state.json"

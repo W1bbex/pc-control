@@ -11,6 +11,7 @@ import sqlite3
 import threading
 import time
 from collections import deque
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -441,25 +442,27 @@ def merge_live_session_into_timeline(
     return merged[:limit] if limit >= 0 else merged
 
 
-# Global singleton instance
-_GLOBAL_DB: ActivityDB | None = None
-_GLOBAL_DB_LOCK = threading.Lock()
+@dataclass
+class _ActivityDbState:
+    db: ActivityDB | None = None
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+
+_DB_STATE = _ActivityDbState()
 
 
 def get_activity_db() -> ActivityDB:
-    global _GLOBAL_DB
-    if _GLOBAL_DB is None:
-        with _GLOBAL_DB_LOCK:
-            if _GLOBAL_DB is None:
-                _GLOBAL_DB = ActivityDB()
-    return _GLOBAL_DB
+    if _DB_STATE.db is None:
+        with _DB_STATE.lock:
+            if _DB_STATE.db is None:
+                _DB_STATE.db = ActivityDB()
+    return _DB_STATE.db
 
 
 def close_activity_db() -> None:
     """Close and clear the shared ActivityDB singleton if initialized."""
-    global _GLOBAL_DB
-    with _GLOBAL_DB_LOCK:
-        db = _GLOBAL_DB
-        _GLOBAL_DB = None
+    with _DB_STATE.lock:
+        db = _DB_STATE.db
+        _DB_STATE.db = None
     if db is not None:
         db.close()

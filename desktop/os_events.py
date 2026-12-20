@@ -7,8 +7,6 @@ Provides:
 - Foreground window and active process identification helpers using Win32 API.
 """
 
-from __future__ import annotations
-
 import ctypes
 import io
 import json
@@ -18,6 +16,7 @@ import sys
 import threading
 from collections.abc import Callable
 from ctypes import wintypes
+from dataclasses import dataclass, field
 from typing import Any
 
 import psutil
@@ -116,16 +115,20 @@ def start_shutdown_watcher(on_shutdown_callback: Callable[..., None]) -> None:
     threading.Thread(target=_watcher, name="shutdown-watcher", daemon=True).start()
 
 
-_WIN32_SIGS_INITIALIZED = False
-_WIN32_INIT_LOCK = threading.Lock()
+@dataclass
+class _Win32SigState:
+    initialized: bool = False
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+
+_WIN32_SIG_STATE = _Win32SigState()
 
 
 def _ensure_win32_signatures():
-    global _WIN32_SIGS_INITIALIZED
-    if _WIN32_SIGS_INITIALIZED or sys.platform != "win32":
+    if _WIN32_SIG_STATE.initialized or sys.platform != "win32":
         return
-    with _WIN32_INIT_LOCK:
-        if _WIN32_SIGS_INITIALIZED:
+    with _WIN32_SIG_STATE.lock:
+        if _WIN32_SIG_STATE.initialized:
             return
         try:
             user32 = ctypes.windll.user32
@@ -155,7 +158,7 @@ def _ensure_win32_signatures():
             kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
             kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
 
-            _WIN32_SIGS_INITIALIZED = True
+            _WIN32_SIG_STATE.initialized = True
         except Exception as e:
             LOG.debug("Could not initialize Win32 ctypes signatures: %s", e)
 

@@ -164,7 +164,7 @@ def test_telemetry_helpers_and_os_events_win32_window_info(monkeypatch: pytest.M
     fake_kernel32 = MagicMock()
     fake_kernel32.OpenProcess.return_value = 0
     monkeypatch.setattr(os_events.sys, "platform", "win32")
-    monkeypatch.setattr(os_events, "_WIN32_SIGS_INITIALIZED", True)
+    monkeypatch.setattr(os_events._WIN32_SIG_STATE, "initialized", True)
     with patch("desktop.os_events.ctypes.windll", create=True, new=SimpleNamespace(user32=fake_user32, kernel32=fake_kernel32)):
         exe_path, exe_name, title = os_events.resolve_hwnd_app_info(999)
     assert exe_path is None

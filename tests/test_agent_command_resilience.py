@@ -89,10 +89,10 @@ def test_close_activity_db_resets_singleton_and_write_json_atomic_formats(tmp_pa
     closed = []
     fake_db = MagicMock()
     fake_db.close.side_effect = lambda: closed.append(True)
-    with patch.object(activity_db, "_GLOBAL_DB", fake_db):
+    with patch.object(activity_db._DB_STATE, "db", fake_db):
         activity_db.close_activity_db()
         assert closed == [True]
-        assert activity_db._GLOBAL_DB is None
+        assert activity_db._DB_STATE.db is None
 
     target = tmp_path / "nested" / "prefs.json"
     write_json_atomic(target, {"a": 1}, indent=2)

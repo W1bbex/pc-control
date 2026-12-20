@@ -369,11 +369,11 @@ def test_windows_helpers_newest_snapshot_codex_v3_boot_retry_and_activity_db(tmp
     assert popen_mock.called
 
     # get_boot_info does not permanently latch unknown across retries
-    orig_info = session_manager._cached_boot_info
-    orig_time = session_manager._cached_boot_info_time
+    orig_info = session_manager._BOOT_CACHE.info
+    orig_time = session_manager._BOOT_CACHE.updated_at
     try:
-        session_manager._cached_boot_info = None
-        session_manager._cached_boot_info_time = 0.0
+        session_manager._BOOT_CACHE.info = None
+        session_manager._BOOT_CACHE.updated_at = 0.0
         with patch.object(session_manager.subprocess, "run", side_effect=[
             OSError("timeout"),
             MagicMock(
@@ -383,12 +383,12 @@ def test_windows_helpers_newest_snapshot_codex_v3_boot_retry_and_activity_db(tmp
         ]):
             info1 = session_manager.get_boot_info()
             assert info1["boot_type"] == "unknown"
-            session_manager._cached_boot_info_time -= 65.0
+            session_manager._BOOT_CACHE.updated_at -= 65.0
             info2 = session_manager.get_boot_info()
             assert info2["boot_type"] == "cold_boot"
     finally:
-        session_manager._cached_boot_info = orig_info
-        session_manager._cached_boot_info_time = orig_time
+        session_manager._BOOT_CACHE.info = orig_info
+        session_manager._BOOT_CACHE.updated_at = orig_time
 
     # System action dispatcher raises explicitly when no interactive session exists
     disp = make_system_dispatcher()

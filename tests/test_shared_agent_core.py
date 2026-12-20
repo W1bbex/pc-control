@@ -655,7 +655,7 @@ def test_runtime_config_env_fallback_json_and_sanitize(tmp_path, monkeypatch) ->
     assert os.environ["TEST_FB_KEEP"] == "original"
 
     # ensure_env_loaded with explicit path vs once-only default load
-    monkeypatch.setattr(runtime_config, "_ENV_LOADED", False)
+    monkeypatch.setattr(runtime_config._ENV_STATE, "loaded", False)
     monkeypatch.setattr(runtime_config, "BASE_DIR", tmp_path)
     assert runtime_config.ensure_env_loaded(env_file) is True
     assert runtime_config.ensure_env_loaded() is True

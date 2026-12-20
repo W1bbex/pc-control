@@ -4,17 +4,14 @@ from __future__ import annotations
 
 import json
 import logging
-import threading
 from collections.abc import Mapping
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from core.runtime_config import ensure_env_loaded, get_env
 
 LOG = logging.getLogger("media_manager")
-
-_UI_ICONS_LOCK = threading.Lock()
-_UI_ICONS_CACHE: dict[str, str] | None = None
 
 _DEFAULT_UI_ICONS: dict[str, tuple[str, str]] = {
     "btn_play": ("play", "5330015871299527534"),
@@ -63,20 +60,20 @@ def load_canonical_icons() -> dict:
     return {}
 
 
+@lru_cache(maxsize=1)
+def _load_ui_icons() -> dict[str, str]:
+    canonical = load_canonical_icons()
+    icons = {
+        ui_key: str(canonical.get(icon_key, fallback))
+        for ui_key, (icon_key, fallback) in _DEFAULT_UI_ICONS.items()
+    }
+    icons["tag_heart_liked"] = str(canonical.get("heart_liked", canonical.get("heart", "5346267379007530615")))
+    return icons
+
+
 def get_ui_icons() -> dict[str, str]:
     """Lazily load canonical media UI emoji icons without file I/O at import time."""
-    global _UI_ICONS_CACHE
-    with _UI_ICONS_LOCK:
-        if _UI_ICONS_CACHE is not None:
-            return dict(_UI_ICONS_CACHE)
-        canonical = load_canonical_icons()
-        icons = {
-            ui_key: str(canonical.get(icon_key, fallback))
-            for ui_key, (icon_key, fallback) in _DEFAULT_UI_ICONS.items()
-        }
-        icons["tag_heart_liked"] = str(canonical.get("heart_liked", canonical.get("heart", "5346267379007530615")))
-        _UI_ICONS_CACHE = icons
-        return dict(_UI_ICONS_CACHE)
+    return dict(_load_ui_icons())
 
 
 def resolve_media_defaults(config_path: Path, overrides: Mapping[str, Any] | None = None) -> dict[str, Any]:

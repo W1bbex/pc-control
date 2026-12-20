@@ -5,6 +5,8 @@ import logging
 import os
 import threading
 import time
+from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -72,21 +74,25 @@ def load_env_file(path: Path) -> None:
         LOG.warning("Failed reading .env fallback from %s: %s", path, e)
 
 
-_ENV_LOCK = threading.Lock()
-_ENV_LOADED = False
+@dataclass
+class _EnvLoadState:
+    loaded: bool = False
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+
+_ENV_STATE = _EnvLoadState()
 
 
 def ensure_env_loaded(path: Path | None = None) -> bool:
     """Load .env once on demand without triggering filesystem I/O at import time."""
-    global _ENV_LOADED
     if path is not None:
         load_env_file(path)
         return True
-    with _ENV_LOCK:
-        if _ENV_LOADED:
+    with _ENV_STATE.lock:
+        if _ENV_STATE.loaded:
             return False
         load_env_file(BASE_DIR / ".env")
-        _ENV_LOADED = True
+        _ENV_STATE.loaded = True
         return True
 
 
@@ -198,17 +204,10 @@ def get_real_boot_time() -> float:
         return time.time()
 
 
-_BOOT_TIME_LOCK = threading.Lock()
-_CACHED_BOOT_TIME: float | None = None
-
-
+@lru_cache(maxsize=1)
 def get_cached_boot_time() -> float:
     """Lazily resolve and cache the OS boot timestamp."""
-    global _CACHED_BOOT_TIME
-    with _BOOT_TIME_LOCK:
-        if _CACHED_BOOT_TIME is None:
-            _CACHED_BOOT_TIME = get_real_boot_time()
-        return _CACHED_BOOT_TIME
+    return get_real_boot_time()
 
 
 def __getattr__(name: str):

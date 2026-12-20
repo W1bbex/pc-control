@@ -179,8 +179,8 @@ def test_session_manager_single_instance_and_boot_info(monkeypatch: pytest.Monke
 
     # Boot info cache hit & fast startup fallback
     monkeypatch.setattr(
-        session_manager,
-        "_cached_boot_info",
+        session_manager._BOOT_CACHE,
+        "info",
         {"boot_type": "cold_boot", "boot_code": 0, "boot_label": "Cold", "fast_startup_enabled": False},
     )
     info = session_manager.get_boot_info(allow_subprocess=False)

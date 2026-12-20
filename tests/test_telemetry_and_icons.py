@@ -333,7 +333,7 @@ def test_fast_foreground_watcher_does_not_label_inaccessible_window_as_explorer(
         fake_kernel32 = MagicMock()
         fake_kernel32.OpenProcess.return_value = 0
 
-        with patch("desktop.os_events._WIN32_SIGS_INITIALIZED", False), \
+        with patch("desktop.os_events._WIN32_SIG_STATE.initialized", False), \
              patch("agent.ctypes.windll") as mock_windll, \
              patch("agent.psutil.Process", side_effect=psutil.AccessDenied(4321)):
             mock_windll.user32 = fake_user32
@@ -408,9 +408,9 @@ def test_get_activity_db_returns_thread_safe_singleton(tmp_path):
     import core.activity_db as adb
 
     orig_path = adb.DB_PATH
-    orig_global = adb._GLOBAL_DB
+    orig_global = adb._DB_STATE.db
     adb.DB_PATH = tmp_path / "singleton_activity.db"
-    adb._GLOBAL_DB = None
+    adb._DB_STATE.db = None
     instances = []
     try:
         def _worker():
@@ -425,9 +425,9 @@ def test_get_activity_db_returns_thread_safe_singleton(tmp_path):
         assert len(instances) == 10
         assert all(inst is instances[0] for inst in instances)
     finally:
-        if adb._GLOBAL_DB is not None:
-            adb._GLOBAL_DB.close()
-        adb._GLOBAL_DB = orig_global
+        if adb._DB_STATE.db is not None:
+            adb._DB_STATE.db.close()
+        adb._DB_STATE.db = orig_global
         adb.DB_PATH = orig_path
 
 

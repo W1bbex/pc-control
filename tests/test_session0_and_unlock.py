@@ -492,9 +492,9 @@ def test_active_console_session_returns_copy_and_uses_monotonic(monkeypatch):
         pytest.skip("Win32 session test applies only to Windows")
     import system.session_manager as sm
 
-    with sm._console_session_cache_lock:
-        sm._console_session_cache = {"session": "unlocked", "session_id": 1, "user_logged_in": True, "source": "cache"}
-        sm._console_session_cache_time = 100.0
+    with sm._CONSOLE_CACHE.lock:
+        sm._CONSOLE_CACHE.payload = {"session": "unlocked", "session_id": 1, "user_logged_in": True, "source": "cache"}
+        sm._CONSOLE_CACHE.updated_at = 100.0
 
     with patch("system.session_manager.time.monotonic", return_value=100.1):
         res1 = sm.active_console_session(ttl=0.5)
