@@ -48,6 +48,87 @@ def simulate_key_esc(user32: Any, count: int = 1, delay: float = 0.3) -> dict[st
     return {"action": "press_esc", "count": count, "success": overall_success, "sent": success_count}
 
 
+def _configure_window_user32(user32: Any) -> Any:
+    windll = getattr(ctypes, "windll", None)
+    kernel32 = getattr(windll, "kernel32", None) if windll is not None else None
+    if kernel32 and hasattr(kernel32, "GetCurrentThreadId"):
+        kernel32.GetCurrentThreadId.argtypes = []
+        kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+    user32.GetThreadDesktop.argtypes = [wintypes.DWORD]
+    user32.GetThreadDesktop.restype = wintypes.HANDLE
+    user32.OpenDesktopW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    user32.OpenDesktopW.restype = wintypes.HANDLE
+    user32.SetThreadDesktop.argtypes = [wintypes.HANDLE]
+    user32.SetThreadDesktop.restype = wintypes.BOOL
+    user32.CloseDesktop.argtypes = [wintypes.HANDLE]
+    user32.CloseDesktop.restype = wintypes.BOOL
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.IsIconic.restype = wintypes.BOOL
+    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    user32.GetWindowTextLengthW.restype = ctypes.c_int
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    return kernel32
+
+
+def _matching_process_pids(psutil_mod: Any, target_names: list[str]) -> set[Any]:
+    target_set = {t.lower() for t in target_names}
+    return {
+        p.info["pid"]
+        for p in psutil_mod.process_iter(["pid", "name"])
+        if (p.info["name"] or "").lower() in target_set
+    }
+
+
+def _restore_thread_desktop(user32: Any, orig_desk: Any, hdesk: Any) -> None:
+    if not (hdesk and user32):
+        return
+    try:
+        if orig_desk:
+            user32.SetThreadDesktop(orig_desk)
+    except Exception as exc:
+        LOG.debug("SetThreadDesktop restore failed: %s", exc)
+    try:
+        user32.CloseDesktop(hdesk)
+    except Exception as exc:
+        LOG.debug("CloseDesktop failed: %s", exc)
+
+
+def _enumerate_matching_window(
+    user32: Any,
+    matching_pids: set[Any],
+    *,
+    exclude_minimized: bool,
+) -> Any:
+    window = None
+
+    def enum_cb(hwnd, _lparam):
+        nonlocal window
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        if exclude_minimized and user32.IsIconic(hwnd):
+            return True
+        if user32.GetWindowTextLengthW(hwnd) <= 0:
+            return True
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value in matching_pids:
+            window = hwnd
+            return False
+        return True
+
+    winfunc_type = getattr(ctypes, "WINFUNCTYPE", None)
+    if winfunc_type is None:
+        return None
+    enum_proc = winfunc_type(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+    user32.EnumWindows.argtypes = [enum_proc, wintypes.LPARAM]
+    user32.EnumWindows.restype = wintypes.BOOL
+    user32.EnumWindows(enum_proc(enum_cb), 0)
+    return window
+
+
 def find_visible_window(
     user32: Any,
     psutil_mod: Any,
@@ -59,28 +140,7 @@ def find_visible_window(
     hdesk = None
     orig_desk = None
     try:
-        windll = getattr(ctypes, "windll", None)
-        kernel32 = getattr(windll, "kernel32", None) if windll is not None else None
-        if kernel32 and hasattr(kernel32, "GetCurrentThreadId"):
-            kernel32.GetCurrentThreadId.argtypes = []
-            kernel32.GetCurrentThreadId.restype = wintypes.DWORD
-        user32.GetThreadDesktop.argtypes = [wintypes.DWORD]
-        user32.GetThreadDesktop.restype = wintypes.HANDLE
-        user32.OpenDesktopW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-        user32.OpenDesktopW.restype = wintypes.HANDLE
-        user32.SetThreadDesktop.argtypes = [wintypes.HANDLE]
-        user32.SetThreadDesktop.restype = wintypes.BOOL
-        user32.CloseDesktop.argtypes = [wintypes.HANDLE]
-        user32.CloseDesktop.restype = wintypes.BOOL
-        user32.IsWindowVisible.argtypes = [wintypes.HWND]
-        user32.IsWindowVisible.restype = wintypes.BOOL
-        user32.IsIconic.argtypes = [wintypes.HWND]
-        user32.IsIconic.restype = wintypes.BOOL
-        user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
-        user32.GetWindowTextLengthW.restype = ctypes.c_int
-        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
-
+        kernel32 = _configure_window_user32(user32)
         if kernel32 and hasattr(user32, "GetThreadDesktop"):
             try:
                 orig_desk = user32.GetThreadDesktop(kernel32.GetCurrentThreadId())
@@ -90,54 +150,17 @@ def find_visible_window(
         if hdesk:
             user32.SetThreadDesktop(hdesk)
 
-        target_set = {t.lower() for t in target_names}
-        matching_pids = {
-            p.info["pid"]
-            for p in psutil_mod.process_iter(["pid", "name"])
-            if (p.info["name"] or "").lower() in target_set
-        }
+        matching_pids = _matching_process_pids(psutil_mod, target_names)
         if not matching_pids:
             return None
-
-        window = None
-
-        def enum_cb(hwnd, lparam):
-            nonlocal window
-            if user32.IsWindowVisible(hwnd):
-                if exclude_minimized and user32.IsIconic(hwnd):
-                    return True
-                if user32.GetWindowTextLengthW(hwnd) > 0:
-                    pid = wintypes.DWORD()
-                    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-                    if pid.value in matching_pids:
-                        window = hwnd
-                        return False
-            return True
-
-        winfunc_type = getattr(ctypes, "WINFUNCTYPE", None)
-        if winfunc_type is None:
-            return None
-        enum_proc = winfunc_type(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
-        user32.EnumWindows.argtypes = [enum_proc, wintypes.LPARAM]
-        user32.EnumWindows.restype = wintypes.BOOL
-        user32.EnumWindows(enum_proc(enum_cb), 0)
-        return window
+        return _enumerate_matching_window(user32, matching_pids, exclude_minimized=exclude_minimized)
     except Exception as err:
         if exclude_minimized:
             raise
         LOG.warning("Failed checking visible window: %s", err)
         return None
     finally:
-        if hdesk and user32:
-            try:
-                if orig_desk:
-                    user32.SetThreadDesktop(orig_desk)
-            except Exception as exc:
-                LOG.debug("SetThreadDesktop restore failed: %s", exc)
-            try:
-                user32.CloseDesktop(hdesk)
-            except Exception as exc:
-                LOG.debug("CloseDesktop failed: %s", exc)
+        _restore_thread_desktop(user32, orig_desk, hdesk)
 
 
 def minimize_workspace_windows_impl(

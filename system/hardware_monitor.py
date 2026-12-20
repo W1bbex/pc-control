@@ -27,6 +27,72 @@ from system.constants import BASE_DIR, DATA_DIR, LOG, get_cached_boot_time
 from system.session_manager import active_console_session
 
 
+def _safe_sensor_val(sensor: dict) -> float:
+    val = sensor.get("value")
+    if val is None or isinstance(val, bool):
+        return 0.0
+    try:
+        parsed = float(val)
+        return parsed if math.isfinite(parsed) else 0.0
+    except (ValueError, TypeError):
+        return 0.0
+
+
+def _collect_fixed_disks() -> list[dict]:
+    disks: list[dict] = []
+    seen_devices: set[str] = set()
+    get_drive_type = ctypes.windll.kernel32.GetDriveTypeW if sys.platform == "win32" else None
+    if get_drive_type is not None:
+        try:
+            get_drive_type.argtypes = [wintypes.LPCWSTR]
+            get_drive_type.restype = wintypes.UINT
+        except (AttributeError, TypeError):
+            pass
+    for partition in psutil.disk_partitions(all=False):
+        if partition.device in seen_devices:
+            continue
+        if get_drive_type is not None and get_drive_type(partition.mountpoint) != 3:
+            continue
+        seen_devices.add(partition.device)
+        try:
+            usage = psutil.disk_usage(partition.mountpoint)
+            disks.append(
+                {
+                    "drive": partition.device.rstrip("\\"),
+                    "total_gb": round(usage.total / 1_000_000_000, 1),
+                    "free_gb": round(usage.free / 1_000_000_000, 1),
+                    "used_percent": round(usage.percent, 1),
+                }
+            )
+        except OSError:
+            continue
+    return disks
+
+
+def _filter_sensors_and_cpu_temp(sensors: list[dict]) -> tuple[list[dict], float | None]:
+    useful_sensors = [
+        sensor
+        for sensor in sensors
+        if (
+            sensor.get("type") in ("Temperature", "Fan", "Power")
+            and (sensor.get("type") == "Fan" or _safe_sensor_val(sensor) != 0)
+        )
+    ][:60]
+    cpu_temperature = next(
+        (
+            _safe_sensor_val(sensor)
+            for sensor in sensors
+            if (
+                sensor.get("hardware_type") == "Cpu"
+                and sensor.get("type") == "Temperature"
+                and _safe_sensor_val(sensor) > 5
+            )
+        ),
+        None,
+    )
+    return useful_sensors, cpu_temperature
+
+
 class HardwareMonitorMixin:
     """Mixin for hardware telemetry, sensor reading, and GPU/CPU stats."""
 
@@ -111,65 +177,8 @@ class HardwareMonitorMixin:
         memory = psutil.virtual_memory()
         frequency = psutil.cpu_freq()
         session = active_console_session()
-        disks = []
-        seen_devices = set()
-        get_drive_type = ctypes.windll.kernel32.GetDriveTypeW if sys.platform == "win32" else None
-        if get_drive_type is not None:
-            try:
-                get_drive_type.argtypes = [wintypes.LPCWSTR]
-                get_drive_type.restype = wintypes.UINT
-            except (AttributeError, TypeError):
-                pass
-        for partition in psutil.disk_partitions(all=False):
-            if partition.device in seen_devices:
-                continue
-            if get_drive_type is not None and get_drive_type(partition.mountpoint) != 3:
-                continue
-            seen_devices.add(partition.device)
-            try:
-                usage = psutil.disk_usage(partition.mountpoint)
-                disks.append(
-                    {
-                        "drive": partition.device.rstrip("\\"),
-                        "total_gb": round(usage.total / 1_000_000_000, 1),
-                        "free_gb": round(usage.free / 1_000_000_000, 1),
-                        "used_percent": round(usage.percent, 1),
-                    }
-                )
-            except OSError:
-                continue
-
-        def _safe_sensor_val(s):
-            val = s.get("value")
-            if val is None or isinstance(val, bool):
-                return 0.0
-            try:
-                parsed = float(val)
-                return parsed if math.isfinite(parsed) else 0.0
-            except (ValueError, TypeError):
-                return 0.0
-
-        sensors = self.read_sensors()
-        useful_sensors = [
-            sensor
-            for sensor in sensors
-            if (
-                sensor.get("type") in ("Temperature", "Fan", "Power")
-                and (sensor.get("type") == "Fan" or _safe_sensor_val(sensor) != 0)
-            )
-        ][:60]
-        cpu_temperature = next(
-            (
-                _safe_sensor_val(sensor)
-                for sensor in sensors
-                if (
-                    sensor.get("hardware_type") == "Cpu"
-                    and sensor.get("type") == "Temperature"
-                    and _safe_sensor_val(sensor) > 5
-                )
-            ),
-            None,
-        )
+        disks = _collect_fixed_disks()
+        useful_sensors, cpu_temperature = _filter_sensors_and_cpu_temp(self.read_sensors())
 
         return {
             "timestamp": int(now),
