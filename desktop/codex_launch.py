@@ -7,6 +7,7 @@ import os
 import subprocess
 import threading
 import time
+from typing import Any
 
 import psutil
 
@@ -17,12 +18,19 @@ _launch_lock = threading.Lock()
 _PACKAGE_APP_ID = "OpenAI.Codex_2p2nqsd0c76g0!App"
 
 
-def _codex_processes():
+def _codex_processes() -> list[int]:
     return [p.info["pid"] for p in psutil.process_iter(["pid", "name"])
             if (p.info.get("name") or "").lower() == "chatgpt.exe"]
 
 
-def diagnose_codex_launch(variant, alias, has_visible_window, timeout=15, allow_existing=False, cancel_event=None):
+def diagnose_codex_launch(
+    variant: Any,
+    alias: Any,
+    has_visible_window: Any,
+    timeout: float = 15,
+    allow_existing: bool = False,
+    cancel_event: Any = None,
+) -> dict[str, Any]:
     variant = str(variant)
     if variant not in {"1", "2", "3"}:
         raise ValueError("Unknown Codex launch variant")

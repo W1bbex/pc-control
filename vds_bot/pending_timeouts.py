@@ -102,7 +102,7 @@ def _notify_console_timeouts(app: Any, timed_out_console: list[Any]) -> None:
             LOG.debug("Console timeout notify failed: %s", exc)
 
 
-def _notify_ag_timeouts(app: Any, timed_out_ag: list[Any], app_lock) -> None:
+def _notify_ag_timeouts(app: Any, timed_out_ag: list[Any], app_lock: Any) -> None:
     for ag_item in timed_out_ag:
         if not (isinstance(ag_item, tuple) and len(ag_item) >= 3):
             continue
@@ -123,7 +123,7 @@ def _notify_ag_timeouts(app: Any, timed_out_ag: list[Any], app_lock) -> None:
             LOG.debug("Antigravity timeout notify failed: %s", exc)
 
 
-def _notify_activity_timeouts(app: Any, timed_out_activity: list[Any], app_lock) -> None:
+def _notify_activity_timeouts(app: Any, timed_out_activity: list[Any], app_lock: Any) -> None:
     for act_item in timed_out_activity or []:
         act_chat, act_msg = act_item[0], act_item[1]
         act_lease = act_item[2] if isinstance(act_item, tuple) and len(act_item) >= 3 else None

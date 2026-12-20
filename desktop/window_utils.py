@@ -104,7 +104,7 @@ def _enumerate_matching_window(
 ) -> Any:
     window = None
 
-    def enum_cb(hwnd, _lparam):
+    def enum_cb(hwnd: int, _lparam: int) -> bool:
         nonlocal window
         if not user32.IsWindowVisible(hwnd):
             return True

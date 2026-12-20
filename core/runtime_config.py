@@ -212,7 +212,7 @@ def get_cached_boot_time() -> float:
     return get_real_boot_time()
 
 
-def __getattr__(name: str):
+def __getattr__(name: str) -> Any:
     if name == "REAL_BOOT_TIME":
         return get_cached_boot_time()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

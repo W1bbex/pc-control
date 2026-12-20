@@ -6,6 +6,7 @@ import logging
 import os
 import sys
 from ctypes import wintypes
+from typing import Any
 
 from PIL import Image
 
@@ -128,7 +129,7 @@ if _IS_WINDOWS and user32 is not None and gdi32 is not None and shell32 is not N
     gdi32.GetObjectW.restype = ctypes.c_int
 
 
-def _hicon_to_image(hicon, size=None):
+def _hicon_to_image(hicon: Any, size: int | None = None) -> Any:
     """Converts a Win32 HICON to a PIL Image preserving alpha.
     Auto-detects actual bitmap dimensions via GetObjectW to support High DPI screens."""
     if not user32 or not gdi32:
@@ -193,7 +194,7 @@ def _hicon_to_image(hicon, size=None):
     return img
 
 
-def extract_app_icon_png(exe_path, target_size=100, padding=2):
+def extract_app_icon_png(exe_path: Any, target_size: int = 100, padding: int = 2) -> bytes | None:
     """
     Extracts the highest-resolution icon from exe_path,
     resizes it to (target_size - 2*padding), centers it on a transparent

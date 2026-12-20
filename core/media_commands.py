@@ -7,6 +7,7 @@ import logging
 import sys
 from ctypes import wintypes
 from datetime import timedelta
+from typing import Any
 
 LOG = logging.getLogger("media_manager")
 
@@ -44,7 +45,7 @@ def _simulate_windows_media_key(action: str) -> bool:
     return True
 
 
-async def _seek_session(session, raw_delta) -> bool:
+async def _seek_session(session: Any, raw_delta: Any) -> bool:
     delta = 10.0 if raw_delta is None else float(raw_delta)
     timeline = session.get_timeline_properties()
     current_pos = timeline.position.total_seconds() if timeline and timeline.position is not None else 0.0
@@ -57,7 +58,7 @@ async def _seek_session(session, raw_delta) -> bool:
         return await session.try_change_playback_position_async(ticks)
 
 
-async def execute_session_command(action: str, session, **kwargs) -> bool:
+async def execute_session_command(action: str, session: Any, **kwargs: Any) -> bool:
     if not session:
         return _simulate_windows_media_key(action)
 

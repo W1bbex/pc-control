@@ -8,6 +8,7 @@ import sys
 import time
 import uuid
 from pathlib import Path
+from typing import Any
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 CORE_DIR = BASE_DIR / "core"
@@ -42,7 +43,7 @@ STATE_PATH = resolve_state_path("state.json", require_data_dir=False)
 AGENT_START_TIME = time.time()
 
 
-def _load_canonical_icons():
+def _load_canonical_icons() -> dict[str, Any]:
     candidate = BASE_DIR / "resources" / "icons.json"
     if candidate.exists():
         try:
@@ -68,7 +69,7 @@ TOPIC_ACTIVITY_QUERY = "pc/main/windows/activity/query"
 TOPIC_ACTIVITY_RESPONSE = "pc/main/windows/activity/response"
 
 
-def __getattr__(name: str):
+def __getattr__(name: str) -> Any:
     if name == "REAL_BOOT_TIME":
         return get_cached_boot_time()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

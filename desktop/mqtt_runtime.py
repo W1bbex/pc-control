@@ -143,7 +143,7 @@ def handle_activity_query(agent: Any, payload_str: str) -> None:
             LOG.debug("Failed publishing activity query error response: %s", pub_exc)
 
 
-def connect_mqtt_with_retry(agent: Any, max_attempts=None, timeout_per_attempt=20) -> bool:
+def connect_mqtt_with_retry(agent: Any, max_attempts: int | None = None, timeout_per_attempt: float = 20) -> bool:
     retry_delay = 1
     attempts = 0
     connect_timeout = max(1.0, min(float(timeout_per_attempt), 5.0))

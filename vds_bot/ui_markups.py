@@ -179,8 +179,9 @@ class UiMarkupsMixin:
             rows = [[{"text": "Включить ПК", "style": "success", "callback_data": "power_on"}]]
             if state_val == "UNREACHABLE":
                 emerg_btn = {"text": "Аварийное выключение (ESP)", "style": "danger", "callback_data": "emergency_power_off"}
-                if ICONS.get("power"):
-                    emerg_btn["icon_custom_emoji_id"] = ICONS.get("power")
+                power_icon = ICONS.get("power")
+                if power_icon:
+                    emerg_btn["icon_custom_emoji_id"] = power_icon
                 rows.append([emerg_btn])
             rows.append(self.back_button("menu"))
             return {"inline_keyboard": rows}
@@ -190,20 +191,24 @@ class UiMarkupsMixin:
             lock_btn = {"text": "Заблокировать Windows", "style": "danger", "callback_data": "lock_windows"}
         else:
             lock_btn = {"text": "Разблокировать Windows", "style": "success", "callback_data": "unlock_windows_manual"}
-        if ICONS.get("lock"):
-            lock_btn["icon_custom_emoji_id"] = ICONS.get("lock")
+        lock_icon = ICONS.get("lock")
+        if lock_icon:
+            lock_btn["icon_custom_emoji_id"] = lock_icon
 
         shutdown_btn = {"text": "Выключить ПК", "style": "danger", "callback_data": "shutdown_pc"}
-        if ICONS.get("power"):
-            shutdown_btn["icon_custom_emoji_id"] = ICONS.get("power")
+        power_icon = ICONS.get("power")
+        if power_icon:
+            shutdown_btn["icon_custom_emoji_id"] = power_icon
 
         screen_btn = {"text": "Выключить экран", "style": "primary", "callback_data": "toggle_screen"}
-        if ICONS.get("screen"):
-            screen_btn["icon_custom_emoji_id"] = ICONS.get("screen")
+        screen_icon = ICONS.get("screen")
+        if screen_icon:
+            screen_btn["icon_custom_emoji_id"] = screen_icon
 
         reboot_btn = {"text": "Перезагрузить", "style": "primary", "callback_data": "reboot_pc"}
-        if ICONS.get("refresh"):
-            reboot_btn["icon_custom_emoji_id"] = ICONS.get("refresh")
+        refresh_icon = ICONS.get("refresh")
+        if refresh_icon:
+            reboot_btn["icon_custom_emoji_id"] = refresh_icon
 
         rows = [
             [shutdown_btn],
@@ -227,8 +232,8 @@ class UiMarkupsMixin:
 
         if state_val in ("BOOTING", "DEGRADED") and sys_val != "online":
             emerg_btn = {"text": "Аварийное выключение (ESP)", "style": "danger", "callback_data": "emergency_power_off"}
-            if ICONS.get("power"):
-                emerg_btn["icon_custom_emoji_id"] = ICONS.get("power")
+            if power_icon:
+                emerg_btn["icon_custom_emoji_id"] = power_icon
             rows.append([emerg_btn])
 
         rows.append(self.back_button("menu"))
@@ -460,8 +465,9 @@ class UiMarkupsMixin:
         shell_btn_text = "Shell: PowerShell" if (shell or "").lower() == "powershell" else "Shell: CMD"
         target_btn_text = "Цель: Desktop" if (target or "").lower() == "desktop" else "Цель: SYSTEM"
         close_btn = {"text": "Закрыть консоль", "callback_data": "console_close"}
-        if ICONS.get("cross") or ICONS.get("back"):
-            close_btn["icon_custom_emoji_id"] = ICONS.get("cross") or ICONS.get("back")
+        close_icon = ICONS.get("cross") or ICONS.get("back")
+        if close_icon:
+            close_btn["icon_custom_emoji_id"] = close_icon
         return {"inline_keyboard": [
             [{"text": shell_btn_text, "style": "primary", "callback_data": "console_toggle_shell"},
              {"text": target_btn_text, "style": "primary", "callback_data": "console_toggle_target"}],

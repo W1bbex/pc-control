@@ -79,7 +79,7 @@ CANONICAL_ICONS = {
     "game_warcraft3": "5377727451810017452",
 }
 
-def _load_canonical_icons():
+def _load_canonical_icons() -> dict[str, str]:
     icons = dict(CANONICAL_ICONS)
     for candidate in [
         Path(__file__).resolve().parent / "resources" / "icons.json",

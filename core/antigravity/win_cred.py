@@ -4,6 +4,7 @@ import ctypes
 import sys
 from ctypes import wintypes
 from dataclasses import dataclass
+from typing import Any
 
 WINDOWS_CREDENTIAL_TARGET = "gemini:antigravity"
 WINDOWS_CREDENTIAL_USERNAME = "antigravity"
@@ -60,7 +61,7 @@ def _get_last_error() -> int:
     return int(fn()) if callable(fn) else 0
 
 
-def _load_advapi():
+def _load_advapi() -> Any:
     if sys.platform != "win32":
         raise RuntimeError("Windows Credential Manager is only available on Windows")
     advapi = ctypes.WinDLL("advapi32", use_last_error=True)

@@ -571,7 +571,7 @@ def main() -> None:
         offline_timeout_seconds=args.offline_timeout,
     )
 
-    def sig_handler(signum, frame):
+    def sig_handler(signum: int, frame: Any) -> None:
         overlay.stop(reason="signal")
 
     signal.signal(signal.SIGINT, sig_handler)

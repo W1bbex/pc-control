@@ -114,7 +114,7 @@ def _handle_power_game_select(app, data: str, chat_id: int, message_id: int, cal
     if game not in GAME_INFO:
         return False
     app.ui.answer_callback(callback_id)
-    game_name = html.escape(GAME_INFO[game]["name"])
+    game_name = html.escape(str(GAME_INFO[game]["name"] or game))
     app.ui.send_message(
         chat_id,
         f"<b>{game_name}</b>\n\nВыберите VPN. ПК включится, а игра запустится после входа в Windows.",

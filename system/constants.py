@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import logging.handlers
 import uuid
+from typing import Any
 
 from core.runtime_config import (
     AGENT_VERSION,  # noqa: F401
@@ -27,7 +28,7 @@ TOPIC_STATUS = "pc/main/windows/system/status"
 TOPIC_TELEMETRY = "pc/main/windows/system/telemetry"
 
 
-def configure_logging():
+def configure_logging() -> logging.Logger:
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     logger = logging.getLogger("pc-control-system-agent")
     logger.setLevel(logging.INFO)
@@ -51,7 +52,7 @@ def configure_logging():
 LOG = configure_logging()
 
 
-def __getattr__(name: str):
+def __getattr__(name: str) -> Any:
     if name == "REAL_BOOT_TIME":
         return get_cached_boot_time()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

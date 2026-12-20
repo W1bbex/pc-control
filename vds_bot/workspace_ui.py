@@ -56,8 +56,9 @@ def build_setup_checklist_text(title, steps, app_statuses):
 
 def build_setup_cancel_markup():
     cancel_btn = {"text": "Отменить запуск", "style": "danger", "callback_data": "flow_workspace_cancel"}
-    if ICONS.get("cross"):
-        cancel_btn["icon_custom_emoji_id"] = ICONS.get("cross")
+    cross_icon = ICONS.get("cross")
+    if cross_icon:
+        cancel_btn["icon_custom_emoji_id"] = cross_icon
     return {"inline_keyboard": [[cancel_btn]]}
 
 

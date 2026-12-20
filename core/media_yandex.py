@@ -124,7 +124,7 @@ def request_with_session_retry(
     *,
     session_factory: Callable[[], requests.Session],
     mount_adapter: Callable[[requests.Session], None],
-    **kwargs,
+    **kwargs: Any,
 ) -> requests.Response:
     """Execute HTTP request on owner's session, recreating it once on OSError."""
     with owner._session_lock:

@@ -6,6 +6,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import replace
+from typing import Any
 
 from core.antigravity.models import TokenData
 from core.runtime_config import ensure_env_loaded, get_env
@@ -43,7 +44,7 @@ def is_token_expired(token: TokenData, leeway_seconds: int = 120, now: int | Non
 def refresh_access_token(
     token: TokenData,
     timeout: float = 15.0,
-    opener=urllib.request.urlopen,
+    opener: Any = urllib.request.urlopen,
 ) -> TokenData:
     """Exchange a refresh_token for a fresh access_token via Google OAuth."""
     if not token.refresh_token.strip():

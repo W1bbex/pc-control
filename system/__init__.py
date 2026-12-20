@@ -1,3 +1,5 @@
+from typing import Any
+
 from system.constants import (
     AGENT_BOOT_ID,
     AGENT_VERSION,
@@ -55,7 +57,7 @@ __all__ = [
 ]
 
 
-def __getattr__(name: str):
+def __getattr__(name: str) -> Any:
     if name == "REAL_BOOT_TIME":
         return get_cached_boot_time()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
