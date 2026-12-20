@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import sys
 import time
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -17,12 +16,6 @@ from desktop.os_events import (
 )
 
 LOG = logging.getLogger("pc-control-agent")
-
-
-def _resolve_os_fn(name: str, fallback: Any) -> Any:
-    """Resolve an OS-event helper from the agent module so tests patching agent.<fn> apply."""
-    agent_mod = sys.modules.get("agent")
-    return getattr(agent_mod, name, fallback) if agent_mod is not None else fallback
 
 
 def _update_title_and_emoji(
@@ -141,9 +134,7 @@ def run_fast_foreground_watcher(agent: Any) -> None:
                     agent._close_active_session()
                     _clear_chat_flag(agent)
             elif step == "resolve":
-                resolve_fn = _resolve_os_fn("resolve_hwnd_app_info", resolve_hwnd_app_info)
-                chat_fn = _resolve_os_fn("is_telegram_control_chat", is_telegram_control_chat)
-                exe_path, exe_name, title = resolve_fn(hwnd)
+                exe_path, exe_name, title = resolve_hwnd_app_info(hwnd)
                 if not exe_name:
                     state.on_resolve_failed(hwnd, time.monotonic())
                     agent._close_active_session()
@@ -152,17 +143,15 @@ def run_fast_foreground_watcher(agent: Any) -> None:
                     outcome = state.on_resolved(hwnd, exe_name, title)
                     if outcome == "app_changed":
                         with agent.state_lock:
-                            agent.in_pc_control_chat = chat_fn(state.last_exe_key, title)
+                            agent.in_pc_control_chat = is_telegram_control_chat(state.last_exe_key, title)
                         agent._handle_active_app_change(exe_path, exe_name, title)
                     elif outcome == "title_changed":
-                        in_chat = chat_fn(state.last_exe_key, title)
+                        in_chat = is_telegram_control_chat(state.last_exe_key, title)
                         _update_title_and_emoji(agent, state.last_exe_key, exe_name, title, in_chat, publish_now=True)
             elif step == "title_only":
-                title_fn = _resolve_os_fn("get_window_title", get_window_title)
-                chat_fn = _resolve_os_fn("is_telegram_control_chat", is_telegram_control_chat)
-                title = title_fn(hwnd)
+                title = get_window_title(hwnd)
                 if state.on_title_polled(title):
-                    in_chat = chat_fn(state.last_exe_key, title)
+                    in_chat = is_telegram_control_chat(state.last_exe_key, title)
                     publish_now = bool(getattr(agent, "mqtt_online", False))
                     _update_title_and_emoji(
                         agent, state.last_exe_key, state.last_exe_key, title, in_chat, publish_now=publish_now

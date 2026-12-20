@@ -1,5 +1,4 @@
 from threading import Lock
-from types import SimpleNamespace
 from unittest.mock import Mock, call
 
 import pytest
@@ -18,12 +17,9 @@ def test_return_to_resolved_window_after_failed_switch_restarts_session(monkeypa
     app = (r"C:\Apps\editor.exe", "editor.exe", "Same document")
     resolve = Mock(side_effect=[app, (None, None, None), app])
     title = Mock(return_value=app[2])
-    helpers = SimpleNamespace(
-        resolve_hwnd_app_info=resolve,
-        get_window_title=title,
-        is_telegram_control_chat=Mock(return_value=False),
-    )
-    monkeypatch.setattr(foreground_watcher, "_resolve_os_fn", lambda name, _fallback: getattr(helpers, name))
+    monkeypatch.setattr(foreground_watcher, "resolve_hwnd_app_info", resolve)
+    monkeypatch.setattr(foreground_watcher, "get_window_title", title)
+    monkeypatch.setattr(foreground_watcher, "is_telegram_control_chat", Mock(return_value=False))
 
     foreground_watcher.run_fast_foreground_watcher(agent)
 

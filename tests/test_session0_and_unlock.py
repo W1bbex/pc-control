@@ -61,19 +61,19 @@ def test_find_active_interactive_session_uses_valid_console_id():
 def test_find_active_interactive_session_returns_none_when_unavailable():
     with patch("ctypes.windll.kernel32.WTSGetActiveConsoleSessionId", return_value=0), \
          patch("ctypes.windll.wtsapi32.WTSEnumerateSessionsW", return_value=False), \
-         patch("boot_agent.active_console_session", return_value={"session_id": None}):
+         patch("system.session_manager.active_console_session", return_value={"session_id": None}):
         assert boot_agent.find_active_interactive_session_id() is None
 
 
 def test_find_active_interactive_session_handles_negative_and_all_ones():
     with patch("ctypes.windll.kernel32.WTSGetActiveConsoleSessionId", return_value=-1), \
          patch("ctypes.windll.wtsapi32.WTSEnumerateSessionsW", return_value=0), \
-         patch("boot_agent.active_console_session", return_value={"session_id": None}):
+         patch("system.session_manager.active_console_session", return_value={"session_id": None}):
         assert boot_agent.find_active_interactive_session_id() is None
 
     with patch("ctypes.windll.kernel32.WTSGetActiveConsoleSessionId", return_value=0xFFFFFFFF), \
          patch("ctypes.windll.wtsapi32.WTSEnumerateSessionsW", return_value=0), \
-         patch("boot_agent.active_console_session", return_value={"session_id": None}):
+         patch("system.session_manager.active_console_session", return_value={"session_id": None}):
         assert boot_agent.find_active_interactive_session_id() is None
 
 

@@ -284,7 +284,7 @@ def test_same_app_creates_new_session_after_no_foreground():
     instance.emoji_manager.get_cached_emoji_id.return_value = "emoji"
     instance.publish_active_app_update = MagicMock()
     database = MagicMock()
-    with patch("agent.resolve_hwnd_app_info", return_value=("editor.exe", "editor.exe", "Editor")), \
+    with patch("desktop.foreground_watcher.resolve_hwnd_app_info", return_value=("editor.exe", "editor.exe", "Editor")), \
          patch("core.app_emoji_manager.read_cached_emoji_id", return_value="emoji"), \
          patch("core.activity_db.get_activity_db", return_value=database):
         instance._fast_foreground_watcher_loop()
@@ -307,8 +307,8 @@ def test_empty_title_clears_control_chat_flag():
     instance.emoji_manager = MagicMock()
     instance.publish_active_app_update = MagicMock()
     instance.mqtt_online = True
-    with patch("agent.resolve_hwnd_app_info", return_value=("telegram.exe", "telegram.exe", "PC Control")), \
-         patch("agent.get_window_title", return_value=""), \
+    with patch("desktop.foreground_watcher.resolve_hwnd_app_info", return_value=("telegram.exe", "telegram.exe", "PC Control")), \
+         patch("desktop.foreground_watcher.get_window_title", return_value=""), \
          patch("core.app_emoji_manager.read_cached_emoji_id", return_value="emoji"):
         instance._fast_foreground_watcher_loop()
     assert instance.in_pc_control_chat is False

@@ -202,9 +202,9 @@ def test_fast_foreground_watcher_skips_ignored_process_on_title_change():
 
     agent_inst.stop_event.wait = _stop_after_two
 
-    with patch.object(agent, "resolve_hwnd_app_info", return_value=("C:\\Windows\\System32\\cmd.exe", "cmd.exe", "Title 1")), \
-         patch.object(agent, "get_window_title", return_value="Title 2"), \
-         patch.object(agent, "is_telegram_control_chat", return_value=False):
+    with patch("desktop.foreground_watcher.resolve_hwnd_app_info", return_value=("C:\\Windows\\System32\\cmd.exe", "cmd.exe", "Title 1")), \
+         patch("desktop.foreground_watcher.get_window_title", return_value="Title 2"), \
+         patch("desktop.foreground_watcher.is_telegram_control_chat", return_value=False):
         agent_inst._fast_foreground_watcher_loop()
 
     assert ticks["count"] == 2
@@ -282,12 +282,11 @@ def test_foreground_watcher_retries_after_transient_resolve_failure():
         return False
 
     agent_inst.stop_event.wait = _stop_after_three
-    with patch.object(
-        agent,
-        "resolve_hwnd_app_info",
+    with patch(
+        "desktop.foreground_watcher.resolve_hwnd_app_info",
         side_effect=[("", "", ""), ("C:\\code.exe", "code.exe", "Repo")],
-    ), patch.object(agent, "get_window_title", return_value="Repo"), patch.object(
-        agent, "is_telegram_control_chat", return_value=False
+    ), patch("desktop.foreground_watcher.get_window_title", return_value="Repo"), patch(
+        "desktop.foreground_watcher.is_telegram_control_chat", return_value=False
     ):
         agent_inst._fast_foreground_watcher_loop()
 

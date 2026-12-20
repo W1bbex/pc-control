@@ -1,6 +1,5 @@
 import ctypes
 import subprocess
-import sys
 import threading
 import time
 from ctypes import wintypes
@@ -414,11 +413,9 @@ def find_active_interactive_session_id():
         finally:
             wtsapi32.WTSFreeMemory(p_info)
 
-    # 3. Tertiary: query cached active_console_session (check if patched in boot_agent or local)
+    # 3. Tertiary: query cached active_console_session
     try:
-        boot_mod = sys.modules.get("boot_agent")
-        acs = getattr(boot_mod, "active_console_session", active_console_session) if boot_mod else active_console_session
-        info = acs(ttl=0)
+        info = active_console_session(ttl=0)
         sid = info.get("session_id")
         if sid and sid not in (0xFFFFFFFF, 0, -1):
             return int(sid)
