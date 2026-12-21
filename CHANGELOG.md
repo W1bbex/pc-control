@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2026-12-21
+
+### Added
+- Parallelized independent workspace launch steps in `desktop/launch_plan.py` so Telegram, Yandex Music, and VPN start concurrently before VPN-dependent apps (`chrome`, `antigravity`, `codex`) launch together with cancellation support.
+- Added `VdsBotSettings` / `load_settings()` in `vds_bot/config.py` and eliminated import-time `get_env()` reads across `vds_bot/` and `core/antigravity/oauth_refresh.py`.
+- Added strict AST guards in `tests/test_architecture_boundaries.py` enforcing `<= 80 LOC` per function, no import-time `get_env()`, narrowed exception handling, and `from __future__ import annotations` in non-empty `__init__.py` modules.
+
+### Changed
+- Removed all `mypy` overrides and legacy `C901`/`E402` lint ignores from `pyproject.toml`, lowering `max-complexity` to `10` across all 127 production modules.
+- Renamed `vds_bot/telegram_ui.py` to `vds_bot/telegram_client.py` and removed the `UI_TRANSPORT_EXEMPT` boundary exception.
+- Split oversized production modules (`<= 500 LOC` each) and updated `scripts/vds_manifest.py` with `core/antigravity/warmup_client.py`, `core/stealth_process.py`, `desktop/agent_bootstrap.py`, `desktop/audio_control.py`, `system/bootstrap.py`, `vds_bot/antigravity_ui_format.py`, `vds_bot/bot_lifecycle.py`, `vds_bot/monitoring_format.py`, `vds_bot/mqtt_event_helpers.py`, `vds_bot/mqtt_protocol.py`, `vds_bot/power_session_flow.py`, `vds_bot/routers/power_shutdown_handlers.py`, and `vds_bot/workspace_steps.py`.
+- Added `slots=True` to all 28 dataclasses (with `frozen=True` on DTOs) and aligned GitHub Actions CI (`Python 3.10–3.13`) on both `windows-latest` and `ubuntu-latest` with `--cov-fail-under=85` branch coverage.
+- Split oversized test modules and dissolved catch-all resilience test files into domain-specific suites (`<= 800 LOC`).
+
 ## [2.1.1] - 2026-12-19
 
 ### Added

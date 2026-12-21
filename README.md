@@ -4,7 +4,7 @@
 
 **Включить домашний ПК из Telegram, войти в Windows и собрать рабочий сетап с VPN.**
 
-[![Version](https://img.shields.io/badge/Version-2.1-8B5CF6?style=for-the-badge)](./core/runtime_config.py)
+[![Version](https://img.shields.io/badge/Version-2.2.0-8B5CF6?style=for-the-badge)](./pyproject.toml)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![Firmware](https://img.shields.io/badge/ESP8266-Arduino%20C%2B%2B-00979D?style=for-the-badge&logo=espressif&logoColor=white)](./hardware/esp8266/pc_remote_mqtt/pc_remote_mqtt.ino)
 [![Tests](https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/W1bbex/459f378489d53b17ac5961f94e7a5184/raw/pc-control.json&style=for-the-badge)](#тестирование)
