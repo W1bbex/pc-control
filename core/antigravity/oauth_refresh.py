@@ -12,8 +12,8 @@ from core.antigravity.models import TokenData
 from core.runtime_config import ensure_env_loaded, get_env
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"
-DEFAULT_CLIENT_ID = get_env("ANTIGRAVITY_CLIENT_ID", "")
-DEFAULT_CLIENT_SECRET = get_env("ANTIGRAVITY_CLIENT_SECRET", "")
+DEFAULT_CLIENT_ID: str | None = None
+DEFAULT_CLIENT_SECRET: str | None = None
 
 
 def resolve_oauth_credentials(
@@ -22,16 +22,10 @@ def resolve_oauth_credentials(
 ) -> tuple[str, str]:
     """Resolve OAuth client credentials from explicit overrides, env, or .env."""
     ensure_env_loaded()
-    client_id = (
-        default_client_id
-        if default_client_id is not None
-        else (DEFAULT_CLIENT_ID or get_env("ANTIGRAVITY_CLIENT_ID", ""))
-    ).strip()
-    client_secret = (
-        default_client_secret
-        if default_client_secret is not None
-        else (DEFAULT_CLIENT_SECRET or get_env("ANTIGRAVITY_CLIENT_SECRET", ""))
-    ).strip()
+    effective_id = default_client_id if default_client_id is not None else (DEFAULT_CLIENT_ID or "")
+    effective_secret = default_client_secret if default_client_secret is not None else (DEFAULT_CLIENT_SECRET or "")
+    client_id = (effective_id or get_env("ANTIGRAVITY_CLIENT_ID", "")).strip()
+    client_secret = (effective_secret or get_env("ANTIGRAVITY_CLIENT_SECRET", "")).strip()
     return client_id, client_secret
 
 

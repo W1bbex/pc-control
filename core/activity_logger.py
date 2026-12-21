@@ -12,17 +12,19 @@ import os
 import socket
 import threading
 import time
+from collections.abc import Callable
 from ctypes import wintypes
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import psutil
 
 LOG = logging.getLogger("pc-control.activity")
 
 
-def _init_private_user32():
+def _init_private_user32() -> Any:
     """Return a module-private user32 binding so argtypes mutations never collide globally."""
     if os.name != "nt" or not hasattr(ctypes, "WinDLL"):
         return None
@@ -39,7 +41,7 @@ def _init_private_user32():
     return dll
 
 
-def _init_private_kernel32():
+def _init_private_kernel32() -> Any:
     if os.name != "nt" or not hasattr(ctypes, "WinDLL"):
         return None
     dll = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -55,7 +57,7 @@ _KERNEL32 = _init_private_kernel32()
 SCHEMA_VERSION = 1
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ProcessInfo:
     pid: int
     ppid: int | None
@@ -90,7 +92,7 @@ class ActivityRecorder:
         self.logger.addHandler(handler)
         self._lock = threading.Lock()
 
-    def emit(self, event: str, **fields):
+    def emit(self, event: str, **fields: Any) -> None:
         now = datetime.now().astimezone()
         payload = {
             "ts": now.isoformat(timespec="milliseconds"),
@@ -102,7 +104,7 @@ class ActivityRecorder:
         with self._lock:
             self.logger.info(line)
 
-    def close(self):
+    def close(self) -> None:
         with self._lock:
             for handler in list(self.logger.handlers):
                 handler.flush()
@@ -113,12 +115,12 @@ class ActivityRecorder:
 class ActivityTracker:
     """Poll inexpensive Windows signals and turn changes into a timeline."""
 
-    def __init__(self, config, log_dir: Path, stop_event: threading.Event, on_foreground_change=None):
+    def __init__(self, config: Any, log_dir: Path, stop_event: threading.Event, on_foreground_change: Callable[..., Any] | None = None) -> None:
         self.config = config if isinstance(config, dict) else {}
         self.stop_event = stop_event
         self.on_foreground_change = on_foreground_change
 
-        def _cfg_num(key: str, default):
+        def _cfg_num(key: str, default: Any) -> Any:
             val = self.config.get(key)
             return default if val is None else val
 
@@ -146,7 +148,7 @@ class ActivityTracker:
         self.thread: threading.Thread | None = None
         self._close_on_exit = False
 
-    def start(self):
+    def start(self) -> None:
         if self.thread and self.thread.is_alive():
             return
         self.thread = threading.Thread(
@@ -156,7 +158,7 @@ class ActivityTracker:
         )
         self.thread.start()
 
-    def stop(self):
+    def stop(self) -> None:
         self.stop_event.set()
         self._close_on_exit = True
         if self.thread and self.thread.is_alive():
@@ -164,7 +166,7 @@ class ActivityTracker:
         if not (self.thread and self.thread.is_alive()):
             self.recorder.close()
 
-    def _processes(self, previous=None):
+    def _processes(self, previous: dict[int, ProcessInfo] | None = None) -> dict[int, ProcessInfo]:
         result = {}
         previous = previous or {}
         for process in psutil.process_iter(["pid", "name", "create_time"]):
@@ -197,7 +199,7 @@ class ActivityTracker:
         return result
 
     @staticmethod
-    def _idle_seconds():
+    def _idle_seconds() -> float | None:
         class LastInputInfo(ctypes.Structure):
             _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
 
@@ -211,7 +213,7 @@ class ActivityTracker:
         elapsed = (kernel32.GetTickCount() - info.dwTime) & 0xFFFFFFFF
         return max(0, round(elapsed / 1000, 1))
 
-    def _foreground(self, processes):
+    def _foreground(self, processes: dict[int, ProcessInfo]) -> dict[str, Any]:
         user32 = _USER32
         if user32 is None:
             return {"hwnd": 0, "pid": 0, "process": None, "title": None}
@@ -254,7 +256,7 @@ class ActivityTracker:
         }
 
     @staticmethod
-    def _network_state():
+    def _network_state() -> list[dict[str, Any]]:
         state = []
         stats = psutil.net_if_stats()
         for name, addresses in psutil.net_if_addrs().items():
@@ -271,7 +273,7 @@ class ActivityTracker:
                 state.append({"interface": name, "addresses": ips})
         return sorted(state, key=lambda item: item["interface"].lower())
 
-    def _process_fields(self, info):
+    def _process_fields(self, info: ProcessInfo) -> dict[str, Any]:
         fields = {
             "pid": info.pid,
             "ppid": info.ppid,
@@ -288,7 +290,7 @@ class ActivityTracker:
                 pass
         return fields
 
-    def _poll_process_changes(self, known):
+    def _poll_process_changes(self, known: dict[int, ProcessInfo]) -> dict[int, ProcessInfo]:
         current = self._processes(known)
         for pid, info in current.items():
             old = known.get(pid)
@@ -303,7 +305,7 @@ class ActivityTracker:
                 self.recorder.emit("process_exit", **fields)
         return current
 
-    def _poll_foreground(self, known, foreground_signature, last_foreground, last_heartbeat):
+    def _poll_foreground(self, known: dict[int, ProcessInfo], foreground_signature: tuple[Any, ...] | None, last_foreground: dict[str, Any] | None, last_heartbeat: float) -> tuple[tuple[Any, ...] | None, dict[str, Any] | None, float]:
         foreground = self._foreground(known)
         signature = (
             foreground.get("hwnd"),
@@ -326,7 +328,7 @@ class ActivityTracker:
                 LOG.debug("Foreground change callback failed: %s", exc)
         return foreground_signature, last_foreground, last_heartbeat
 
-    def _poll_network_state(self, network_state):
+    def _poll_network_state(self, network_state: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
         current_network = self._network_state()
         if network_state is None:
             self.recorder.emit("network_snapshot", interfaces=current_network)
@@ -334,16 +336,53 @@ class ActivityTracker:
             self.recorder.emit("network_change", before=network_state, after=current_network)
         return current_network
 
-    def run(self):
-        known = {}
+    def _poll_idle_state(self, was_idle: bool, last_foreground: dict[str, Any] | None) -> tuple[float | None, bool]:
+        idle_seconds = self._idle_seconds()
+        is_idle = idle_seconds is not None and idle_seconds >= self.idle_threshold_seconds
+        if is_idle and not was_idle:
+            self.recorder.emit("idle_start", idle_seconds=idle_seconds, foreground=last_foreground)
+        elif was_idle and not is_idle:
+            self.recorder.emit("idle_end", idle_seconds=idle_seconds)
+        return idle_seconds, is_idle
+
+    def _run_loop(self) -> None:
+        known = self._processes()
+        last_process_poll = time.monotonic()
         foreground_signature = None
         last_foreground = None
         last_heartbeat = 0.0
         last_network_poll = 0.0
-        last_process_poll = 0.0
         network_state = None
         was_idle = False
 
+        if self.record_existing_processes:
+            for info in sorted(known.values(), key=lambda item: item.pid):
+                self.recorder.emit("process_existing", **self._process_fields(info))
+
+        while not self.stop_event.is_set():
+            loop_started = time.monotonic()
+            if loop_started - last_process_poll >= self.process_poll_seconds:
+                known = self._poll_process_changes(known)
+                last_process_poll = loop_started
+
+            foreground_signature, last_foreground, last_heartbeat = self._poll_foreground(
+                known, foreground_signature, last_foreground, last_heartbeat
+            )
+            idle_seconds, was_idle = self._poll_idle_state(was_idle, last_foreground)
+
+            now_monotonic = time.monotonic()
+            if now_monotonic - last_heartbeat >= self.heartbeat_seconds:
+                self.recorder.emit("heartbeat", idle_seconds=idle_seconds, foreground=last_foreground)
+                last_heartbeat = now_monotonic
+
+            if now_monotonic - last_network_poll >= self.network_poll_seconds:
+                network_state = self._poll_network_state(network_state)
+                last_network_poll = now_monotonic
+
+            elapsed = time.monotonic() - loop_started
+            self.stop_event.wait(max(0.05, self.poll_seconds - elapsed))
+
+    def run(self) -> None:
         self.recorder.emit(
             "tracker_start",
             schema=SCHEMA_VERSION,
@@ -351,43 +390,8 @@ class ActivityTracker:
             tracker_pid=os.getpid(),
             timezone=datetime.now().astimezone().tzname(),
         )
-
         try:
-            known = self._processes()
-            last_process_poll = time.monotonic()
-            if self.record_existing_processes:
-                for info in sorted(known.values(), key=lambda item: item.pid):
-                    self.recorder.emit("process_existing", **self._process_fields(info))
-
-            while not self.stop_event.is_set():
-                loop_started = time.monotonic()
-                if loop_started - last_process_poll >= self.process_poll_seconds:
-                    known = self._poll_process_changes(known)
-                    last_process_poll = loop_started
-
-                foreground_signature, last_foreground, last_heartbeat = self._poll_foreground(
-                    known, foreground_signature, last_foreground, last_heartbeat
-                )
-
-                idle_seconds = self._idle_seconds()
-                is_idle = idle_seconds is not None and idle_seconds >= self.idle_threshold_seconds
-                if is_idle and not was_idle:
-                    self.recorder.emit("idle_start", idle_seconds=idle_seconds, foreground=last_foreground)
-                elif was_idle and not is_idle:
-                    self.recorder.emit("idle_end", idle_seconds=idle_seconds)
-                was_idle = is_idle
-
-                now_monotonic = time.monotonic()
-                if now_monotonic - last_heartbeat >= self.heartbeat_seconds:
-                    self.recorder.emit("heartbeat", idle_seconds=idle_seconds, foreground=last_foreground)
-                    last_heartbeat = now_monotonic
-
-                if now_monotonic - last_network_poll >= self.network_poll_seconds:
-                    network_state = self._poll_network_state(network_state)
-                    last_network_poll = now_monotonic
-
-                elapsed = time.monotonic() - loop_started
-                self.stop_event.wait(max(0.05, self.poll_seconds - elapsed))
+            self._run_loop()
         except Exception as error:
             self.recorder.emit("tracker_error", error_type=type(error).__name__, error=str(error))
         finally:

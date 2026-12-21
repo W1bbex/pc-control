@@ -275,94 +275,61 @@ class AntigravityService:
         eligible.sort(key=lambda item: item[0], reverse=True)
         return eligible[0][1]
 
-    def switch_account(
-        self,
-        account_id_or_email: str,
-        target: str | None = None,
-        *,
-        restart_ide: bool = True,
-    ) -> dict[str, Any]:
-        """Switch active account cleanly on the selected client target."""
-        accounts = self.worker.reload_from_db()
-        if not accounts:
-            raise FileNotFoundError(
-                f"No usable accounts found in {self._db_path or get_default_accounts_db_path()}"
-            )
-
-        detected = self._detect_clients(accounts)
+    def _select_switch_account(self, accounts: list[AccountRecord], detected: dict[str, str | None], account_id_or_email: str) -> AccountRecord:
         ref = str(account_id_or_email or "").strip()
-        selected: AccountRecord | None
         if ref.lower() in ("", "auto", "best"):
             selected = self._best_account(accounts, detected)
             if selected is None:
                 raise RuntimeError("No eligible non-restricted account with remaining quota found")
-        else:
-            ref_low = ref.lower()
-            selected = next(
-                (a for a in accounts if a.id == ref or a.email.lower() == ref_low),
-                None,
-            )
-            if selected is None:
-                raise ValueError(f"Account '{account_id_or_email}' not found")
+            return selected
+        ref_low = ref.lower()
+        selected = next((a for a in accounts if a.id == ref or a.email.lower() == ref_low), None)
+        if selected is None:
+            raise ValueError(f"Account '{account_id_or_email}' not found")
+        return selected
 
-        eff_target: SwitchTarget
+    def _resolve_switch_target(self, target: str | None) -> SwitchTarget:
         if isinstance(target, str) and target.strip().lower() in _VALID_TARGETS:
-            eff_target = target.strip().lower()  # type: ignore[assignment]
-        elif self._settings.default_target in _VALID_TARGETS:
-            eff_target = self._settings.default_target
-        else:
-            eff_target = "all"
+            return target.strip().lower()  # type: ignore[return-value]
+        return self._settings.default_target if self._settings.default_target in _VALID_TARGETS else "all"
 
+    def switch_account(
+        self, account_id_or_email: str, target: str | None = None, *, restart_ide: bool = True,
+    ) -> dict[str, Any]:
+        """Switch active account cleanly on the selected client target."""
+        accounts = self.worker.reload_from_db()
+        if not accounts:
+            raise FileNotFoundError(f"No usable accounts found in {self._db_path or get_default_accounts_db_path()}")
+        selected = self._select_switch_account(accounts, self._detect_clients(accounts), account_id_or_email)
+        eff_target = self._resolve_switch_target(target)
         blocking = find_blocking_processes(eff_target)
-        restarted_ide = False
-        launch_error = None
+        restarted_ide, launch_error = False, None
         if eff_target in ("ide", "all"):
             if blocking:
                 if not self._settings.auto_close_clients:
-                    running = ", ".join(blocking)
                     raise RuntimeError(
-                        f"Cannot switch {TARGET_LABELS[eff_target]} while {running} is running; "
+                        f"Cannot switch {TARGET_LABELS[eff_target]} while {', '.join(blocking)} is running; "
                         "enable 'auto_close_clients' or close the client first"
                     )
                 stop_target_processes("ide")
             hot_swapped = eff_target == "all" and not blocking
         else:
             hot_swapped = True
-
         updated, warning_msg = writer_switch_account(
-            selected,
-            eff_target,
-            home=self._home,
-            appdata=self._appdata,
-            write_cred=self._write_cred,
-            read_snapshot=self._read_snapshot,
-            restore_snapshot=self._restore_snapshot,
+            selected, eff_target, home=self._home, appdata=self._appdata,
+            write_cred=self._write_cred, read_snapshot=self._read_snapshot, restore_snapshot=self._restore_snapshot,
         )
-
-        # Update worker cache with possibly refreshed token
-        current_list = self.worker.get_accounts()
-        self.worker.set_accounts(
-            [updated if a.email.lower() == updated.email.lower() else a for a in current_list]
-        )
-
+        self.worker.set_accounts([updated if a.email.lower() == updated.email.lower() else a for a in self.worker.get_accounts()])
         if restart_ide and blocking and eff_target in ("ide", "all"):
             try:
                 restarted_ide = bool(self.launch_ide())
             except Exception as exc:
                 launch_error = str(exc)
                 LOG.error("Account switched, but failed to relaunch Antigravity IDE: %s", exc)
-
         result: dict[str, Any] = {
-            "success": True,
-            "account_id": updated.id,
-            "email": updated.email,
-            "name": updated.name,
-            "target": eff_target,
-            "target_label": TARGET_LABELS[eff_target],
-            "restarted_ide": restarted_ide,
-            "hot_swapped": hot_swapped,
-            "warning": warning_msg or "",
-            "overview": self.get_overview(refresh_live=False),
+            "success": True, "account_id": updated.id, "email": updated.email, "name": updated.name,
+            "target": eff_target, "target_label": TARGET_LABELS[eff_target], "restarted_ide": restarted_ide,
+            "hot_swapped": hot_swapped, "warning": warning_msg or "", "overview": self.get_overview(refresh_live=False),
         }
         if launch_error:
             result["launch_error"] = launch_error

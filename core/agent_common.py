@@ -10,7 +10,9 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from ctypes import wintypes
+from typing import Any
 
 import certifi
 import paho.mqtt.client as mqtt
@@ -21,7 +23,7 @@ from core.process_utils import run_shell_command
 LOG = logging.getLogger("pc-control-agent.common")
 
 
-def stop_mqtt_client_safely(client) -> None:
+def stop_mqtt_client_safely(client: Any) -> None:
     """Stop loop and disconnect an existing paho-mqtt client without raising."""
     if not client:
         return
@@ -41,13 +43,13 @@ def build_paho_mqtt_client(
     client_id: str,
     will_topic: str,
     will_payload: str,
-    on_connect,
-    on_disconnect,
-    on_message,
-    default_client_cls=mqtt.Client,
-    fallback_client_cls=None,
-    old_client=None,
-):
+    on_connect: Any,
+    on_disconnect: Any,
+    on_message: Any,
+    default_client_cls: Any = mqtt.Client,
+    fallback_client_cls: Any = None,
+    old_client: Any = None,
+) -> Any:
     """Create and configure a TLS-enabled paho-mqtt client with optional fallback IP."""
     stop_mqtt_client_safely(old_client)
     fallback_ip = mqtt_cfg.get("fallback_ip")
@@ -77,12 +79,12 @@ def build_paho_mqtt_client(
 
 
 def ensure_mqtt_thread(
-    agent,
+    agent: Any,
     *,
-    setup_fn,
-    connect_fn,
+    setup_fn: Callable[[], Any],
+    connect_fn: Callable[..., Any],
     label: str,
-    log=LOG,
+    log: logging.Logger = LOG,
     retry_interval: float = 10.0,
     timeout_per_attempt: int = 5,
 ) -> None:
@@ -111,11 +113,11 @@ def ensure_mqtt_thread(
 
 
 def _parse_command_envelope(
-    command,
+    command: Any,
     *,
-    acknowledge,
+    acknowledge: Callable[..., Any],
     max_id_len: int,
-    log,
+    log: logging.Logger,
     label: str,
 ) -> tuple[str, str, dict, int] | None:
     if not isinstance(command, dict):
@@ -149,16 +151,16 @@ def _parse_command_envelope(
 
 
 def parse_and_validate_command(
-    command,
+    command: Any,
     *,
     topic: str,
-    acknowledge,
-    remember_command,
+    acknowledge: Callable[..., Any],
+    remember_command: Callable[[str], bool],
     max_id_len: int = 80,
-    log=LOG,
+    log: logging.Logger = LOG,
     label: str = "command",
     return_expires: bool = False,
-):
+) -> tuple[str, str, dict] | tuple[str, str, dict, int] | None:
     """Validate envelope, expiry, args schema, and idempotency for incoming MQTT commands.
 
     Returns ``(command_id, action, args)`` (or 4-tuple with ``expires`` when
@@ -203,7 +205,7 @@ _PENDING_SEM_INIT_LOCK = threading.Lock()
 
 
 def get_bounded_pending_semaphore(
-    owner,
+    owner: Any,
     capacity: int,
     attr_name: str = "_action_pending_sem",
 ) -> threading.BoundedSemaphore:
@@ -219,16 +221,16 @@ def get_bounded_pending_semaphore(
 
 
 def submit_command_with_deadline(
-    executor,
-    execute_fn,
+    executor: Any,
+    execute_fn: Callable[..., Any],
     command_id: str,
     action: str,
     args: dict,
     expires: int | float,
     *,
-    acknowledge,
+    acknowledge: Callable[..., Any],
     pending_sem: threading.BoundedSemaphore | None = None,
-    log=LOG,
+    log: logging.Logger = LOG,
     label: str = "action",
 ) -> bool:
     """Enqueue an action only when capacity permits and drop it if TTL expires while queued."""
@@ -237,7 +239,7 @@ def submit_command_with_deadline(
         acknowledge(command_id, "busy", {"error": "action_queue_full"})
         return False
 
-    def _run():
+    def _run() -> None:
         try:
             if time.time() > expires:
                 log.warning("Dropping queued %s id=%s: expired while waiting in executor", label, command_id)
@@ -297,7 +299,7 @@ def suspend_windows_system() -> bool:
     return bool(powrprof.SetSuspendState(False, False, False))
 
 
-def _decode_process_output(raw) -> str:
+def _decode_process_output(raw: Any) -> str:
     """Decode subprocess stdout/stderr across UTF-8 and Windows OEM codepages."""
     if raw is None:
         return ""
@@ -314,7 +316,7 @@ def _decode_process_output(raw) -> str:
     return data.decode("utf-8", errors="replace").strip()
 
 
-def _wait_shutdown_process(proc, *, use_pipes: bool, timeout: float) -> tuple[int | None, str, str]:
+def _wait_shutdown_process(proc: Any, *, use_pipes: bool, timeout: float) -> tuple[int | None, str, str]:
     if use_pipes:
         out, err = proc.communicate(timeout=timeout)
         return getattr(proc, "returncode", None), _decode_process_output(out), _decode_process_output(err)
@@ -331,7 +333,7 @@ def _wait_shutdown_process(proc, *, use_pipes: bool, timeout: float) -> tuple[in
     return rc, "", ""
 
 
-def _reap_timed_out_process(proc, *, use_pipes: bool) -> None:
+def _reap_timed_out_process(proc: Any, *, use_pipes: bool) -> None:
     kill_fn = getattr(proc, "kill", None)
     if callable(kill_fn):
         try:
@@ -352,16 +354,16 @@ def _execute_windows_shutdown_command(
     flag: str,
     comment: str,
     *,
-    popen_fn,
-    pre_suspend_cb,
-    acknowledge,
+    popen_fn: Any,
+    pre_suspend_cb: Callable[..., Any],
+    acknowledge: Callable[..., Any],
     timeout: float = 5.0,
 ) -> bool:
     """Run shutdown.exe /s or /r, verify exit code within timeout, then ACK."""
     cmd = ["shutdown.exe", flag, "/t", "5", "/c", comment]
     use_pipes = isinstance(popen_fn, type) and issubclass(popen_fn, subprocess.Popen)
     if use_pipes:
-        kwargs = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
+        kwargs: dict[str, Any] = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
         no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         if no_window:
             kwargs["creationflags"] = no_window
@@ -401,17 +403,17 @@ def execute_common_agent_action(
     action: str,
     args: dict,
     *,
-    acknowledge,
-    pre_suspend_cb,
-    kill_process_fn,
-    kill_pid_fn,
-    restart_service_fn,
+    acknowledge: Callable[..., Any],
+    pre_suspend_cb: Callable[..., Any],
+    kill_process_fn: Callable[..., Any],
+    kill_pid_fn: Callable[..., Any],
+    restart_service_fn: Callable[..., Any],
     default_cwd: str,
     shutdown_comment: str = "PC CONTROL: remote system shutdown",
     restart_comment: str = "PC CONTROL: remote system restart",
-    popen_fn=subprocess.Popen,
-    sleep_fn=time.sleep,
-    suspend_fn=suspend_windows_system,
+    popen_fn: Any = subprocess.Popen,
+    sleep_fn: Callable[[float], Any] = time.sleep,
+    suspend_fn: Callable[[], bool] = suspend_windows_system,
 ) -> bool:
     """Handle power, process, service, and shell actions shared between desktop and system agents."""
     if action == "shutdown":

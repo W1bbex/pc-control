@@ -129,6 +129,29 @@ if _IS_WINDOWS and user32 is not None and gdi32 is not None and shell32 is not N
     gdi32.GetObjectW.restype = ctypes.c_int
 
 
+def _resolve_icon_bitmap_size(icon_info: Any, fallback_size: int | None) -> tuple[int, int]:
+    width = fallback_size or 256
+    height = fallback_size or 256
+    bm = BITMAP()
+    target_bmp = icon_info.hbmColor or icon_info.hbmMask
+    if target_bmp and gdi32.GetObjectW(target_bmp, ctypes.sizeof(bm), ctypes.byref(bm)):
+        if bm.bmWidth > 0 and bm.bmHeight > 0:
+            width = int(bm.bmWidth)
+            height = max(1, int(bm.bmHeight if icon_info.hbmColor else bm.bmHeight // 2))
+    return width, height
+
+
+def _release_icon_resources(mem_dc: Any, hdc: Any, icon_info: Any) -> None:
+    if mem_dc:
+        gdi32.DeleteDC(mem_dc)
+    if hdc:
+        user32.ReleaseDC(0, hdc)
+    if icon_info.hbmColor:
+        gdi32.DeleteObject(icon_info.hbmColor)
+    if icon_info.hbmMask:
+        gdi32.DeleteObject(icon_info.hbmMask)
+
+
 def _hicon_to_image(hicon: Any, size: int | None = None) -> Any:
     """Converts a Win32 HICON to a PIL Image preserving alpha.
     Auto-detects actual bitmap dimensions via GetObjectW to support High DPI screens."""
@@ -145,13 +168,7 @@ def _hicon_to_image(hicon: Any, size: int | None = None) -> Any:
     width = size or 256
     height = size or 256
     try:
-        bm = BITMAP()
-        target_bmp = icon_info.hbmColor or icon_info.hbmMask
-        if target_bmp and gdi32.GetObjectW(target_bmp, ctypes.sizeof(bm), ctypes.byref(bm)):
-            if bm.bmWidth > 0 and bm.bmHeight > 0:
-                width = int(bm.bmWidth)
-                height = max(1, int(bm.bmHeight if icon_info.hbmColor else bm.bmHeight // 2))
-
+        width, height = _resolve_icon_bitmap_size(icon_info, size)
         hdc = user32.GetDC(0)
         mem_dc = gdi32.CreateCompatibleDC(hdc)
 
@@ -167,14 +184,7 @@ def _hicon_to_image(hicon: Any, size: int | None = None) -> Any:
         bmp_to_draw = icon_info.hbmColor or icon_info.hbmMask
         res = gdi32.GetDIBits(mem_dc, bmp_to_draw, 0, height, ctypes.byref(buf), ctypes.byref(bmi), 0)
     finally:
-        if mem_dc:
-            gdi32.DeleteDC(mem_dc)
-        if hdc:
-            user32.ReleaseDC(0, hdc)
-        if icon_info.hbmColor:
-            gdi32.DeleteObject(icon_info.hbmColor)
-        if icon_info.hbmMask:
-            gdi32.DeleteObject(icon_info.hbmMask)
+        _release_icon_resources(mem_dc, hdc, icon_info)
 
     if res == 0 or not buf:
         return None

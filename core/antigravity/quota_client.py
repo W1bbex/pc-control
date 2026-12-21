@@ -1,14 +1,13 @@
 from __future__ import annotations
 
-import json
 import logging
 import time
 import urllib.error
 import urllib.request
-import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import replace
+from typing import Any
 
 from core.antigravity.models import AccountRecord, QuotaBucket, QuotaSummary
 from core.antigravity.oauth_refresh import is_token_expired, refresh_access_token
@@ -34,6 +33,12 @@ from core.antigravity.quota_view import (
     pick_warmup_word,
     summarize_account_quotas,
 )
+from core.antigravity.warmup_client import (
+    CONTENT_USER_AGENT,
+    INTERNAL_GENERATE_BASES,
+)
+from core.antigravity.warmup_client import post_json as _post_json
+from core.antigravity.warmup_client import send_warmup_ping as _send_warmup_ping_impl
 
 LOG = logging.getLogger("pc-control-agent.antigravity.quota")
 
@@ -50,14 +55,9 @@ QUOTA_SUMMARY_URLS = (
     "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
     "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:retrieveUserQuotaSummary",
 )
-INTERNAL_GENERATE_BASES = (
-    "https://daily-cloudcode-pa.googleapis.com/v1internal",
-    "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal",
-)
 
 CLI_USER_AGENT = "antigravity/cli/2.41.1 windows/amd64"
 HUB_QUOTA_USER_AGENT = "antigravity/hub/2.26.0 (aidev_client; os_type=windows; arch=amd64)"
-CONTENT_USER_AGENT = "antigravity/hub/2.17.0 (aidev_client; os_type=windows; arch=amd64; cl=986210228)"
 
 __all__ = [
     "CLI_USER_AGENT",
@@ -90,39 +90,6 @@ __all__ = [
     "send_warmup_ping",
     "summarize_account_quotas",
 ]
-
-
-def _post_json(
-    url: str,
-    access_token: str,
-    body: dict,
-    user_agent: str,
-    timeout: float = 15.0,
-    opener=urllib.request.urlopen,
-    stream: bool = False,
-) -> tuple[int, dict | str]:
-    raw_body = json.dumps(body).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=raw_body,
-        headers={
-            "Authorization": f"Bearer {access_token}",
-            "User-Agent": user_agent,
-            "Content-Type": "application/json",
-        },
-        method="POST",
-    )
-    try:
-        with opener(req, timeout=timeout) as resp:
-            status = getattr(resp, "status", 200)
-            if stream:
-                chunk = resp.read(256)
-                return status, chunk.decode("utf-8", errors="replace")
-            raw = resp.read().decode("utf-8", errors="replace")
-            return status, json.loads(raw) if raw.strip() else {}
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace") if exc.fp else str(exc)
-        return exc.code, detail
 
 
 def _tier_text_fields(tier_obj: dict) -> tuple[str, str, str, str]:
@@ -168,7 +135,7 @@ def _extract_tier(load_data: dict) -> str:
 def fetch_project_context(
     access_token: str,
     timeout: float = 15.0,
-    opener=urllib.request.urlopen,
+    opener: Callable[..., Any] = urllib.request.urlopen,
 ) -> tuple[str | None, str]:
     body = {"metadata": {"ideType": "ANTIGRAVITY"}}
     project_id: str | None = None
@@ -255,7 +222,7 @@ def _fetch_models_from_endpoint(
     payload_body: dict,
     *,
     timeout: float,
-    opener,
+    opener: Callable[..., Any],
 ) -> tuple[dict[str, dict] | None, bool, Exception | None]:
     current_body = dict(payload_body)
     last_error: Exception | None = None
@@ -286,7 +253,7 @@ def _fetch_models_map(
     payload_body: dict,
     *,
     timeout: float,
-    opener,
+    opener: Callable[..., Any],
 ) -> tuple[dict[str, dict] | None, bool, Exception | None]:
     last_error: Exception | None = None
     for url in FETCH_MODELS_URLS:
@@ -306,7 +273,7 @@ def _fetch_buckets_from_endpoint(
     payload_body: dict,
     *,
     timeout: float,
-    opener,
+    opener: Callable[..., Any],
 ) -> tuple[QuotaBucket, ...]:
     current_body = dict(payload_body)
     for _attempt in range(2):
@@ -336,7 +303,7 @@ def _fetch_quota_buckets(
     payload_body: dict,
     *,
     timeout: float,
-    opener,
+    opener: Callable[..., Any],
 ) -> tuple[QuotaBucket, ...]:
     for url in QUOTA_SUMMARY_URLS:
         buckets = _fetch_buckets_from_endpoint(
@@ -350,7 +317,7 @@ def _fetch_quota_buckets(
 def _fetch_quota_once(
     account: AccountRecord,
     timeout: float = 15.0,
-    opener=urllib.request.urlopen,
+    opener: Callable[..., Any] = urllib.request.urlopen,
 ) -> tuple[AccountRecord, QuotaSummary]:
     token = account.token
     project_id = token.project_id
@@ -391,7 +358,7 @@ def fetch_account_quota(
     *,
     timeout: float = 15.0,
     refresher: Callable = refresh_access_token,
-    opener=urllib.request.urlopen,
+    opener: Callable[..., Any] = urllib.request.urlopen,
 ) -> tuple[AccountRecord, QuotaSummary]:
     """Fetch live model quotas and 5h/weekly summary buckets for one account."""
     current = account
@@ -441,7 +408,7 @@ def refresh_all_quotas(
     max_workers: int = 5,
     timeout: float = 15.0,
     refresher: Callable = refresh_access_token,
-    opener=urllib.request.urlopen,
+    opener: Callable[..., Any] = urllib.request.urlopen,
     persist_cache: bool = True,
 ) -> tuple[list[AccountRecord], dict[str, str]]:
     """Fetch live quotas for all accounts concurrently without touching cloud_accounts.db."""
@@ -472,65 +439,6 @@ def refresh_all_quotas(
     return updated, errors
 
 
-def _build_warmup_request_body(chosen_model: str, word: str, project_id: str | None) -> dict:
-    body: dict = {
-        "requestId": f"agent/{int(time.time() * 1000)}/{uuid.uuid4().hex[:8]}",
-        "model": chosen_model,
-        "userAgent": "antigravity",
-        "requestType": "agent",
-        "enabledCreditTypes": ["GOOGLE_ONE_AI"],
-        "request": {
-            "generationConfig": {
-                "temperature": 0,
-                "topK": 40,
-                "topP": 1,
-                "maxOutputTokens": 16,
-            },
-            "contents": [{"role": "user", "parts": [{"text": word}]}],
-        },
-    }
-    if project_id:
-        body["project"] = project_id
-    return body
-
-
-def _try_warmup_endpoint(
-    url: str,
-    is_stream: bool,
-    current: AccountRecord,
-    body: dict,
-    *,
-    timeout: float,
-    refresher: Callable,
-    opener,
-) -> tuple[AccountRecord, int | None, str]:
-    try:
-        status, detail = _post_json(
-            url,
-            current.token.access_token,
-            body,
-            CONTENT_USER_AGENT,
-            timeout=timeout,
-            opener=opener,
-            stream=is_stream,
-        )
-    except urllib.error.URLError as exc:
-        return current, None, f"Network error: {exc.reason}"
-
-    if status == 401 and current.token.refresh_token:
-        current = replace(current, token=refresher(current.token))
-        status, detail = _post_json(
-            url,
-            current.token.access_token,
-            body,
-            CONTENT_USER_AGENT,
-            timeout=timeout,
-            opener=opener,
-            stream=is_stream,
-        )
-    return current, status, f"HTTP {status}: {str(detail)[:160]}"
-
-
 def send_warmup_ping(
     account: AccountRecord,
     *,
@@ -538,52 +446,10 @@ def send_warmup_ping(
     prompt_word: str | None = None,
     timeout: float = 25.0,
     refresher: Callable = refresh_access_token,
-    opener=urllib.request.urlopen,
+    opener: Callable[..., Any] = urllib.request.urlopen,
 ) -> dict:
     """Send a minimal v1internal generation request to trigger the account's quota timer."""
-    current = account
-    if is_token_expired(current.token) and current.token.refresh_token:
-        current = replace(current, token=refresher(current.token))
-
-    project_id = current.token.project_id
-    if not project_id:
-        try:
-            project_id, _ = fetch_project_context(
-                current.token.access_token, timeout=timeout, opener=opener
-            )
-            if project_id:
-                current = replace(current, token=replace(current.token, project_id=project_id))
-        except Exception as exc:
-            LOG.debug("Warmup project context lookup failed for %s: %s", current.email, exc)
-
-    chosen_model = model or pick_warmup_model(current)
-    word = prompt_word if prompt_word is not None else pick_warmup_word()
-    body = _build_warmup_request_body(chosen_model, word, project_id)
-
-    last_err = "Warmup request failed"
-    for base in INTERNAL_GENERATE_BASES:
-        for suffix, is_stream in ((":streamGenerateContent?alt=sse", True), (":generateContent", False)):
-            current, status, msg = _try_warmup_endpoint(
-                f"{base}{suffix}",
-                is_stream,
-                current,
-                body,
-                timeout=timeout,
-                refresher=refresher,
-                opener=opener,
-            )
-            if status is None:
-                last_err = msg
-                continue
-            if 200 <= status < 300:
-                return {
-                    "account": current,
-                    "email": current.email,
-                    "model": chosen_model,
-                    "prompt": word,
-                    "status": status,
-                }
-            last_err = msg
-            if status in (401, 403, 429):
-                raise RuntimeError(last_err)
-    raise RuntimeError(last_err)
+    return _send_warmup_ping_impl(
+        account, model=model, prompt_word=prompt_word, timeout=timeout,
+        refresher=refresher, opener=opener, fetch_project_context_fn=fetch_project_context,
+    )

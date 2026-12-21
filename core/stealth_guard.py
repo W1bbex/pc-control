@@ -7,18 +7,13 @@ via secret hotkey (or remote unlock via Telegram bot).
 
 from __future__ import annotations
 
-import argparse
 import ctypes
-import json
 import logging
-import signal
-import socket
 import subprocess
 import sys
 import threading
 import time
 from ctypes import wintypes
-from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +29,13 @@ from core.stealth_hotkeys import (
     parse_hotkey,
     parse_hotkey_sequence,
     vk_matches,
+)
+from core.stealth_process import (
+    check_network_connectivity,
+    read_last_exit_reason,
+    run_network_probe_loop,
+    run_stealth_main,
+    stop_overlay_process,
 )
 from core.stealth_win32 import (
     KBDLLHOOKSTRUCT,
@@ -92,27 +94,6 @@ __all__ = [
     "parse_hotkey_sequence",
     "vk_matches",
 ]
-
-
-def check_network_connectivity(timeout: float = 2.0) -> bool:
-    """Check whether network is reachable via socket probe."""
-    probes = (("1.1.1.1", 443), ("8.8.8.8", 443), ("77.88.8.8", 443))
-    for host, port in probes:
-        sock = None
-        try:
-            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            sock.settimeout(timeout)
-            sock.connect((host, port))
-            return True
-        except OSError:
-            continue
-        finally:
-            if sock is not None:
-                try:
-                    sock.close()
-                except OSError as exc:
-                    LOG.debug("Socket close failed: %s", exc)
-    return False
 
 
 class StealthOverlay:
@@ -252,33 +233,7 @@ class StealthOverlay:
 
     def _network_probe_loop(self) -> None:
         """Background probe loop to detect prolonged offline status."""
-        while not self._stopped.is_set():
-            if self.offline_timeout_seconds > 0:
-                online = check_network_connectivity(timeout=2.0)
-                now = time.time()
-                if not online:
-                    if self._offline_start_time is None:
-                        self._offline_start_time = now
-                        LOG.warning(
-                            "StealthOverlay: Network offline detected. Emergency watchdog started (%ds timeout)",
-                            int(self.offline_timeout_seconds),
-                        )
-                    elif now - self._offline_start_time >= self.offline_timeout_seconds:
-                        elapsed = now - self._offline_start_time
-                        LOG.warning(
-                            "StealthOverlay: Network offline for %.1f minutes. Emergency watchdog triggered: blanking display and exiting.",
-                            elapsed / 60.0,
-                        )
-                        try:
-                            user32.SendMessageTimeoutW(0xFFFF, 0x0112, 0xF170, 2, 0x0002, 1000, None)
-                        except Exception as exc:
-                            LOG.debug("DPMS blank retry skipped: %s", exc)
-                        self.stop(reason="network_offline")
-                        break
-                elif self._offline_start_time is not None:
-                    LOG.info("StealthOverlay: Network connection restored. Resetting watchdog.")
-                    self._offline_start_time = None
-            self._stopped.wait(10.0)
+        run_network_probe_loop(self, user32, LOG)
 
     def run(self) -> None:
         """Initialize hooks, create Tkinter overlay and enter main event loop."""
@@ -465,6 +420,8 @@ class StealthManager:
                 self._process = None
                 return False
 
+    _stop_overlay_process = staticmethod(stop_overlay_process)
+
     def deactivate(self) -> bool:
         """Gracefully stop the background stealth overlay process."""
         with self._lock:
@@ -472,28 +429,7 @@ class StealthManager:
             self._process = None
 
         if proc is not None and proc.poll() is None:
-            try:
-                if proc.stdin:
-                    try:
-                        proc.stdin.write(b"stop\n")
-                        proc.stdin.flush()
-                    except OSError as exc:
-                        LOG.debug("Stealth stdin stop write skipped: %s", exc)
-                    try:
-                        proc.stdin.close()
-                    except OSError as exc:
-                        LOG.debug("Stealth stdin close skipped: %s", exc)
-                proc.wait(timeout=2.0)
-            except Exception:
-                try:
-                    proc.terminate()
-                    proc.wait(timeout=1.0)
-                except Exception:
-                    try:
-                        proc.kill()
-                        proc.wait(timeout=1.0)
-                    except Exception as exc:
-                        LOG.debug("Stealth process force kill failed: %s", exc)
+            self._stop_overlay_process(proc)
 
         if sys.platform == "win32":
             try:
@@ -534,49 +470,11 @@ class StealthManager:
 
     def get_last_exit_reason(self) -> str:
         """Read persistent exit reason recorded by stealth overlay process."""
-        try:
-            if EXIT_REASON_FILE.exists():
-                data = json.loads(EXIT_REASON_FILE.read_text(encoding="utf-8"))
-                ts = float(data.get("timestamp", 0))
-                if time.time() - ts < 60.0:
-                    return data.get("reason", "local_hotkey")
-        except Exception as err:
-            LOG.debug("Error reading stealth exit reason: %s", err)
-        return "local_hotkey"
+        return read_last_exit_reason(EXIT_REASON_FILE)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Stealth Blackout Guard")
-    parser.add_argument("--hotkey", default="Ctrl+Alt+Shift+Escape", help="Secret exit hotkey")
-    parser.add_argument("--timeout", type=float, default=14400.0, help="Watchdog timeout in seconds")
-    parser.add_argument("--offline-timeout", type=float, default=600.0, help="Offline network emergency timeout in seconds")
-    args = parser.parse_args()
-
-    log_format = "%(asctime)s [%(levelname)s] %(message)s"
-    logging.basicConfig(level=logging.INFO, format=log_format)
-    try:
-        LOG_DIR.mkdir(parents=True, exist_ok=True)
-        file_handler = RotatingFileHandler(
-            LOG_DIR / "stealth-guard.log", maxBytes=10 * 1024 * 1024, backupCount=5, encoding="utf-8"
-        )
-    except OSError:
-        LOG.exception("Failed to open stealth guard log file")
-    else:
-        file_handler.setFormatter(logging.Formatter(log_format))
-        LOG.addHandler(file_handler)
-
-    overlay = StealthOverlay(
-        hotkey=args.hotkey,
-        timeout_seconds=args.timeout,
-        offline_timeout_seconds=args.offline_timeout,
-    )
-
-    def sig_handler(signum: int, frame: Any) -> None:
-        overlay.stop(reason="signal")
-
-    signal.signal(signal.SIGINT, sig_handler)
-    signal.signal(signal.SIGTERM, sig_handler)
-    overlay.run()
+    run_stealth_main(StealthOverlay, LOG_DIR, LOG)
 
 
 if __name__ == "__main__":

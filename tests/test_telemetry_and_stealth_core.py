@@ -97,7 +97,7 @@ def test_stealth_overlay_stdin_network_watchdog_and_exit_reason(tmp_path: Path, 
     ov._stopped.clear()
     ov._offline_start_time = time.time() - 60.0
     with (
-        patch("core.stealth_guard.check_network_connectivity", return_value=False),
+        patch("core.stealth_process.check_network_connectivity", return_value=False),
         patch("core.stealth_guard.user32", create=True) as fake_u32,
         patch.object(ov, "stop") as mock_net_stop,
     ):
@@ -110,9 +110,9 @@ def test_stealth_guard_main_wiring(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(stealth_guard, "LOG_DIR", tmp_path)
     fake_ov = MagicMock()
     with (
-        patch("core.stealth_guard.sys.argv", ["stealth_guard", "--timeout", "30", "--offline-timeout", "0"]),
+        patch("sys.argv", ["stealth_guard", "--timeout", "30", "--offline-timeout", "0"]),
         patch("core.stealth_guard.StealthOverlay", return_value=fake_ov),
-        patch("core.stealth_guard.signal.signal"),
+        patch("signal.signal"),
     ):
         stealth_guard.main()
     fake_ov.run.assert_called_once()

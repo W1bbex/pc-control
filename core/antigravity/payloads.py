@@ -5,6 +5,7 @@ import json
 import secrets
 from collections.abc import Sequence
 from datetime import datetime, timezone
+from typing import Any
 
 from core.antigravity.models import AccountRecord, TokenData
 
@@ -133,7 +134,7 @@ def _decode_jwt_email(id_token: str) -> str | None:
     try:
         decoded = base64.urlsafe_b64decode(segment + padding)
         claims = json.loads(decoded.decode("utf-8"))
-    except Exception:
+    except (ValueError, UnicodeDecodeError):
         return None
     if isinstance(claims, dict):
         email = claims.get("email")
@@ -163,6 +164,20 @@ def extract_refresh_token_from_credential_payload(payload: str | None) -> str | 
     return None
 
 
+def _extract_email_from_jwt_fields(parsed: dict[str, Any]) -> str | None:
+    token_obj = parsed.get("token")
+    candidates = (
+        parsed.get("id_token"),
+        token_obj.get("id_token") if isinstance(token_obj, dict) else None,
+    )
+    for candidate in candidates:
+        if isinstance(candidate, str) and candidate.strip():
+            email = _decode_jwt_email(candidate.strip())
+            if email:
+                return email
+    return None
+
+
 def extract_email_from_credential_payload(
     payload: str | None,
     *,
@@ -182,14 +197,9 @@ def extract_email_from_credential_payload(
     if isinstance(direct, str) and direct.strip():
         return direct.strip()
 
-    for candidate in (
-        parsed.get("id_token"),
-        parsed.get("token", {}).get("id_token") if isinstance(parsed.get("token"), dict) else None,
-    ):
-        if isinstance(candidate, str) and candidate.strip():
-            email = _decode_jwt_email(candidate.strip())
-            if email:
-                return email
+    jwt_email = _extract_email_from_jwt_fields(parsed)
+    if jwt_email:
+        return jwt_email
 
     if accounts:
         rt = extract_refresh_token_from_credential_payload(payload)

@@ -14,7 +14,7 @@ EMAIL_DISPLAY_MODES: tuple[str, ...] = ("full", "masked", "name")
 DEFAULT_TARGET_MODES: tuple[str, ...] = ("ask", "ide", "classic", "agy", "all")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AppSettings:
     auto_refresh: bool = True
     refresh_interval_min: int = 5

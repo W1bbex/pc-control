@@ -76,7 +76,7 @@ def load_env_file(path: Path) -> None:
         LOG.warning("Failed reading .env fallback from %s: %s", path, e)
 
 
-@dataclass
+@dataclass(slots=True)
 class _EnvLoadState:
     loaded: bool = False
     lock: threading.Lock = field(default_factory=threading.Lock)

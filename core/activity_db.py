@@ -442,7 +442,7 @@ def merge_live_session_into_timeline(
     return merged[:limit] if limit >= 0 else merged
 
 
-@dataclass
+@dataclass(slots=True)
 class _ActivityDbState:
     db: ActivityDB | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)

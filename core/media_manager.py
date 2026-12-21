@@ -46,7 +46,7 @@ def _resolve_defaults() -> dict[str, Any]:
     return resolve_media_defaults(CONFIG_PATH, overrides=overrides)
 
 
-def __getattr__(name: str):
+def __getattr__(name: str) -> Any:
     mapping = {
         "DEFAULT_TOKEN": "default_token",
         "DEFAULT_USER_ID": "default_user_id",
@@ -71,10 +71,10 @@ class MediaManager:
         self,
         token: str | None = None,
         user_id: int | None = None,
-        on_status_change=None,
+        on_status_change: Any = None,
         yandex_token: str | None = None,
         yandex_uid: int | None = None,
-    ):
+    ) -> None:
         defaults = _resolve_defaults()
         self.token = token if token is not None else defaults["default_token"]
         try:
@@ -117,7 +117,7 @@ class MediaManager:
         self._last_published_time = 0.0
         self._last_published_pos = 0.0
         self._resolve_cache: dict[Any, Any] = {}
-        self._session_manager = None
+        self._session_manager: Any = None
 
         threading.Thread(
             target=self._sync_likes_if_needed,
@@ -130,7 +130,7 @@ class MediaManager:
     def _mount_phys_adapter(session: requests.Session) -> None:
         mount_physical_lan_adapter(session)
 
-    def _schedule_coro(self, coro) -> bool:
+    def _schedule_coro(self, coro: Any) -> bool:
         with self._loop_lock:
             loop = self._loop
             if not loop or not loop.is_running():
@@ -143,7 +143,7 @@ class MediaManager:
                 coro.close()
                 return False
 
-    def _request_with_retry(self, method: str, url: str, **kwargs) -> requests.Response:
+    def _request_with_retry(self, method: str, url: str, **kwargs: Any) -> requests.Response:
         return request_with_session_retry(
             self,
             method,
@@ -153,7 +153,7 @@ class MediaManager:
             **kwargs,
         )
 
-    async def _get_manager(self):
+    async def _get_manager(self) -> Any:
         if self._session_manager is None:
             self._session_manager = await wmc.GlobalSystemMediaTransportControlsSessionManager.request_async()
         return self._session_manager
@@ -183,7 +183,7 @@ class MediaManager:
     def _toggle_like(self) -> bool:
         return toggle_like(self)
 
-    def _get_target_session(self, manager):
+    def _get_target_session(self, manager: Any) -> Any:
         try:
             sessions = manager.get_sessions()
             ignored_apps = {"ayugram", "telegram", "discord", "whatsapp", "viber", "skype"}
@@ -304,7 +304,7 @@ class MediaManager:
             self._session_manager = None
             return {"active": False, "error": str(e), "updated_at": time.time()}
 
-    async def _execute_control_async(self, action: str, **kwargs) -> bool:
+    async def _execute_control_async(self, action: str, **kwargs: Any) -> bool:
         try:
             if action == "toggle_like":
                 return await asyncio.to_thread(self._toggle_like)
@@ -314,9 +314,9 @@ class MediaManager:
             LOG.exception("Error executing media control %s: %s", action, e)
             return False
 
-    def execute_command(self, action: str, **kwargs) -> bool:
+    def execute_command(self, action: str, **kwargs: Any) -> bool:
         if action == "toggle_like":
-            async def _run_like():
+            async def _run_like() -> None:
                 try:
                     await asyncio.to_thread(self._toggle_like)
                 except Exception as e:
@@ -331,7 +331,7 @@ class MediaManager:
             t.start()
             return True
 
-        async def _run_command():
+        async def _run_command() -> None:
             try:
                 await self._execute_control_async(action, **kwargs)
             except Exception as e:
@@ -411,7 +411,7 @@ class MediaManager:
         self._stop_event.clear()
         self._stopped = False
 
-        def _target():
+        def _target() -> None:
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
             with self._loop_lock:

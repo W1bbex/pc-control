@@ -11,6 +11,9 @@ from typing import Any
 
 import requests
 
+from core.atomic_files import write_json_atomic
+from core.runtime_config import ensure_env_loaded, get_env
+
 _extract_icon: Callable[..., Any] | None = None
 try:
     from .icon_extractor import extract_app_icon_png as _extract_icon
@@ -21,9 +24,6 @@ except (ImportError, AttributeError, OSError):
         _extract_icon = None
 extract_app_icon_png: Callable[..., Any] | None = _extract_icon
 
-from core.atomic_files import write_json_atomic
-from core.runtime_config import ensure_env_loaded, get_env
-
 LOG = logging.getLogger("app_emoji_manager")
 
 _parent = Path(__file__).resolve().parent
@@ -33,7 +33,7 @@ _data_cache = DATA_DIR / "app_icon_cache.json"
 _root_cache = BASE_DIR / "app_icon_cache.json"
 CACHE_FILE = _data_cache if _data_cache.exists() or not _root_cache.exists() else _root_cache
 
-def _resolve_emoji_defaults():
+def _resolve_emoji_defaults() -> tuple[str, int, str]:
     ensure_env_loaded()
     token = globals().get("DEFAULT_TOKEN")
     if token is None:
@@ -51,7 +51,7 @@ def _resolve_emoji_defaults():
     return token, user_id, pack_name
 
 
-def __getattr__(name: str):
+def __getattr__(name: str) -> Any:
     if name in ("DEFAULT_TOKEN", "DEFAULT_USER_ID", "DEFAULT_PACK_NAME"):
         token, user_id, pack_name = _resolve_emoji_defaults()
         return {
@@ -91,35 +91,35 @@ IGNORED_PROCESSES = {
 
 
 class AppEmojiManager:
-    def __init__(self, token=None, user_id=None, pack_name=None):
+    def __init__(self, token: str | None = None, user_id: int | None = None, pack_name: str | None = None) -> None:
         default_token, default_user_id, default_pack_name = _resolve_emoji_defaults()
         self.token = default_token if token is None else token
         self.user_id = default_user_id if user_id is None else user_id
         self.pack_name = pack_name or default_pack_name
         self.cache = self._load_cache()
-        self.last_notified_exe = None
+        self.last_notified_exe: str | None = None
         self.last_notified_time = 0.0
         self.upload_lock = threading.Lock()
         self._sticker_set_lock = threading.Lock()
-        self._resolved_pack_name = None
-        self._inflight = {}
+        self._resolved_pack_name: str | None = None
+        self._inflight: dict[str, threading.Event] = {}
         self._cache_epoch = 0
 
-    def _get_sticker_set_lock(self):
+    def _get_sticker_set_lock(self) -> threading.Lock:
         lock = getattr(self, "_sticker_set_lock", None)
         if lock is None:
             lock = threading.Lock()
             self._sticker_set_lock = lock
         return lock
 
-    def _get_inflight(self):
+    def _get_inflight(self) -> dict[str, threading.Event]:
         inflight = getattr(self, "_inflight", None)
         if inflight is None:
             inflight = {}
             self._inflight = inflight
         return inflight
 
-    def _resolve_pack_name(self):
+    def _resolve_pack_name(self) -> str:
         if not self._resolved_pack_name:
             if "_by_" in self.pack_name.lower():
                 self._resolved_pack_name = self.pack_name
@@ -131,7 +131,7 @@ class AppEmojiManager:
                 self._resolved_pack_name = f"{self.pack_name}_by_{username.lower()}"
         return self._resolved_pack_name
 
-    def get_cached_emoji_id(self, key: str):
+    def get_cached_emoji_id(self, key: str) -> str | None:
         normalized = (key or "").lower()
         if not normalized:
             return None
@@ -139,7 +139,7 @@ class AppEmojiManager:
             entry = self.cache.get(normalized)
             return entry.get("emoji_id") if isinstance(entry, dict) else None
 
-    def _load_cache(self):
+    def _load_cache(self) -> dict[str, Any]:
         if CACHE_FILE.exists():
             try:
                 with open(CACHE_FILE, encoding="utf-8") as f:
@@ -149,7 +149,7 @@ class AppEmojiManager:
                 LOG.error("Failed to load icon cache: %s", e)
         return {}
 
-    def _save_cache(self):
+    def _save_cache(self) -> None:
         try:
             write_json_atomic(CACHE_FILE, self.cache, indent=2, ensure_ascii=False)
         except Exception as e:
@@ -242,36 +242,37 @@ class AppEmojiManager:
                     self._save_cache()
         return None
 
-    def get_or_create_emoji_id(self, exe_path, exe_name):
+    def _claim_or_get_cached_emoji(self, key: str, exe_path: str) -> tuple[str, str | None, Any, int]:
+        with self.upload_lock:
+            if key in self.cache:
+                entry = self.cache[key]
+                if entry.get("emoji_id"):
+                    return "hit", entry["emoji_id"], None, 0
+                if entry.get("failed_at") and (time.time() - entry["failed_at"] < 60.0):
+                    return "hit", None, None, 0
+            if not exe_path:
+                return "hit", None, None, 0
+
+            inflight = self._get_inflight()
+            if key in inflight:
+                return "wait", None, inflight[key], 0
+            epoch = getattr(self, "_cache_epoch", 0)
+            my_event = threading.Event()
+            inflight[key] = my_event
+            return "claimed", None, my_event, epoch
+
+    def get_or_create_emoji_id(self, exe_path: str, exe_name: str) -> str | None:
         token = getattr(self, "token", None)
         user_id = getattr(self, "user_id", None)
         key = (exe_name or "").lower()
         if not token or not user_id or not key:
             return None
-        wait_event = None
-        my_event = None
-        epoch = 0
 
-        with self.upload_lock:
-            if key in self.cache:
-                entry = self.cache[key]
-                if entry.get("emoji_id"):
-                    return entry["emoji_id"]
-                if entry.get("failed_at") and (time.time() - entry["failed_at"] < 60.0):
-                    return None
-            if not exe_path:
-                return None
-
-            inflight = self._get_inflight()
-            if key in inflight:
-                wait_event = inflight[key]
-            else:
-                epoch = getattr(self, "_cache_epoch", 0)
-                my_event = threading.Event()
-                inflight[key] = my_event
-
-        if wait_event is not None:
-            wait_event.wait(timeout=15.0)
+        state, cached_id, event, epoch = self._claim_or_get_cached_emoji(key, exe_path)
+        if state == "hit":
+            return cached_id
+        if state == "wait":
+            event.wait(timeout=15.0)
             with self.upload_lock:
                 entry = self.cache.get(key)
                 return entry.get("emoji_id") if isinstance(entry, dict) else None
@@ -292,12 +293,11 @@ class AppEmojiManager:
         finally:
             with self.upload_lock:
                 inflight = self._get_inflight()
-                if inflight.get(key) is my_event:
+                if inflight.get(key) is event:
                     inflight.pop(key, None)
-            if my_event is not None:
-                my_event.set()
+            event.set()
 
-    def clear_all_emojis(self):
+    def clear_all_emojis(self) -> None:
         """Wipe local cache and reset state."""
         with self.upload_lock:
             self._cache_epoch = getattr(self, "_cache_epoch", 0) + 1
@@ -306,7 +306,7 @@ class AppEmojiManager:
             self.last_notified_exe = None
             self.last_notified_time = 0.0
 
-    def notify_app_opened(self, exe_path, exe_name, window_title=None):
+    def notify_app_opened(self, exe_path: str, exe_name: str, window_title: str | None = None) -> str | None:
         key = (exe_name or "").lower()
         if not key or key in IGNORED_PROCESSES:
             return None
@@ -326,7 +326,7 @@ class AppEmojiManager:
         return emoji_id
 
 
-def read_cached_emoji_id(emoji_manager, exe_key: str):
+def read_cached_emoji_id(emoji_manager: Any, exe_key: str) -> str | None:
     """Safely read an emoji_id from AppEmojiManager or compatible test mock."""
     if emoji_manager is None or not exe_key:
         return None

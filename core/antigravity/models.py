@@ -16,7 +16,7 @@ TARGET_LABELS: dict[SwitchTarget, str] = {
 MAX_EPOCH_SECONDS = 10_000_000_000
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class QuotaBucket:
     bucket_id: str
     window: str
@@ -27,7 +27,7 @@ class QuotaBucket:
     timer_state: str = ""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class QuotaSummary:
     subscription_tier: str = ""
     is_forbidden: bool = False
@@ -36,7 +36,7 @@ class QuotaSummary:
     fetched_at: int | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TokenData:
     access_token: str
     refresh_token: str
@@ -48,7 +48,7 @@ class TokenData:
     token_type: str = "Bearer"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AccountRecord:
     id: str
     email: str

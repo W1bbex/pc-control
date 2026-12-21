@@ -75,6 +75,35 @@ def _write_item(con: sqlite3.Connection, key: str, value: str) -> None:
         raise RuntimeError(f"Client SQLite write could not be confirmed for key: {key}")
 
 
+def _apply_ide_state_items(con: sqlite3.Connection, account: AccountRecord, oauth_info: bytes) -> None:
+    existing_oauth = _read_item(con, "antigravityUnifiedStateSync.oauthToken")
+    if existing_oauth:
+        updated_blob = replace_unified_topic_entry(
+            base64.b64decode(existing_oauth, validate=True), "oauthTokenInfoSentinelKey", oauth_info,
+        )
+        oauth_value = base64.b64encode(updated_blob).decode("ascii")
+    else:
+        oauth_value = create_unified_state_entry("oauthTokenInfoSentinelKey", oauth_info)
+    _write_item(con, "antigravityUnifiedStateSync.oauthToken", oauth_value)
+    _write_item(con, "antigravityUnifiedStateSync.userStatus", create_unified_state_entry(
+        "userStatusSentinelKey", create_minimal_user_status_payload(account.email),
+    ))
+    project = (account.token.project_id or "").strip()
+    if project:
+        _write_item(con, "antigravityUnifiedStateSync.enterprisePreferences", create_unified_state_entry(
+            "enterpriseGcpProjectId", create_string_value_payload(project),
+        ))
+    else:
+        con.execute("DELETE FROM ItemTable WHERE key = ?", ("antigravityUnifiedStateSync.enterprisePreferences",))
+        if _read_item(con, "antigravityUnifiedStateSync.enterprisePreferences") is not None:
+            raise RuntimeError("Previous account project could not be cleared")
+    auth_json = json.dumps({"name": account.name or account.email, "email": account.email, "apiKey": account.token.access_token}, separators=(",", ":"))
+    _write_item(con, "antigravityAuthStatus", auth_json)
+    _write_item(con, "antigravityOnboarding", "true")
+    for stale_key in ("jetskiStateSync.agentManagerInitState", "google.antigravity"):
+        con.execute("DELETE FROM ItemTable WHERE key = ?", (stale_key,))
+
+
 def write_ide_state_db(db_path: Path, account: AccountRecord) -> None:
     """Back up and update Antigravity IDE state.vscdb with account credentials."""
     target = Path(db_path)
@@ -87,86 +116,25 @@ def write_ide_state_db(db_path: Path, account: AccountRecord) -> None:
                 decode_unified_state_topic_entries(base64.b64decode(existing_oauth, validate=True))
         finally:
             ro.close()
-
     target.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(str(target), timeout=3.0)
     try:
         if existed:
-            backup_path = target.with_name(target.name + ".account-switch.backup")
-            bak_con = sqlite3.connect(str(backup_path))
+            bak_con = sqlite3.connect(str(target.with_name(target.name + ".account-switch.backup")))
             try:
                 con.backup(bak_con)
             finally:
                 bak_con.close()
         else:
             con.execute("CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT)")
-
         token = account.token
         is_gcp_tos = False if token.oauth_client_key == "antigravity_enterprise" else token.is_gcp_tos
         oauth_info = create_oauth_info(
-            token.access_token,
-            token.refresh_token,
-            token.expiry_timestamp,
-            is_gcp_tos=is_gcp_tos,
-            id_token=token.id_token,
-            email=account.email,
+            token.access_token, token.refresh_token, token.expiry_timestamp,
+            is_gcp_tos=is_gcp_tos, id_token=token.id_token, email=account.email,
         )
-
         with con:
-            existing_oauth = _read_item(con, "antigravityUnifiedStateSync.oauthToken")
-            if existing_oauth:
-                updated_blob = replace_unified_topic_entry(
-                    base64.b64decode(existing_oauth, validate=True),
-                    "oauthTokenInfoSentinelKey",
-                    oauth_info,
-                )
-                oauth_value = base64.b64encode(updated_blob).decode("ascii")
-            else:
-                oauth_value = create_unified_state_entry("oauthTokenInfoSentinelKey", oauth_info)
-
-            _write_item(con, "antigravityUnifiedStateSync.oauthToken", oauth_value)
-            _write_item(
-                con,
-                "antigravityUnifiedStateSync.userStatus",
-                create_unified_state_entry(
-                    "userStatusSentinelKey",
-                    create_minimal_user_status_payload(account.email),
-                ),
-            )
-
-            project = (token.project_id or "").strip()
-            if project:
-                _write_item(
-                    con,
-                    "antigravityUnifiedStateSync.enterprisePreferences",
-                    create_unified_state_entry(
-                        "enterpriseGcpProjectId",
-                        create_string_value_payload(project),
-                    ),
-                )
-            else:
-                con.execute(
-                    "DELETE FROM ItemTable WHERE key = ?",
-                    ("antigravityUnifiedStateSync.enterprisePreferences",),
-                )
-                if _read_item(con, "antigravityUnifiedStateSync.enterprisePreferences") is not None:
-                    raise RuntimeError("Previous account project could not be cleared")
-
-            _write_item(
-                con,
-                "antigravityAuthStatus",
-                json.dumps(
-                    {
-                        "name": account.name or account.email,
-                        "email": account.email,
-                        "apiKey": token.access_token,
-                    },
-                    separators=(",", ":"),
-                ),
-            )
-            _write_item(con, "antigravityOnboarding", "true")
-            for stale_key in ("jetskiStateSync.agentManagerInitState", "google.antigravity"):
-                con.execute("DELETE FROM ItemTable WHERE key = ?", (stale_key,))
+            _apply_ide_state_items(con, account, oauth_info)
     finally:
         con.close()
 
@@ -232,6 +200,31 @@ def _restore_file_bytes(path: Path, before: bytes | None, replacement: bytes) ->
         write_file_atomically(path, before)
 
 
+def _rollback_agy_switch(
+    restore_snapshot: Callable[[Any, str], None],
+    snap_target: str,
+    before_unified: Any,
+    before_legacy: Any,
+    use_real_snapshot: bool,
+    written_files: list[tuple[Path, bytes | None, bytes]],
+    exc: Exception,
+) -> None:
+    rollback_errors: list[Exception] = []
+    try:
+        restore_snapshot(before_unified, snap_target)
+        if use_real_snapshot and before_legacy is not None:
+            restore_snapshot(before_legacy, WINDOWS_CREDENTIAL_TARGET)
+    except Exception as rb_err:
+        rollback_errors.append(rb_err)
+    for dest, before, replacement in reversed(written_files):
+        try:
+            _restore_file_bytes(dest, before, replacement)
+        except Exception as rb_err:
+            rollback_errors.append(rb_err)
+    if rollback_errors:
+        raise RuntimeError(f"Switch failed and rollback encountered errors: {rollback_errors[0]}") from exc
+
+
 def switch_agy(
     account: AccountRecord,
     *,
@@ -259,22 +252,13 @@ def switch_agy(
         written_files.append((dest, before, replacement))
 
     try:
-        cli_path = get_agy_cli_token_path(home)
-        creds_path = get_google_oauth_creds_path(home)
         accounts_path = get_google_accounts_path(home)
-
-        current_accounts: dict | None = None
-        if accounts_path.exists():
-            current_accounts = json.loads(accounts_path.read_text(encoding="utf-8"))
-
-        staged_write(cli_path, build_antigravity_credential_payload(account.token))
-        staged_write(creds_path, build_google_oauth_creds_json(account.token))
-        next_accounts = build_next_google_accounts(current_accounts, account.email)
-        staged_write(accounts_path, json.dumps(next_accounts, indent=2))
-
+        current_accounts = json.loads(accounts_path.read_text(encoding="utf-8")) if accounts_path.exists() else None
+        staged_write(get_agy_cli_token_path(home), build_antigravity_credential_payload(account.token))
+        staged_write(get_google_oauth_creds_path(home), build_google_oauth_creds_json(account.token))
+        staged_write(accounts_path, json.dumps(build_next_google_accounts(current_accounts, account.email), indent=2))
         if read_snapshot(snap_target) != before_unified:
             raise RuntimeError("Windows credential changed before completing switch")
-
         write_vault_credentials(
             account,
             home=home,
@@ -282,25 +266,11 @@ def switch_agy(
             write_unified_cred=write_unified_cred,
             include_legacy_if_absent=include_legacy_if_absent,
         )
-
         for dest, _, expected in written_files:
             if _read_bounded_bytes(dest) != expected:
                 raise RuntimeError(f"Credential file changed during switch: {dest}")
     except Exception as exc:
-        rollback_errors: list[Exception] = []
-        try:
-            restore_snapshot(before_unified, snap_target)
-            if use_real_snapshot and before_legacy is not None:
-                restore_snapshot(before_legacy, WINDOWS_CREDENTIAL_TARGET)
-        except Exception as rb_err:
-            rollback_errors.append(rb_err)
-        for dest, before, replacement in reversed(written_files):
-            try:
-                _restore_file_bytes(dest, before, replacement)
-            except Exception as rb_err:
-                rollback_errors.append(rb_err)
-        if rollback_errors:
-            raise RuntimeError(f"Switch failed and rollback encountered errors: {rollback_errors[0]}") from exc
+        _rollback_agy_switch(restore_snapshot, snap_target, before_unified, before_legacy, use_real_snapshot, written_files, exc)
         raise
 
 
@@ -414,16 +384,22 @@ def _detect_ide_email(appdata: Path | None) -> str | None:
         parsed = json.loads(raw_auth) if raw_auth else None
         if isinstance(parsed, dict) and isinstance(parsed.get("email"), str):
             return parsed["email"].strip() or None
-    except Exception:
+    except (OSError, sqlite3.Error, ValueError):
         return None
     return None
 
 
-def _detect_agy_email(
-    home: Path | None,
-    cred_email: str | None,
-    accounts: Sequence[AccountRecord] | None,
-) -> str | None:
+def _read_active_from_accounts_file(accounts_file: Path) -> str | None:
+    try:
+        parsed = json.loads(accounts_file.read_text(encoding="utf-8"))
+        active = parsed.get("active") if isinstance(parsed, dict) else None
+        return active.strip() if isinstance(active, str) and active.strip() else None
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        LOG.debug("Failed to read active account from %s: %s", accounts_file, exc)
+        return None
+
+
+def _detect_agy_email(home: Path | None, cred_email: str | None, accounts: Sequence[AccountRecord] | None) -> str | None:
     cli_token_file = get_agy_cli_token_path(home)
     if cli_token_file.is_file():
         try:
@@ -432,27 +408,18 @@ def _detect_agy_email(
                 return agy_email
         except (OSError, UnicodeDecodeError, ValueError) as exc:
             LOG.debug("Failed to read agy CLI token file %s: %s", cli_token_file, exc)
-    marker = get_unified_session_marker_path(home)
-    accounts_file = get_google_accounts_path(home)
-    marker_exists = marker.is_file()
-    accounts_exists = accounts_file.is_file()
-    if marker_exists and cred_email and not accounts_exists:
-        return cred_email
-    if marker_exists and cred_email and accounts_exists:
+    marker, accounts_file = get_unified_session_marker_path(home), get_google_accounts_path(home)
+    marker_exists, accounts_exists = marker.is_file(), accounts_file.is_file()
+    if marker_exists and cred_email:
+        if not accounts_exists:
+            return cred_email
         try:
             if marker.stat().st_mtime >= accounts_file.stat().st_mtime:
                 return cred_email
         except OSError as exc:
             LOG.debug("Failed to stat session marker or accounts file: %s", exc)
-    if accounts_exists:
-        try:
-            parsed = json.loads(accounts_file.read_text(encoding="utf-8"))
-            if isinstance(parsed, dict) and isinstance(parsed.get("active"), str):
-                active = parsed["active"].strip()
-                if active:
-                    return active
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            LOG.debug("Failed to read active account from %s: %s", accounts_file, exc)
+    if accounts_exists and (active := _read_active_from_accounts_file(accounts_file)):
+        return active
     return cred_email if (marker_exists and cred_email) else None
 
 

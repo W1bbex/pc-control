@@ -9,6 +9,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 from core.antigravity.models import AccountRecord, TokenData
 from core.antigravity.oauth_refresh import refresh_access_token
@@ -124,6 +125,29 @@ def get_native_account_token(email: str, *, home: Path | None = None) -> dict | 
     return None
 
 
+def _parse_native_unified_payload(raw_payload: str | None) -> tuple[str, str, dict[str, Any], str] | None:
+    if not raw_payload:
+        return None
+    try:
+        parsed = json.loads(raw_payload)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    if not isinstance(parsed, dict) or parsed.get("unified") is not True:
+        return None
+    email = parsed.get("id_token_email")
+    writer_id = parsed.get("writer_id")
+    tok = parsed.get("token")
+    if not (isinstance(email, str) and isinstance(writer_id, str) and isinstance(tok, dict)):
+        return None
+    email_low = email.strip().lower()
+    writer_clean = writer_id.strip()
+    rt = str(tok.get("refresh_token") or "").strip()
+    at = str(tok.get("access_token") or "").strip()
+    if not (email_low and writer_clean and rt and at):
+        return None
+    return email_low, writer_clean, tok, rt
+
+
 def capture_native_unified_credential(
     raw_payload: str | None,
     *,
@@ -131,38 +155,16 @@ def capture_native_unified_credential(
     accounts: Sequence[AccountRecord] | None = None,
 ) -> bool:
     """Capture a genuine Antigravity 2.0 native Vault token when detected."""
-    if not raw_payload:
+    parsed = _parse_native_unified_payload(raw_payload)
+    if parsed is None:
         return False
-    try:
-        parsed = json.loads(raw_payload)
-    except (json.JSONDecodeError, TypeError):
-        return False
-    if not isinstance(parsed, dict) or parsed.get("unified") is not True:
-        return False
-    email = parsed.get("id_token_email")
-    writer_id = parsed.get("writer_id")
-    tok = parsed.get("token")
-    if (
-        not isinstance(email, str)
-        or not email.strip()
-        or not isinstance(writer_id, str)
-        or not writer_id.strip()
-        or not isinstance(tok, dict)
-    ):
-        return False
-    rt = str(tok.get("refresh_token") or "").strip()
-    at = str(tok.get("access_token") or "").strip()
-    if not rt or not at:
-        return False
+    email_low, writer_id, tok, rt = parsed
 
-    email_low = email.strip().lower()
     store = load_native_store(home)
-    if writer_id.strip() == store.get("last_writer_id"):
+    if writer_id == store.get("last_writer_id"):
         return False
-    if accounts:
-        for acc in accounts:
-            if acc.email.lower() == email_low and acc.token.refresh_token == rt:
-                return False
+    if accounts and any(acc.email.lower() == email_low and acc.token.refresh_token == rt for acc in accounts):
+        return False
 
     native_map = dict(store.get("native_accounts") or {})
     prev = native_map.get(email_low)

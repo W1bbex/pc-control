@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 from collections.abc import Collection
+from typing import Any
 
 import psutil
 
@@ -19,7 +20,7 @@ MAX_SHELL_STDERR_CHARS = 4000
 MAX_SHELL_CAPTURE_BYTES = 256 * 1024
 
 
-def _drain_pipe_bounded(pipe, max_bytes: int) -> tuple[bytes, int]:
+def _drain_pipe_bounded(pipe: Any, max_bytes: int) -> tuple[bytes, int]:
     """Read stream chunks keeping at most max_bytes in memory while draining excess."""
     if pipe is None:
         return b"", 0
@@ -93,7 +94,7 @@ def get_top_processes(limit: int = 10, sample_delay: float = 0.7) -> list[dict]:
     return processes[:limit]
 
 
-def _close_quietly(stream) -> None:
+def _close_quietly(stream: Any) -> None:
     if stream is not None:
         try:
             stream.close()
@@ -101,7 +102,7 @@ def _close_quietly(stream) -> None:
             LOG.debug("Stream close failed: %s", exc)
 
 
-def _terminate_timed_out_shell(proc, t_out: threading.Thread, t_err: threading.Thread) -> None:
+def _terminate_timed_out_shell(proc: Any, t_out: threading.Thread, t_err: threading.Thread) -> None:
     pid = getattr(proc, "pid", None)
     if os.name == "nt" and type(pid) is int and pid > 0:
         try:
@@ -130,7 +131,7 @@ def _terminate_timed_out_shell(proc, t_out: threading.Thread, t_err: threading.T
         _close_quietly(proc.stderr)
 
 
-def _cleanup_failed_shell(proc) -> None:
+def _cleanup_failed_shell(proc: Any) -> None:
     if proc is None:
         return
     try:
@@ -185,7 +186,7 @@ def run_shell_command(
     out_result: list[tuple[bytes, int]] = [(b"", 0)]
     err_result: list[tuple[bytes, int]] = [(b"", 0)]
 
-    def _reader(stream, sink: list[tuple[bytes, int]]) -> None:
+    def _reader(stream: Any, sink: list[tuple[bytes, int]]) -> None:
         sink[0] = _drain_pipe_bounded(stream, capture_limit)
 
     try:
@@ -225,6 +226,26 @@ def run_shell_command(
     return code, stdout, stderr
 
 
+def _kill_desktop_agent_processes() -> dict:
+    killed = []
+    self_pid = os.getpid()
+    for process in psutil.process_iter(["pid", "name", "cmdline"]):
+        try:
+            pname = (process.info["name"] or "").lower()
+            cmd = " ".join(process.info.get("cmdline") or [])
+            if (
+                pname in {"python.exe", "pythonw.exe"}
+                and "agent.py" in cmd
+                and "boot_agent.py" not in cmd
+                and process.info["pid"] != self_pid
+            ):
+                process.terminate()
+                killed.append(process.info["pid"])
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    return {"name": "desktop_agent", "terminated_pids": killed}
+
+
 def kill_process_by_name(
     process_name: str,
     protected_processes: Collection[str],
@@ -235,22 +256,7 @@ def kill_process_by_name(
         raise ValueError("Process name is required")
     normalized = str(process_name).lower().strip()
     if allow_desktop_agent_alias and normalized in {"desktop_agent", "agent.py"}:
-        killed = []
-        for process in psutil.process_iter(["pid", "name", "cmdline"]):
-            try:
-                pname = (process.info["name"] or "").lower()
-                cmd = " ".join(process.info.get("cmdline") or [])
-                if (
-                    pname in {"python.exe", "pythonw.exe"}
-                    and "agent.py" in cmd
-                    and "boot_agent.py" not in cmd
-                    and process.info["pid"] != os.getpid()
-                ):
-                    process.terminate()
-                    killed.append(process.info["pid"])
-            except (psutil.NoSuchProcess, psutil.AccessDenied):
-                continue
-        return {"name": "desktop_agent", "terminated_pids": killed}
+        return _kill_desktop_agent_processes()
 
     if normalized in protected_processes:
         raise PermissionError("Protected Windows process")

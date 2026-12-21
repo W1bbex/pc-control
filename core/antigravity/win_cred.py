@@ -44,7 +44,7 @@ class CREDENTIALW(ctypes.Structure):
 PCREDENTIALW = ctypes.POINTER(CREDENTIALW)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WindowsCredentialSnapshot:
     flags: int
     type: int

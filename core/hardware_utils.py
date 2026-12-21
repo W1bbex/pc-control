@@ -7,6 +7,7 @@ import socket
 import subprocess
 import sys
 import time
+from typing import Any
 
 import psutil
 
@@ -38,7 +39,7 @@ def get_local_ip() -> str:
         return "unknown"
 
 
-def memory_telemetry(memory) -> dict[str, int | float]:
+def memory_telemetry(memory: Any) -> dict[str, int | float]:
     """Report exact RAM sizes alongside the legacy decimal GB fields."""
     return {
         "used_bytes": memory.used,
@@ -55,11 +56,41 @@ def _optional_gpu_number(value: str) -> float | None:
     return float(value)
 
 
+def _log_missing_nvidia_smi(logger: Any, missing_flag_holder: Any, err: Exception) -> None:
+    if missing_flag_holder is not None:
+        if not getattr(missing_flag_holder, "_nvidia_smi_missing_logged", False):
+            missing_flag_holder._nvidia_smi_missing_logged = True
+            if logger is not None:
+                logger.debug("nvidia-smi not found on PATH; skipping NVIDIA GPU telemetry")
+    elif logger is not None:
+        logger.debug("NVIDIA GPU query not available: %s", err)
+
+
+def _parse_nvidia_smi_row(stdout: str) -> dict | None:
+    lines = [line for line in stdout.splitlines() if line.strip()]
+    if not lines:
+        return None
+    values = [item.strip() for item in lines[0].split(",")]
+    if len(values) < 9:
+        raise ValueError(f"Unexpected nvidia-smi column count: {len(values)}")
+    return {
+        "name": values[0],
+        "temp_c": _optional_gpu_number(values[1]),
+        "load_percent": _optional_gpu_number(values[2]),
+        "vram_used_mb": _optional_gpu_number(values[3]),
+        "vram_total_mb": _optional_gpu_number(values[4]),
+        "fan_percent": _optional_gpu_number(values[5]),
+        "power_w": _optional_gpu_number(values[6]),
+        "clock_mhz": _optional_gpu_number(values[7]),
+        "memory_clock_mhz": _optional_gpu_number(values[8]),
+    }
+
+
 def query_nvidia_gpu(
-    logger=None,
+    logger: Any = None,
     *,
     warn_on_error: bool = False,
-    missing_flag_holder=None,
+    missing_flag_holder: Any = None,
 ) -> dict | None:
     """Query primary NVIDIA GPU telemetry via nvidia-smi CSV output."""
     command = [
@@ -79,43 +110,18 @@ def query_nvidia_gpu(
             creationflags=creationflags,
             check=True,
         )
-        lines = [line for line in completed.stdout.splitlines() if line.strip()]
-        if not lines:
-            return None
-        values = [item.strip() for item in lines[0].split(",")]
-        if len(values) < 9:
-            raise ValueError(f"Unexpected nvidia-smi column count: {len(values)}")
-
-        return {
-            "name": values[0],
-            "temp_c": _optional_gpu_number(values[1]),
-            "load_percent": _optional_gpu_number(values[2]),
-            "vram_used_mb": _optional_gpu_number(values[3]),
-            "vram_total_mb": _optional_gpu_number(values[4]),
-            "fan_percent": _optional_gpu_number(values[5]),
-            "power_w": _optional_gpu_number(values[6]),
-            "clock_mhz": _optional_gpu_number(values[7]),
-            "memory_clock_mhz": _optional_gpu_number(values[8]),
-        }
+        return _parse_nvidia_smi_row(completed.stdout)
     except FileNotFoundError as err:
-        if missing_flag_holder is not None:
-            if not getattr(missing_flag_holder, "_nvidia_smi_missing_logged", False):
-                missing_flag_holder._nvidia_smi_missing_logged = True
-                if logger is not None:
-                    logger.debug("nvidia-smi not found on PATH; skipping NVIDIA GPU telemetry")
-        elif logger is not None:
-            logger.debug("NVIDIA GPU query not available: %s", err)
+        _log_missing_nvidia_smi(logger, missing_flag_holder, err)
         return None
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, ValueError, IndexError) as err:
         if logger is not None:
-            if warn_on_error:
-                logger.warning("Could not query NVIDIA GPU: %s", err)
-            else:
-                logger.debug("NVIDIA GPU query not available: %s", err)
+            log = logger.warning if warn_on_error else logger.debug
+            log("Could not query NVIDIA GPU: %s" if warn_on_error else "NVIDIA GPU query not available: %s", err)
         return None
 
 
-def compute_network_rates(state_holder, lock) -> dict[str, float]:
+def compute_network_rates(state_holder: Any, lock: Any) -> dict[str, float]:
     """Compute instantaneous network throughput (Mbps) and total counters under lock."""
     current = psutil.net_io_counters()
     with lock:

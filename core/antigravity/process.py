@@ -45,10 +45,9 @@ def is_ide_running(process_names: Sequence[str] = IDE_PROCESS_NAMES) -> bool:
     return False
 
 
-def kill_ide(timeout_sec: float = 8.0, process_names: Sequence[str] = IDE_PROCESS_NAMES) -> None:
-    """Gracefully terminate Antigravity client processes with force-kill fallback."""
+def _iter_matching_processes(process_names: Sequence[str]) -> list[psutil.Process]:
     wanted = {name.lower() for name in process_names}
-    targets = []
+    targets: list[psutil.Process] = []
     for proc in psutil.process_iter(["pid", "name"]):
         try:
             name = (proc.info["name"] or "").lower()
@@ -56,28 +55,47 @@ def kill_ide(timeout_sec: float = 8.0, process_names: Sequence[str] = IDE_PROCES
                 targets.append(proc)
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
+    return targets
 
+
+def _terminate_matching_processes(
+    process_names: Sequence[str],
+    timeout_sec: float,
+    kill_wait_sec: float,
+    *,
+    label: str,
+    log_start: bool = False,
+) -> None:
+    targets = _iter_matching_processes(process_names)
     if not targets:
         return
 
-    LOG.info("Terminating %d Antigravity process(es)...", len(targets))
+    if log_start:
+        LOG.info("Terminating %d %s process(es)...", len(targets), label)
     for proc in targets:
         try:
             proc.terminate()
         except psutil.Error as exc:
-            LOG.debug("Failed to terminate Antigravity process: %s", exc)
+            LOG.debug("Failed to terminate %s process: %s", label, exc)
 
     _gone, alive = psutil.wait_procs(targets, timeout=timeout_sec)
     for proc in alive:
         try:
             proc.kill()
         except psutil.Error as exc:
-            LOG.debug("Failed to kill Antigravity process: %s", exc)
+            LOG.debug("Failed to kill %s process: %s", label, exc)
     if alive:
         try:
-            psutil.wait_procs(alive, timeout=3.0)
+            psutil.wait_procs(alive, timeout=kill_wait_sec)
         except psutil.Error as exc:
-            LOG.debug("wait_procs failed after kill: %s", exc)
+            LOG.debug("wait_procs failed after %s kill: %s", label, exc)
+
+
+def kill_ide(timeout_sec: float = 8.0, process_names: Sequence[str] = IDE_PROCESS_NAMES) -> None:
+    """Gracefully terminate Antigravity client processes with force-kill fallback."""
+    _terminate_matching_processes(
+        process_names, timeout_sec, 3.0, label="Antigravity", log_start=True
+    )
 
 
 def launch_ide() -> bool:
@@ -174,33 +192,7 @@ def stop_target_processes(target: SwitchTarget, timeout_sec: float = 6.0) -> boo
     """Terminate running processes belonging to a switch target."""
     if os.name != "nt":
         return True
-    wanted = {name.lower() for name in TARGET_PROCESS_NAMES[target]}
-    targets = []
-    for proc in psutil.process_iter(["pid", "name"]):
-        try:
-            name = (proc.info["name"] or "").lower()
-            if name in wanted:
-                targets.append(proc)
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            continue
-
-    if not targets:
-        return True
-
-    for proc in targets:
-        try:
-            proc.terminate()
-        except psutil.Error as exc:
-            LOG.debug("Failed to terminate target process: %s", exc)
-    _gone, alive = psutil.wait_procs(targets, timeout=timeout_sec)
-    for proc in alive:
-        try:
-            proc.kill()
-        except psutil.Error as exc:
-            LOG.debug("Failed to kill target process: %s", exc)
-    if alive:
-        try:
-            psutil.wait_procs(alive, timeout=2.0)
-        except psutil.Error as exc:
-            LOG.debug("wait_procs failed after target kill: %s", exc)
+    _terminate_matching_processes(
+        TARGET_PROCESS_NAMES[target], timeout_sec, 2.0, label="target"
+    )
     return not find_running_processes(target)
