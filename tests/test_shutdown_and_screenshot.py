@@ -3,7 +3,6 @@
 import json
 import time
 
-import vds_bot.bot as bot_mod
 from vds_bot.bot import PcControlBotApp
 from vds_bot.health_engine import HealthEngine
 from vds_bot.monitoring import MonitoringManager
@@ -88,8 +87,8 @@ class NoopPhysical:
 
 
 def make_app(monkeypatch, state_path):
-    monkeypatch.setattr(bot_mod, "ALLOWED_USER_ID", 12345)
-    monkeypatch.setattr(bot_mod, "STATE_PATH", state_path)
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USER_ID", str(12345))
+    monkeypatch.setenv("STATE_PATH", str(state_path))
     ui = FakeUi()
     mqtt = FakeMqtt()
     monitoring = MonitoringManager.__new__(MonitoringManager)

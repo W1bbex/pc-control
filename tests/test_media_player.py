@@ -255,7 +255,7 @@ def test_media_manager_resolve_track_snapshots_likes_safely_during_concurrent_sy
 
     def _resolve_worker(idx):
         try:
-            for j in range(15):
+            for _j in range(15):
                 mgr._resolve_track("Track 0", "Artist", 120.0)
                 with mgr._lock:
                     mgr._resolve_cache.clear()
@@ -568,7 +568,7 @@ def test_resolve_catalog_track_handles_null_fields_and_missing_id():
     title, artist, tid, is_liked, cover = resolve_catalog_track(
         "Song", "Artist", 120.0,
         request=lambda *a, **kw: resp_null,
-        get_headers=lambda: {},
+        get_headers=dict,
         snapshot_likes=lambda: set(),
     )
     assert (title, artist, tid, is_liked, cover) == ("Song", "Artist", None, False, None)
@@ -580,7 +580,7 @@ def test_resolve_catalog_track_handles_null_fields_and_missing_id():
     title, artist, tid, is_liked, cover = resolve_catalog_track(
         "Song", "Artist", 120.0,
         request=lambda *a, **kw: resp_no_id,
-        get_headers=lambda: {},
+        get_headers=dict,
         snapshot_likes=lambda: {"None"},
     )
     assert tid is None
@@ -643,7 +643,7 @@ def test_media_commands_zero_end_time_and_null_delta_and_catalog_non_dict():
             status_code=200,
             json=lambda: {"result": {"tracks": {"results": [None, "bad"]}}},
         ),
-        get_headers=lambda: {},
+        get_headers=dict,
         snapshot_likes=lambda: set(),
     ) == ("Song", "Artist", None, False, None)
 
@@ -688,7 +688,7 @@ def test_resolve_catalog_track_does_not_steal_like_from_different_track():
         "Artist",
         180.0,
         request=lambda *_a, **_kw: MagicMock(status_code=200, json=lambda: {"result": {"tracks": {"results": tracks}}}),
-        get_headers=lambda: {},
+        get_headers=dict,
         snapshot_likes=lambda: {"2"},
     )
     assert tid == "1"
@@ -735,3 +735,59 @@ def test_media_manager_detects_version_change_by_duration_and_republishes_on_mqt
     inst.on_connect(client, None, None, reason, None)
     assert published == [{"title": "Same Song (Extended)", "is_playing": False, "active": True}]
     mm.trigger_poll.assert_called_once()
+
+
+def test_media_manager_get_current_state_and_control_branches():
+    mm = _new_bare_manager(
+        _session_manager=object(),
+        _last_title="Track",
+        _last_artist="Artist",
+        _last_duration=180.0,
+        _anchor_time=time.time() - 5.0,
+        _anchor_pos=10.0,
+        _last_playing=True,
+        _last_raw_position=10.0,
+        _resolved_title="Track",
+        _resolved_artist="Artist",
+        current_track_id="77",
+        current_is_liked=False,
+        current_cover_url="https://cover/77",
+        liked_track_ids={"77"},
+    )
+    # Same track, playing advances clock and refreshes liked flag
+    res_same = asyncio.run(mm._sync_track_metadata_and_clock("Track", "Artist", 180.0, 12.0, True))
+    assert res_same[2] >= 12.0 and res_same[4] is True
+    # Paused anchors clock to exact position
+    res_paused = asyncio.run(mm._sync_track_metadata_and_clock("Track", "Artist", 180.0, 20.0, False))
+    assert res_paused[2] == 20.0
+
+    # get_current_state with no session -> inactive
+    async def _mgr():
+        return object()
+
+    mm._get_manager = _mgr
+    mm._get_target_session = lambda _m: None
+    assert asyncio.run(mm.get_current_state())["active"] is False
+
+    # get_current_state with session -> full snapshot
+    mm._get_target_session = lambda _m: object()
+
+    async def _snap(_s):
+        return ("Yandex.Music", "Track", "Artist", "Album", False, "paused", 20.0, 180.0)
+
+    mm._read_session_snapshot = _snap
+    st = asyncio.run(mm.get_current_state())
+    assert st["active"] is True and st["album"] == "Album" and st["position"] == 20.0
+
+    # get_current_state exception clears _session_manager and returns error
+    async def _boom():
+        raise RuntimeError("winrt dead")
+
+    mm._get_manager = _boom
+    err_st = asyncio.run(mm.get_current_state())
+    assert err_st["active"] is False and "winrt dead" in err_st["error"] and mm._session_manager is None
+
+    # _execute_control_async toggle_like + error path
+    mm._toggle_like = lambda: True
+    assert asyncio.run(mm._execute_control_async("toggle_like")) is True
+    assert asyncio.run(mm._execute_control_async("play")) is False

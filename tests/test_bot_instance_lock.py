@@ -194,11 +194,10 @@ def test_bot_state_and_pid_lock_resilience(tmp_path):
         assert app.active_main_menu_message_id == 777
 
 def test_bot_lock_access_denied_and_poll_updates_429_409(tmp_path, monkeypatch):
-    import vds_bot.bot as bot_mod
     from vds_bot.bot import PcControlBotApp
 
     lock_file = tmp_path / "bot.lock"
-    monkeypatch.setattr(bot_mod, "LOCK_PATH", lock_file)
+    monkeypatch.setenv("BOT_LOCK_PATH", str(lock_file))
 
     holder = PcControlBotApp.create_for_tests()
     holder._acquire_lock()
@@ -232,11 +231,10 @@ def test_bot_lock_access_denied_and_poll_updates_429_409(tmp_path, monkeypatch):
 
 def test_acquire_lock_fails_fast_on_permission_error(tmp_path, monkeypatch):
     """Verify _acquire_lock exits with error code 1 instead of continuing on PermissionError."""
-    import vds_bot.bot as bot_mod
     from vds_bot.bot import PcControlBotApp
 
     lock_file = tmp_path / "bot.lock"
-    monkeypatch.setattr(bot_mod, "LOCK_PATH", lock_file)
+    monkeypatch.setenv("BOT_LOCK_PATH", str(lock_file))
 
     app = PcControlBotApp.create_for_tests()
 
@@ -249,18 +247,17 @@ def test_acquire_lock_fails_fast_on_permission_error(tmp_path, monkeypatch):
 
 def test_bot_app_init_acquires_lock_before_side_effects_and_passes_premium_cache_path(tmp_path, monkeypatch):
     import vds_bot.bot as bot_mod
-    import vds_bot.power_flow as pf_mod
 
     lock_file = tmp_path / "bot.lock"
     state_file = tmp_path / "state.json"
     flow_file = tmp_path / "flow_state.json"
     flow_file.write_text('{"stage": "WORKSPACE_RUNNING", "expires_at": 9999999999}', encoding="utf-8")
 
-    monkeypatch.setattr(bot_mod, "LOCK_PATH", lock_file)
-    monkeypatch.setattr(bot_mod, "STATE_PATH", state_file)
-    monkeypatch.setattr(bot_mod, "TELEGRAM_TOKEN", "test_tok")
-    monkeypatch.setattr(bot_mod, "ALLOWED_USER_ID", 123456)
-    monkeypatch.setattr(pf_mod, "FLOW_STATE_PATH", flow_file)
+    monkeypatch.setenv("BOT_LOCK_PATH", str(lock_file))
+    monkeypatch.setenv("STATE_PATH", str(state_file))
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test_tok")
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USER_ID", "123456")
+    monkeypatch.setenv("FLOW_STATE_PATH", str(flow_file))
 
     holder = bot_mod.PcControlBotApp.create_for_tests()
     holder._acquire_lock()

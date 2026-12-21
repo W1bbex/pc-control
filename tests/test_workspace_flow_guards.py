@@ -6,7 +6,6 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import vds_bot.bot as bot_mod
-import vds_bot.power_flow as power_flow_mod
 from vds_bot.bot import PcControlBotApp
 from vds_bot.health_engine import HealthEngine
 from vds_bot.physical_button import PhysicalButtonManager
@@ -422,7 +421,7 @@ def test_workspace_runner_optional_step_skipped_does_not_fail_setup():
 
 
 def test_operation_token_generation_pinning_and_stale_runner_isolation(tmp_path, monkeypatch):
-    monkeypatch.setattr(power_flow_mod, "FLOW_STATE_PATH", tmp_path / "flow_state.json")
+    monkeypatch.setenv("FLOW_STATE_PATH", str(tmp_path / "flow_state.json"))
 
     ui = MagicMock()
     mqtt = MagicMock(desktop_status="online", system_status="online", system_session="unlocked")

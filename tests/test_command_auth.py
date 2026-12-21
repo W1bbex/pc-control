@@ -69,8 +69,8 @@ def test_non_ascii_signature_is_rejected():
 def test_bot_rejects_missing_required_hmac_secret_before_startup(monkeypatch, caplog):
     monkeypatch.setenv("MQTT_REQUIRE_HMAC", "1")
     monkeypatch.setenv("MQTT_HMAC_SECRET", "")
-    monkeypatch.setattr(bot_module, "TELEGRAM_TOKEN", "test-token")
-    monkeypatch.setattr(bot_module, "ALLOWED_USER_ID", 123)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test-token")
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USER_ID", "123")
 
     with pytest.raises(SystemExit) as exc_info:
         bot_module.PcControlBotApp()

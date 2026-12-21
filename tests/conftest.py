@@ -92,22 +92,6 @@ def _isolate_vds_runtime_state(tmp_path, monkeypatch):
     monkeypatch.setenv("PROGRAMDATA", str(tmp_path / "ProgramData"))
     monkeypatch.setenv("ALLUSERSPROFILE", str(tmp_path / "ProgramData"))
 
-    for mod_name in ("vds_bot.power_flow", "power_flow"):
-        mod = sys.modules.get(mod_name)
-        if mod is not None:
-            monkeypatch.setattr(mod, "FLOW_STATE_PATH", flow_state, raising=False)
-
-    for mod_name in ("vds_bot.bot", "bot"):
-        mod = sys.modules.get(mod_name)
-        if mod is not None:
-            monkeypatch.setattr(mod, "STATE_PATH", bot_state, raising=False)
-            monkeypatch.setattr(mod, "LOCK_PATH", bot_lock, raising=False)
-
-    for mod_name in ("vds_bot.monitoring", "monitoring"):
-        mod = sys.modules.get(mod_name)
-        if mod is not None:
-            monkeypatch.setattr(mod, "HISTORY_DB_PATH", history_db, raising=False)
-
 
 def _has_windows_pytestmark(path: Path) -> bool:
     try:

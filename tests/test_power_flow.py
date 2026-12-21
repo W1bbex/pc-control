@@ -30,7 +30,7 @@ def test_power_flow_load_state_survives_telegram_error_during_unlock_recovery(tm
         }),
         encoding="utf-8",
     )
-    monkeypatch.setattr(power_flow_mod, "FLOW_STATE_PATH", state_file)
+    monkeypatch.setenv("FLOW_STATE_PATH", str(state_file))
 
     fake_ui = MagicMock()
     fake_ui.send_message.side_effect = ConnectionError("Telegram API down")
@@ -90,7 +90,7 @@ def test_power_flow_check_timeout_expires_waiting_workspace_decision():
 
 
 def test_reboot_waits_for_login_or_observed_disconnect(tmp_path, monkeypatch):
-    monkeypatch.setattr(power_flow_mod, "FLOW_STATE_PATH", tmp_path / "flow.json")
+    monkeypatch.setenv("FLOW_STATE_PATH", str(tmp_path / "flow.json"))
     clock = [100.0]
     monkeypatch.setattr(power_flow_mod.time, "time", lambda: clock[0])
     mqtt = MagicMock(system_status="online")
@@ -531,7 +531,7 @@ def test_fast_reboot_rejection_before_answer_callback_is_not_lost_or_overwritten
     from vds_bot.bot import PcControlBotApp
     from vds_bot.routers.power_router import route_power_callback
 
-    monkeypatch.setattr(power_flow_mod, "FLOW_STATE_PATH", tmp_path / "flow.json")
+    monkeypatch.setenv("FLOW_STATE_PATH", str(tmp_path / "flow.json"))
     ui = MagicMock()
     ui.templates.back_button.side_effect = lambda target: [{"text": "Назад", "callback_data": target}]
     mqtt = MagicMock(system_status="online", desktop_status="online", system_session="unlocked")
@@ -555,7 +555,7 @@ def test_fast_reboot_rejection_before_answer_callback_is_not_lost_or_overwritten
 
 
 def test_unlock_dispatch_uses_45s_timeout_and_timeout_triggers_second_attempt(tmp_path, monkeypatch):
-    monkeypatch.setattr(power_flow_mod, "FLOW_STATE_PATH", tmp_path / "flow.json")
+    monkeypatch.setenv("FLOW_STATE_PATH", str(tmp_path / "flow.json"))
     ui = MagicMock()
     ui.templates.back_button.side_effect = lambda target: [{"text": "Назад", "callback_data": target}]
     mqtt = MagicMock(system_status="online", system_session="locked")
@@ -584,7 +584,7 @@ def test_unlock_dispatch_uses_45s_timeout_and_timeout_triggers_second_attempt(tm
 
 
 def test_cancel_workspace_warns_when_mqtt_publish_fails(tmp_path, monkeypatch):
-    monkeypatch.setattr(power_flow_mod, "FLOW_STATE_PATH", tmp_path / "flow.json")
+    monkeypatch.setenv("FLOW_STATE_PATH", str(tmp_path / "flow.json"))
     ui = MagicMock()
     ui.templates.back_button.side_effect = lambda target: [{"text": "Назад", "callback_data": target}]
     mqtt = MagicMock()
@@ -601,7 +601,7 @@ def test_cancel_workspace_warns_when_mqtt_publish_fails(tmp_path, monkeypatch):
 
 
 def test_reboot_flow_ignores_mqtt_disconnect_and_same_boot_id(tmp_path, monkeypatch):
-    monkeypatch.setattr(power_flow_mod, "FLOW_STATE_PATH", tmp_path / "flow.json")
+    monkeypatch.setenv("FLOW_STATE_PATH", str(tmp_path / "flow.json"))
     ui = MagicMock()
     mqtt = MagicMock()
     mqtt.mqtt_online = False
@@ -636,7 +636,7 @@ def test_reboot_flow_ignores_mqtt_disconnect_and_same_boot_id(tmp_path, monkeypa
 
 
 def test_waiting_workspace_decision_expires_on_check_timeout_and_allows_power_on(tmp_path, monkeypatch):
-    monkeypatch.setattr(power_flow_mod, "FLOW_STATE_PATH", tmp_path / "flow.json")
+    monkeypatch.setenv("FLOW_STATE_PATH", str(tmp_path / "flow.json"))
     ui = MagicMock()
     ui.templates.back_button.side_effect = lambda target: {"inline_keyboard": [[{"text": "Back", "callback_data": target}]]}
     mqtt = MagicMock(esp_status="online")
@@ -661,7 +661,7 @@ def test_waiting_workspace_decision_expires_on_check_timeout_and_allows_power_on
 
 
 def test_cancel_workspace_reports_not_delivered_when_workspace_id_missing(tmp_path, monkeypatch):
-    monkeypatch.setattr(power_flow_mod, "FLOW_STATE_PATH", tmp_path / "flow.json")
+    monkeypatch.setenv("FLOW_STATE_PATH", str(tmp_path / "flow.json"))
     ui = MagicMock()
     ui.templates.back_button.side_effect = lambda target: {"inline_keyboard": []}
     mqtt = MagicMock()
@@ -677,7 +677,7 @@ def test_cancel_workspace_reports_not_delivered_when_workspace_id_missing(tmp_pa
 
 
 def test_reset_flow_respects_expected_workspace_id_guard(tmp_path, monkeypatch):
-    monkeypatch.setattr(power_flow_mod, "FLOW_STATE_PATH", tmp_path / "flow.json")
+    monkeypatch.setenv("FLOW_STATE_PATH", str(tmp_path / "flow.json"))
     flow = PowerFlowManager(MagicMock(), MagicMock())
     flow.stage = PowerFlowStage.WORKSPACE_RUNNING
     flow.active_workspace_id = "ws-new"

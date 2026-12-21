@@ -213,7 +213,7 @@ def test_agent_null_config_and_telemetry_active_app_seq(tmp_path, monkeypatch):
             self.last_telemetry = None
             self.mqtt_online = True
             self.mqtt = MagicMock()
-            self.sensor_helper = MagicMock(snapshot=lambda: [])
+            self.sensor_helper = MagicMock(snapshot=list)
             self.stealth_mgr = MagicMock(is_active=lambda: False)
             self.in_pc_control_chat = False
 

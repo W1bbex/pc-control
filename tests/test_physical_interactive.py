@@ -12,11 +12,11 @@ import sys
 from pathlib import Path
 from unittest.mock import MagicMock
 
+from vds_bot.physical_button import PhysicalButtonManager
+
 ROOT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT_DIR))
 sys.path.insert(0, str(ROOT_DIR / "vds_bot"))
-
-from vds_bot.physical_button import PhysicalButtonManager
 
 
 def test_record_password_live_physical_presses():

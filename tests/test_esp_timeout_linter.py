@@ -5,10 +5,11 @@ from pathlib import Path
 
 import pytest
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT_DIR / "hardware" / "esp8266"))
+from hardware.esp8266.check_esp_timeouts import check_timeouts
 
-from check_esp_timeouts import check_timeouts
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR / "hardware" / "esp8266") not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR / "hardware" / "esp8266"))
 
 
 def test_check_esp_timeouts_accepts_valid_connect_mqtt(tmp_path):

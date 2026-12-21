@@ -10,16 +10,16 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-if str(BASE_DIR) not in sys.path:
-    sys.path.insert(0, str(BASE_DIR))
-
 import pytest
-
-pytestmark = pytest.mark.windows
 
 from core.stealth_guard import StealthManager, StealthOverlay, parse_hotkey
 from desktop.stealth import StealthMixin
+
+pytestmark = pytest.mark.windows
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
 
 
 def test_vk_normalization_and_russian():
@@ -287,7 +287,7 @@ def test_parallel_stealth_exit_writers_use_independent_temporary_files(tmp_path,
     reasons = ["network_offline", "emergency_escape"]
     overlays = [StealthOverlay(hotkey="Win+W+1") for _ in reasons]
     with ThreadPoolExecutor(max_workers=2) as pool:
-        tasks = [pool.submit(overlay.stop, reason) for overlay, reason in zip(overlays, reasons)]
+        tasks = [pool.submit(overlay.stop, reason) for overlay, reason in zip(overlays, reasons, strict=True)]
         for task in tasks:
             task.result(timeout=10)
 

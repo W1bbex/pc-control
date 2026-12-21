@@ -17,6 +17,7 @@ PROD_TARGETS: tuple[Path, ...] = (
 INTERNAL_PACKAGES: frozenset[str] = frozenset({"core", "desktop", "system", "vds_bot"})
 TESTS_ROOT = ROOT / "tests"
 MAX_MODULE_LOC = 500
+MAX_FUNCTION_LOC = 80
 _SKIP_PARTS = {".venv", "venv", "__pycache__", ".git", ".cache", "build", "dist", "backups", "data", "logs"}
 
 CLI_PRINT_ALLOWLIST: frozenset[str] = frozenset()
@@ -27,25 +28,7 @@ ENV_READ_ALLOWLIST: frozenset[str] = frozenset(
         "core/command_auth.py",  # Standalone VDS-deployed HMAC module (no Windows runtime_config dep)
     }
 )
-LEGACY_OVERSIZED_ALLOWLIST: frozenset[str] = frozenset(
-    {
-        "agent.py",
-        "boot_agent.py",
-        "core/antigravity/quota_client.py",
-        "core/stealth_guard.py",
-        "desktop/launcher.py",
-        "desktop/telemetry.py",
-        "vds_bot/antigravity_ui.py",
-        "vds_bot/bot.py",
-        "vds_bot/monitoring.py",
-        "vds_bot/mqtt_dispatcher.py",
-        "vds_bot/mqtt_gateway.py",
-        "vds_bot/power_flow.py",
-        "vds_bot/routers/antigravity_router.py",
-        "vds_bot/routers/power_router.py",
-        "vds_bot/workspace_runner.py",
-    }
-)
+LEGACY_OVERSIZED_ALLOWLIST: frozenset[str] = frozenset()
 
 FORBIDDEN_LAYER_IMPORTS: dict[str, tuple[str, ...]] = {
     "core": ("desktop", "system", "vds_bot"),
@@ -53,7 +36,6 @@ FORBIDDEN_LAYER_IMPORTS: dict[str, tuple[str, ...]] = {
     "system": ("vds_bot",),
 }
 
-UI_TRANSPORT_EXEMPT: frozenset[str] = frozenset({"vds_bot/telegram_ui.py"})
 FORBIDDEN_UI_MODULES: frozenset[str] = frozenset(
     {"sqlite3", "requests", "history", "mqtt_gateway", "mqtt_dispatcher"}
 )
@@ -172,7 +154,7 @@ def test_layer_import_boundaries() -> None:
 
 
 def _is_vds_ui_module(rel: str) -> bool:
-    if not rel.startswith("vds_bot/") or rel in UI_TRANSPORT_EXEMPT:
+    if not rel.startswith("vds_bot/"):
         return False
     name = Path(rel).name
     return name.startswith("ui_") or name.endswith("_ui.py")
@@ -222,7 +204,7 @@ def test_conftest_ignores_windows_modules_on_non_win32(monkeypatch) -> None:
     spec.loader.exec_module(conftest_mod)
 
     monkeypatch.setattr(conftest_mod.sys, "platform", "linux")
-    for win_name in ("test_media_player.py", "test_runtime_resilience.py", "test_session0_and_unlock.py"):
+    for win_name in ("test_media_player.py", "test_windows_lifecycle_guards.py", "test_session0_and_unlock.py"):
         assert conftest_mod.pytest_ignore_collect(ROOT / "tests" / win_name, None) is True
     for cross_name in ("test_vds_history.py", "test_bot_runtime.py"):
         assert conftest_mod.pytest_ignore_collect(ROOT / "tests" / cross_name, None) is None
@@ -254,6 +236,17 @@ def test_no_sys_modules_test_shims() -> None:
     assert not violations, f"sys.modules test shims found: {violations}"
 
 
+def _is_silent_fallback_stmt(stmt: ast.stmt) -> bool:
+    if isinstance(stmt, (ast.Pass, ast.Continue)):
+        return True
+    if isinstance(stmt, ast.Return):
+        if stmt.value is None:
+            return True
+        if isinstance(stmt.value, ast.Constant) and stmt.value.value in (None, False, "", 0):
+            return True
+    return False
+
+
 def test_no_silent_broad_except_pass() -> None:
     violations: list[str] = []
     for path in _iter_prod_files():
@@ -262,15 +255,33 @@ def test_no_silent_broad_except_pass() -> None:
         for node in ast.walk(tree):
             if not isinstance(node, ast.ExceptHandler):
                 continue
-            if len(node.body) != 1 or not isinstance(node.body[0], ast.Pass):
+            if len(node.body) != 1 or not _is_silent_fallback_stmt(node.body[0]):
                 continue
             is_broad = node.type is None or (
                 isinstance(node.type, ast.Name) and node.type.id in {"Exception", "BaseException"}
             )
             if is_broad:
                 kind = "bare except" if node.type is None else f"except {node.type.id}"
-                violations.append(f"{rel}:{node.lineno} {kind}: pass")
-    assert not violations, f"Silent broad except: pass found: {violations}"
+                violations.append(f"{rel}:{node.lineno} {kind}: {ast.unparse(node.body[0])}")
+    assert not violations, f"Silent broad except fallback found: {violations}"
+
+
+def test_no_import_time_get_env_calls() -> None:
+    violations: list[str] = []
+    for path in _iter_prod_files():
+        rel = path.relative_to(ROOT).as_posix()
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for stmt in tree.body:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            for node in ast.walk(stmt):
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id == "get_env"
+                ):
+                    violations.append(f"{rel}:{node.lineno} calls get_env() at import time")
+    assert not violations, f"Import-time get_env() calls found: {violations}"
 
 
 def test_no_global_statements() -> None:
@@ -284,13 +295,30 @@ def test_no_global_statements() -> None:
     assert not violations, f"global statements found in prod code: {violations}"
 
 
+def test_function_size_within_limit() -> None:
+    violations: list[str] = []
+    for path in _iter_prod_files():
+        rel = path.relative_to(ROOT).as_posix()
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            if node.end_lineno is None:
+                continue
+            loc = node.end_lineno - node.lineno + 1
+            if loc > MAX_FUNCTION_LOC:
+                violations.append(f"{rel}:{node.lineno} {node.name} ({loc} LOC > {MAX_FUNCTION_LOC})")
+    assert not violations, f"Oversized functions: {violations}"
+
+
 def test_future_annotations_present() -> None:
     violations: list[str] = []
     for path in _iter_prod_files():
-        if path.name == "__init__.py":
+        text = path.read_text(encoding="utf-8")
+        if not text.strip():
             continue
         rel = path.relative_to(ROOT).as_posix()
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        tree = ast.parse(text, filename=str(path))
         has_future = any(
             isinstance(node, ast.ImportFrom)
             and node.module == "__future__"

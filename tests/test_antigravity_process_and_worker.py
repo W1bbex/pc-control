@@ -106,6 +106,39 @@ def test_process_launch_ide_and_stop_target_paths(tmp_path: Path, monkeypatch: p
         assert process.stop_target_processes("ide", timeout_sec=0.1) is True
 
 
+def test_process_error_paths_and_blocking_targets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # find_blocking_processes returns empty for hot-swap targets
+    assert process.find_blocking_processes("classic") == []
+    assert process.find_blocking_processes("agy") == []
+
+    # find_running_processes & stop_target_processes ignore NoSuchProcess / AccessDenied
+    bad_proc = MagicMock()
+    bad_proc.info = {"pid": 99, "name": "Antigravity IDE.exe"}
+    bad_proc.terminate.side_effect = psutil.AccessDenied(99)
+    bad_proc.kill.side_effect = psutil.NoSuchProcess(99)
+    monkeypatch.setattr(process.os, "name", "nt")
+    with (
+        patch("core.antigravity.process.psutil.process_iter", return_value=[bad_proc]),
+        patch("core.antigravity.process.psutil.wait_procs", side_effect=[([], [bad_proc]), psutil.Error("wait")]),
+    ):
+        assert process.stop_target_processes("ide", timeout_sec=0.05) is False
+
+    # No running targets short-circuits cleanly
+    with patch("core.antigravity.process.psutil.process_iter", return_value=[]):
+        assert process.stop_target_processes("ide", timeout_sec=0.05) is True
+
+    # launch_ide fallback to bare Antigravity.exe on PATH when shutil.which returns None
+    monkeypatch.setattr(process.sys, "platform", "win32")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "empty"))
+    monkeypatch.setenv("PROGRAMFILES", str(tmp_path / "empty_pf"))
+    with (
+        patch("core.antigravity.process.shutil.which", return_value=None),
+        patch("core.antigravity.process.subprocess.Popen") as popen,
+    ):
+        assert process.launch_ide() is True
+        assert popen.call_args.args[0] == ["Antigravity.exe"]
+
+
 def test_bg_worker_lifecycle_sync_reload_and_warmup() -> None:
     acc = _make_account(
         "alice@example.com",

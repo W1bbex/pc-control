@@ -1,7 +1,5 @@
 """Domain tests for scheduled shutdowns, command timeouts, and lock-free scheduler disk I/O."""
 
-"""Domain tests for PowerScheduler watchdog loops, scheduled shutdowns, and Auto-LED synchronization."""
-
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor

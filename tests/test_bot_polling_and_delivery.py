@@ -6,7 +6,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-import vds_bot.bot as bot_mod
 from vds_bot.bot import PcControlBotApp
 from vds_bot.physical_button import PhysicalButtonManager
 
@@ -166,7 +165,7 @@ def test_antigravity_short_hash_persists_across_bot_restart(tmp_path, monkeypatc
     from vds_bot.routers.antigravity_router import _resolve_account_id
 
     state_file = tmp_path / "state.json"
-    monkeypatch.setattr(bot_mod, "STATE_PATH", state_file)
+    monkeypatch.setenv("STATE_PATH", str(state_file))
     long_id = "account-" + ("x" * 70)
     ack_data = {"accounts": [{"id": long_id, "email": "u@example.com"}]}
 
@@ -369,3 +368,69 @@ def test_group_player_callback_preserves_private_menu_view():
         "message": {"chat": {"id": -100555}, "message_id": 77},
     })
     assert app.current_menu_view == "main"
+
+
+def test_poll_telegram_updates_handles_retry_after_header_and_error_statuses():
+    """Verify 429 invalid JSON uses Retry-After header, non-200 and ok=False back off cleanly."""
+    from vds_bot.telegram_poller import _extract_retry_after, poll_telegram_updates
+
+    assert _extract_retry_after(None, default=5.0, headers={"Retry-After": "12"}) == 12.0
+    assert _extract_retry_after({"parameters": {"retry_after": "bad"}}, default=5.0) == 5.0
+    assert _extract_retry_after({"parameters": {"retry_after": 0}}, default=5.0) == 1.0
+
+    # 429 with invalid JSON body falls back to Retry-After header
+    sleeps = []
+    sess = MagicMock()
+    resp_429 = MagicMock(status_code=429, headers={"Retry-After": "4"})
+    resp_429.json.side_effect = ValueError("bad json")
+    sess.post.return_value = resp_429
+    poll_telegram_updates(
+        sess, "123:ABC", 0, is_running=lambda: True,
+        on_update=lambda _u: None, on_offset=lambda _o: None,
+        sleep_fn=sleeps.append, sanitize_error=str,
+    )
+    assert sleeps == [4.0]
+
+    # Non-200 status (502) backs off 2s
+    sleeps.clear()
+    sess.post.return_value = MagicMock(status_code=502, headers={})
+    poll_telegram_updates(
+        sess, "123:ABC", 0, is_running=lambda: True,
+        on_update=lambda _u: None, on_offset=lambda _o: None,
+        sleep_fn=sleeps.append, sanitize_error=str,
+    )
+    assert sleeps == [2.0]
+
+    # HTTP 200 with ok=False and error_code=429
+    sleeps.clear()
+    resp_api_429 = MagicMock(status_code=200, headers={})
+    resp_api_429.json.return_value = {"ok": False, "error_code": 429, "parameters": {"retry_after": 3}}
+    sess.post.return_value = resp_api_429
+    poll_telegram_updates(
+        sess, "123:ABC", 0, is_running=lambda: True,
+        on_update=lambda _u: None, on_offset=lambda _o: None,
+        sleep_fn=sleeps.append, sanitize_error=str,
+    )
+    assert sleeps == [3.0]
+
+    # HTTP 200 with ok=False and non-429 error code
+    sleeps.clear()
+    resp_api_err = MagicMock(status_code=200, headers={})
+    resp_api_err.json.return_value = {"ok": False, "error_code": 500}
+    sess.post.return_value = resp_api_err
+    poll_telegram_updates(
+        sess, "123:ABC", 0, is_running=lambda: True,
+        on_update=lambda _u: None, on_offset=lambda _o: None,
+        sleep_fn=sleeps.append, sanitize_error=str,
+    )
+    assert sleeps == [2.0]
+
+    # Network exception sanitized and slept 3s
+    sleeps.clear()
+    sess.post.side_effect = RuntimeError("network down")
+    poll_telegram_updates(
+        sess, "123:ABC", 0, is_running=lambda: True,
+        on_update=lambda _u: None, on_offset=lambda _o: None,
+        sleep_fn=sleeps.append, sanitize_error=lambda e: f"sanitized:{e}",
+    )
+    assert sleeps == [3]

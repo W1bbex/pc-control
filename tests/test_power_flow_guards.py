@@ -1,7 +1,5 @@
 """Domain tests for PowerFlowManager state persistence, save_lock, and transition guards."""
 
-"""Domain tests for PowerFlowManager state machine, persistence, and unlock/reboot orchestration."""
-
 import threading
 import time
 from pathlib import Path
@@ -44,18 +42,17 @@ def test_power_flow_unlock_fails_immediately_when_two_attempts_exhausted():
     flow.on_system_session_update("login_screen", 12345)
     assert flow.stage == PowerFlowStage.UNLOCK_FAILED
     mock_ui.send_message.assert_called_once()
-    args, kwargs = mock_ui.send_message.call_args
+    args, _kwargs = mock_ui.send_message.call_args
     assert "Не удалось разблокировать Windows за 2 попытки" in args[1]
 
 
 def test_power_flow_load_state_resets_workspace_running(tmp_path, monkeypatch):
     """Verify load_state resets flow to IDLE if bot restarted while a workspace was running."""
-    import vds_bot.power_flow as pf
     from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
     from vds_bot.power_state import save_persisted_flow_state
 
     state_file = tmp_path / "flow_state.json"
-    monkeypatch.setattr(pf, "FLOW_STATE_PATH", state_file)
+    monkeypatch.setenv("FLOW_STATE_PATH", str(state_file))
     monkeypatch.setattr("vds_bot.power_state.FLOW_STATE_PATH", state_file)
 
     save_persisted_flow_state({
@@ -218,7 +215,7 @@ def test_reset_flow_serializes_with_save_state_under_save_lock(tmp_path, monkeyp
     import vds_bot.power_flow as pf_mod
 
     flow_path = tmp_path / "flow_state.json"
-    monkeypatch.setattr(pf_mod, "FLOW_STATE_PATH", flow_path)
+    monkeypatch.setenv("FLOW_STATE_PATH", str(flow_path))
 
     flow = PowerFlowManager(MagicMock(), MagicMock())
     flow.stage = PowerFlowStage.UNLOCKING
@@ -259,14 +256,13 @@ def test_reset_flow_serializes_with_save_state_under_save_lock(tmp_path, monkeyp
 
 
 def test_on_unlock_transitions_reject_idle_and_running_and_persist_headless_recovery(tmp_path, monkeypatch):
-    import vds_bot.power_flow as pf_mod
 
     flow_path = tmp_path / "flow_state.json"
     flow_path.write_text(
         f'{{"stage": "UNLOCKING", "flow_id": "f1", "chat_id": null, "message_id": null, "expires_at": {time.time() + 300}}}',
         encoding="utf-8",
     )
-    monkeypatch.setattr(pf_mod, "FLOW_STATE_PATH", flow_path)
+    monkeypatch.setenv("FLOW_STATE_PATH", str(flow_path))
 
     flow = PowerFlowManager(MagicMock(), MagicMock())
     assert flow.stage == PowerFlowStage.UNLOCK_FAILED
@@ -284,10 +280,9 @@ def test_on_unlock_transitions_reject_idle_and_running_and_persist_headless_reco
 
 
 def test_start_power_on_guards_message_id_stage_and_resets_stale_fields(tmp_path, monkeypatch):
-    import vds_bot.power_flow as pf_mod
 
     flow_path = tmp_path / "flow_state.json"
-    monkeypatch.setattr(pf_mod, "FLOW_STATE_PATH", flow_path)
+    monkeypatch.setenv("FLOW_STATE_PATH", str(flow_path))
 
     ui = MagicMock()
     mqtt = MagicMock(esp_status="offline", system_status="offline", system_session="unknown")
@@ -330,7 +325,6 @@ def test_reboot_flow_survives_graceful_shutdown_and_completes_on_new_boot(tmp_pa
     """Verify reboot -> live graceful_shutdown -> new boot heartbeat completes unlock + workspace chain."""
     import json
 
-    import vds_bot.power_flow as pf_mod
     from vds_bot.bot import PcControlBotApp
     from vds_bot.health_engine import HealthEngine
     from vds_bot.mqtt_dispatcher import MqttDispatcher
@@ -338,7 +332,7 @@ def test_reboot_flow_survives_graceful_shutdown_and_completes_on_new_boot(tmp_pa
     from vds_bot.routers.power_router import route_power_callback
 
     flow_path = tmp_path / "flow_state.json"
-    monkeypatch.setattr(pf_mod, "FLOW_STATE_PATH", flow_path)
+    monkeypatch.setenv("FLOW_STATE_PATH", str(flow_path))
     monkeypatch.setattr("vds_bot.power_state.FLOW_STATE_PATH", flow_path)
 
     ui = MagicMock()
@@ -416,14 +410,13 @@ def test_retained_and_stale_graceful_shutdown_do_not_reset_newer_flows(tmp_path,
     """Verify retained replays and older timestamps do not clobber newer flows or pending shutdowns."""
     import json
 
-    import vds_bot.power_flow as pf_mod
     from vds_bot.bot import PcControlBotApp
     from vds_bot.health_engine import HealthEngine
     from vds_bot.mqtt_dispatcher import MqttDispatcher
     from vds_bot.mqtt_gateway import TOPIC_DESKTOP_STATUS, MqttGateway
 
     flow_path = tmp_path / "flow_state.json"
-    monkeypatch.setattr(pf_mod, "FLOW_STATE_PATH", flow_path)
+    monkeypatch.setenv("FLOW_STATE_PATH", str(flow_path))
     monkeypatch.setattr("vds_bot.power_state.FLOW_STATE_PATH", flow_path)
 
     ui = MagicMock()
@@ -484,9 +477,8 @@ def test_retained_and_stale_graceful_shutdown_do_not_reset_newer_flows(tmp_path,
 
 
 def test_start_power_on_allows_unreachable_when_esp_online(tmp_path, monkeypatch):
-    import vds_bot.power_flow as pf_mod
 
-    monkeypatch.setattr(pf_mod, "FLOW_STATE_PATH", tmp_path / "flow_state.json")
+    monkeypatch.setenv("FLOW_STATE_PATH", str(tmp_path / "flow_state.json"))
 
     ui = MagicMock()
     mqtt = MagicMock(esp_status="online", system_status="offline", desktop_status="offline", system_session="unknown")
@@ -600,10 +592,9 @@ def test_power_flow_state_from_dict_rejects_string_booleans_and_unknown_stage():
 
 
 def test_power_flow_load_state_deletes_corrupt_file_but_preserves_on_read_error(tmp_path, monkeypatch):
-    import vds_bot.power_flow as pf_mod
 
     flow_path = tmp_path / "flow_state.json"
-    monkeypatch.setattr(pf_mod, "FLOW_STATE_PATH", flow_path)
+    monkeypatch.setenv("FLOW_STATE_PATH", str(flow_path))
     monkeypatch.setattr("vds_bot.power_state.FLOW_STATE_PATH", flow_path)
 
     # 1. Valid non-dict JSON -> corrupt -> reset and unlink file

@@ -220,3 +220,92 @@ def test_router_and_mqtt_dispatcher_in_place_updates():
     assert mqtt.publish_desktop_action.call_args.args == ("antigravity_list", {"live": True})
     assert route_antigravity_command(app, 123, "/ag warmup") is True
     assert mqtt.publish_desktop_action.call_args.args == ("antigravity_warmup", {})
+
+
+def test_antigravity_router_commands_offline_and_mqtt_failure_cleanup():
+    ui = MagicMock()
+    mqtt = MagicMock()
+    mqtt.desktop_status = "online"
+    mqtt.publish_desktop_action.return_value = "desk-1"
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        power_flow=MagicMock(),
+        physical_btn=SimpleNamespace(handle_ack=MagicMock()),
+        allowed_user_id=123,
+    )
+    app.latest_antigravity_data = _sample_overview()
+
+    # All subcommands route to expected MQTT action
+    for text, expected_action in (
+        ("/fix_ag", "heal_antigravity"),
+        ("/ag heal", "heal_antigravity"),
+        ("/ag auto", "antigravity_switch"),
+        ("/ag restart", "antigravity_restart"),
+        ("/ag export", "antigravity_export"),
+        ("/ag acc-2", "antigravity_switch"),
+        ("/antigravity", "antigravity_list"),
+    ):
+        mqtt.reset_mock()
+        assert route_antigravity_command(app, 123, text) is True
+        assert mqtt.publish_desktop_action.call_args.args[0] == expected_action
+    assert route_antigravity_command(app, 123, "/unrelated") is False
+
+    # Simple callbacks & prefix callbacks
+    for cb in ("ag_noop", "ag_overflow_info", "ag_back_list", "ag_settings", "ag_warmup", "ag_restart", "ag_heal"):
+        assert route_antigravity_callback(app, cb, 123, 50, "cb") is True
+    assert route_antigravity_callback(app, "ag_ping:acc-2", 123, 50, "cb") is True
+    assert route_antigravity_callback(app, "unknown_cb", 123, 50, "cb") is False
+
+    # Hash account resolution via cached overview & saved hash fallback
+    from vds_bot.antigravity_ui_format import hash_account_id
+    from vds_bot.routers.antigravity_router import _resolve_account_id
+
+    h2 = hash_account_id("acc-2")
+    assert _resolve_account_id(app, f"#{h2}") == "acc-2"
+    app.latest_antigravity_data = None
+    app.antigravity_id_hashes = {"deadbeef": "acc-saved"}
+    assert _resolve_account_id(app, "#deadbeef") == "acc-saved"
+    assert _resolve_account_id(app, "#missing") == "#missing"
+
+    # Cached view fallback when no cached dict
+    ui.reset_mock()
+    mqtt.reset_mock()
+    assert route_antigravity_callback(app, "ag_settings", 123, 50, "cb") is True
+    assert mqtt.publish_desktop_action.call_args.args[0] == "antigravity_list"
+
+    # Offline paths (no cache)
+    mqtt.desktop_status = "offline"
+    mqtt.reset_mock()
+    ui.reset_mock()
+    app.latest_antigravity_data = None
+    assert route_antigravity_command(app, 123, "/antigravity") is True
+    assert route_antigravity_command(app, 123, "/ag acc-1") is True
+    assert route_antigravity_command(app, 123, "/ag warmup") is True
+    assert route_antigravity_command(app, 123, "/ag restart") is True
+    assert route_antigravity_command(app, 123, "/ag export") is True
+    assert route_antigravity_command(app, 123, "/fix_ag") is True
+    assert route_antigravity_callback(app, "ag_cfg:auto_refresh", 123, 50, "cb") is True
+    mqtt.publish_desktop_action.assert_not_called()
+    assert ui.send_message.call_count >= 7
+
+    # Offline menu with cached overview renders notice
+    ui.reset_mock()
+    app.latest_antigravity_data = _sample_overview()
+    assert route_antigravity_command(app, 123, "/antigravity") is True
+    assert "кэш" in ui.send_message.call_args.args[1]
+
+    # MQTT publish failure cleans pending maps and notifies user
+    app.pending.antigravity_cmd_ids.clear()
+    app.pending.timestamps.clear()
+    app.pending.deadlines.clear()
+    mqtt.desktop_status = "online"
+    mqtt.publish_desktop_action.return_value = None
+    ui.reset_mock()
+    ui.send_message.return_value = {"message_id": 99}
+    for cmd in ("/antigravity", "/ag acc-1", "/ag warmup", "/ag restart", "/ag export", "/fix_ag"):
+        assert route_antigravity_command(app, 123, cmd) is True
+    assert route_antigravity_callback(app, "ag_cfg:auto_refresh", 123, 50, "cb") is True
+    assert not app.pending.antigravity_cmd_ids
+    assert not app.pending.timestamps
+    assert not app.pending.deadlines
