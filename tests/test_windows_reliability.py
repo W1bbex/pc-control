@@ -109,7 +109,7 @@ def test_state_replace_failure_is_not_marked_as_processed(tmp_path, monkeypatch,
     instance.state_lock = threading.Lock()
     instance.processed_ids = ["previous"]
     monkeypatch.setattr(module, "STATE_PATH", tmp_path / "state.json")
-    with patch.object(module.os, "replace", side_effect=OSError("disk error")):
+    with patch("os.replace", side_effect=OSError("disk error")):
         with pytest.raises(OSError):
             instance.remember_command("new")
     assert instance.processed_ids == ["previous"]

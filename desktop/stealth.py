@@ -27,13 +27,20 @@ class StealthMixin:
     _stealth_offline_since: float | None
 
     if TYPE_CHECKING:
+        _stealth_lock: threading.RLock
+        _stealth_op_lock: threading.RLock
+        _stealth_activating: bool
+        _stealth_is_active: bool
+        _prev_mute_state: bool | None
+        boot_id: Any
+        mqtt_online: bool
         def get_volume(self) -> dict[str, Any]: ...
         def set_volume(self, *, mute: bool) -> Any: ...
         def get_session_seconds(self) -> int: ...
         def publish_telemetry(self) -> None: ...
         def _get_state_lock(self) -> Any: ...
 
-    def _get_stealth_lock(self):
+    def _get_stealth_lock(self) -> threading.RLock:
         lock = getattr(self, "_stealth_lock", None)
         if lock is not None:
             return lock
@@ -45,7 +52,7 @@ class StealthMixin:
             return lock
 
     @staticmethod
-    def minimize_all_windows():
+    def minimize_all_windows() -> None:
         """Minimize every open app window in a single pass."""
         com_initialized = False
         try:
@@ -105,7 +112,7 @@ class StealthMixin:
         return bool(ret)
 
     @staticmethod
-    def turn_off_displays():
+    def turn_off_displays() -> dict[str, str]:
         """Request that Windows powers down every attached display only."""
         result = StealthMixin._send_monitor_command(2, 2000)
         if not result:
@@ -114,7 +121,7 @@ class StealthMixin:
         return {"displays": "off"}
 
     @staticmethod
-    def wake_displays():
+    def wake_displays() -> dict[str, str]:
         """Request that Windows powers up displays and wake up GPU swapchain."""
         win32_ok = False
         mouse_ok = False
@@ -138,14 +145,14 @@ class StealthMixin:
         LOG.warning("Both display wake-up methods failed")
         return {"displays": "unknown", "error": "wake_failed"}
 
-    def _get_stealth_op_lock(self):
+    def _get_stealth_op_lock(self) -> threading.RLock:
         lock = getattr(self, "_stealth_op_lock", None)
         if lock is None:
             lock = threading.RLock()
             self._stealth_op_lock = lock
         return lock
 
-    def handle_stealth_action(self, state: str = "toggle", hotkey=None, timeout=None) -> dict:
+    def handle_stealth_action(self, state: str = "toggle", hotkey: Any = None, timeout: Any = None) -> dict[str, Any]:
         """Handle stealth / blackout mode activation or deactivation."""
         with self._get_stealth_op_lock():
             return self._handle_stealth_action_serialized(state=state, hotkey=hotkey, timeout=timeout)
@@ -155,7 +162,7 @@ class StealthMixin:
             with self._get_state_lock():
                 self.last_telemetry["stealth_mode"] = bool(active)
 
-    def _activate_stealth(self, stealth_lock, prev_mute_snapshot, hotkey, timeout) -> dict:
+    def _activate_stealth(self, stealth_lock: threading.RLock, prev_mute_snapshot: bool | None, hotkey: Any, timeout: Any) -> dict[str, Any]:
         muted_here = False
         prev_mute = prev_mute_snapshot
         activated = False
@@ -187,7 +194,7 @@ class StealthMixin:
                 LOG.warning("Failed to power off displays for stealth mode: %s", err)
         return {"stealth": "active", "active": True}
 
-    def _mute_for_stealth(self, prev_mute):
+    def _mute_for_stealth(self, prev_mute: bool | None) -> tuple[bool | None, bool]:
         try:
             if prev_mute is None:
                 vol = self.get_volume()
@@ -198,13 +205,13 @@ class StealthMixin:
             LOG.warning("Failed to mute audio for stealth mode: %s", err)
             return prev_mute, False
 
-    def _restore_mute_safe(self, prev_mute, msg: str) -> None:
+    def _restore_mute_safe(self, prev_mute: bool, msg: str) -> None:
         try:
             self.set_volume(mute=prev_mute)
         except Exception as err:
             LOG.warning("%s: %s", msg, err)
 
-    def _deactivate_stealth(self, prev_mute_snapshot) -> dict:
+    def _deactivate_stealth(self, prev_mute_snapshot: bool | None) -> dict[str, Any]:
         self.stealth_mgr.deactivate()
         self._set_telemetry_stealth_flag(False)
         if self.stealth_mgr.mute_audio and prev_mute_snapshot is not None:
@@ -212,7 +219,7 @@ class StealthMixin:
         self.wake_displays()
         return {"stealth": "inactive", "active": False}
 
-    def _handle_stealth_action_serialized(self, state: str = "toggle", hotkey=None, timeout=None) -> dict:
+    def _handle_stealth_action_serialized(self, state: str = "toggle", hotkey: Any = None, timeout: Any = None) -> dict[str, Any]:
         stealth_lock = self._get_stealth_lock()
         with stealth_lock:
             target = ("off" if self.stealth_mgr.is_active() else "on") if state == "toggle" else str(state).lower()
@@ -228,7 +235,7 @@ class StealthMixin:
             return self._activate_stealth(stealth_lock, prev_mute_snapshot, hotkey, timeout)
         return self._deactivate_stealth(prev_mute_snapshot)
 
-    def check_stealth_process_exit(self):
+    def check_stealth_process_exit(self) -> None:
         """
         Detects if stealth overlay exited locally (via secret hotkey Win+W+1 or 5x Escape).
         Automatically restores audio mute state, wakes displays, and publishes stealth_exit event to MQTT.
@@ -282,7 +289,7 @@ class StealthMixin:
         except Exception as err:
             LOG.warning("Failed to publish stealth_exit event: %s", err)
 
-    def _check_offline_watchdog_locked(self):
+    def _check_offline_watchdog_locked(self) -> tuple[bool, bool | None]:
         if getattr(self, "_stealth_activating", False) or not self.stealth_mgr.is_active():
             self._stealth_offline_since = None
             return False, None
@@ -317,7 +324,7 @@ class StealthMixin:
         self._stealth_offline_since = None
         return True, prev_mute
 
-    def check_stealth_offline_watchdog(self):
+    def check_stealth_offline_watchdog(self) -> None:
         """Emergency-exit stealth overlay after prolonged MQTT/network loss, keeping displays dark."""
         with self._get_stealth_lock():
             triggered, prev_mute = self._check_offline_watchdog_locked()

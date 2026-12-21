@@ -23,6 +23,34 @@ _MEDIA_DEDUP_LOCK = threading.Lock()
 _INFLIGHT_MEDIA_COMMANDS: set[tuple[int, str]] = set()
 
 
+def _is_media_command_expired(action: Any, command_id: str, expires: Any) -> bool:
+    if expires is None:
+        return False
+    try:
+        expires_ts = float(expires)
+    except (TypeError, ValueError):
+        LOG.warning("Ignoring media command %s with invalid expires=%r", action, expires)
+        return True
+    if not math.isfinite(expires_ts) or time.time() > expires_ts:
+        LOG.info("Ignoring expired media command %s (%s)", action, command_id)
+        return True
+    return False
+
+
+def _claim_media_inflight(agent: Any, action: Any, command_id: str) -> tuple[int, str] | None:
+    is_processed_fn = getattr(agent, "is_command_processed", None)
+    with _MEDIA_DEDUP_LOCK:
+        if callable(is_processed_fn) and is_processed_fn(command_id):
+            LOG.info("Ignoring duplicate media command %s (%s)", action, command_id)
+            return None
+        key = (id(agent), command_id)
+        if key in _INFLIGHT_MEDIA_COMMANDS:
+            LOG.info("Ignoring in-flight duplicate media command %s (%s)", action, command_id)
+            return None
+        _INFLIGHT_MEDIA_COMMANDS.add(key)
+        return key
+
+
 def handle_media_command_payload(agent: Any, payload_str: str) -> None:
     inflight_key: tuple[int, str] | None = None
     try:
@@ -37,32 +65,15 @@ def handle_media_command_payload(agent: Any, payload_str: str) -> None:
         action = cmd.get("action")
         raw_id = cmd.get("id")
         command_id = str(raw_id).strip() if raw_id is not None else ""
-        expires = cmd.get("expires")
-        if expires is not None:
-            try:
-                expires_ts = float(expires)
-            except (TypeError, ValueError):
-                LOG.warning("Ignoring media command %s with invalid expires=%r", action, expires)
-                return
-            if not math.isfinite(expires_ts) or time.time() > expires_ts:
-                LOG.info("Ignoring expired media command %s (%s)", action, command_id)
-                return
+        if _is_media_command_expired(action, command_id, cmd.get("expires")):
+            return
         if command_id:
-            is_processed_fn = getattr(agent, "is_command_processed", None)
-            with _MEDIA_DEDUP_LOCK:
-                if callable(is_processed_fn) and is_processed_fn(command_id):
-                    LOG.info("Ignoring duplicate media command %s (%s)", action, command_id)
-                    return
-                key = (id(agent), command_id)
-                if key in _INFLIGHT_MEDIA_COMMANDS:
-                    LOG.info("Ignoring in-flight duplicate media command %s (%s)", action, command_id)
-                    return
-                _INFLIGHT_MEDIA_COMMANDS.add(key)
-                inflight_key = key
+            inflight_key = _claim_media_inflight(agent, action, command_id)
+            if inflight_key is None:
+                return
         kwargs = {k: v for k, v in cmd.items() if k not in {"action", "id", "expires", "sig"}}
         LOG.info("Received media command: %s (args: %s)", action, kwargs)
-        executed = agent.media_manager.execute_command(action, **kwargs)
-        if executed is False:
+        if agent.media_manager.execute_command(action, **kwargs) is False:
             LOG.warning("Media command %s (%s) was not executed; leaving ID unrecorded for retry", action, command_id)
             return
         if command_id:
@@ -75,6 +86,29 @@ def handle_media_command_payload(agent: Any, payload_str: str) -> None:
                 _INFLIGHT_MEDIA_COMMANDS.discard(inflight_key)
 
 
+def _execute_activity_query_db(db: Any, req: dict[str, Any], live_session: Any) -> Any:
+    from core.activity_db import merge_live_session_into_summary, merge_live_session_into_timeline
+
+    qtype, qval = req.get("type", "summary"), req.get("val", "")
+    if qtype in ("summary", "timeline"):
+        bounds = db._resolve_day_bounds(qval, day_start_ts=req.get("day_start_ts"), day_end_ts=req.get("day_end_ts"))
+        if bounds is None:
+            return []
+        b_start, b_end = bounds
+        if live_session and hasattr(db, "has_recorded_session") and db.has_recorded_session(live_session["app_name"], live_session["started_at"]):
+            live_session = None
+        if qtype == "summary":
+            return merge_live_session_into_summary(db.get_day_summary(qval, day_start_ts=b_start, day_end_ts=b_end), live_session, b_start, b_end)
+        return merge_live_session_into_timeline(db.get_day_timeline(qval, day_start_ts=b_start, day_end_ts=b_end), live_session, b_start, b_end)
+    if qtype == "at":
+        target_ts = float(qval)
+        res = db.get_activity_at(target_ts)
+        if res is None and isinstance(live_session, dict) and float(live_session["started_at"]) <= target_ts <= float(live_session["ended_at"]):
+            return {**live_session, "duration_sec": round(float(live_session["ended_at"]) - float(live_session["started_at"]), 2), "active": True}
+        return res
+    return []
+
+
 def handle_activity_query(agent: Any, payload_str: str) -> None:
     req: dict[str, Any] = {}
     try:
@@ -85,60 +119,17 @@ def handle_activity_query(agent: Any, payload_str: str) -> None:
         sig_ok, sig_reason = verify_command_signature(parsed, topic=TOPIC_ACTIVITY_QUERY)
         if not sig_ok:
             LOG.warning("Rejecting activity query %r: HMAC verification failed (%s)", parsed.get("id"), sig_reason)
-            err_payload = json.dumps({"req": req, "result": [], "error": sig_reason}, ensure_ascii=False)
-            agent.mqtt.publish(TOPIC_ACTIVITY_RESPONSE, payload=err_payload, qos=1)
+            agent.mqtt.publish(TOPIC_ACTIVITY_RESPONSE, payload=json.dumps({"req": req, "result": [], "error": sig_reason}, ensure_ascii=False), qos=1)
             return
+        from core.activity_db import get_activity_db
 
-        from core.activity_db import (
-            get_activity_db,
-            merge_live_session_into_summary,
-            merge_live_session_into_timeline,
-        )
-
-        db = get_activity_db()
         live_session = agent.snapshot_active_session() if hasattr(agent, "snapshot_active_session") else None
-        qtype = req.get("type", "summary")
-        qval = req.get("val", "")
-        day_start_ts = req.get("day_start_ts")
-        day_end_ts = req.get("day_end_ts")
-
-        res: Any = []
-        if qtype in ("summary", "timeline"):
-            bounds = db._resolve_day_bounds(qval, day_start_ts=day_start_ts, day_end_ts=day_end_ts)
-            if bounds is not None:
-                b_start, b_end = bounds
-                if qtype == "summary":
-                    rows = db.get_day_summary(qval, day_start_ts=b_start, day_end_ts=b_end)
-                    if live_session and hasattr(db, "has_recorded_session") and db.has_recorded_session(
-                        live_session["app_name"], live_session["started_at"]
-                    ):
-                        live_session = None
-                    res = merge_live_session_into_summary(rows, live_session, b_start, b_end)
-                else:
-                    rows = db.get_day_timeline(qval, day_start_ts=b_start, day_end_ts=b_end)
-                    if live_session and hasattr(db, "has_recorded_session") and db.has_recorded_session(
-                        live_session["app_name"], live_session["started_at"]
-                    ):
-                        live_session = None
-                    res = merge_live_session_into_timeline(rows, live_session, b_start, b_end)
-        elif qtype == "at":
-            target_ts = float(qval)
-            res = db.get_activity_at(target_ts)
-            if res is None and isinstance(live_session, dict):
-                if float(live_session["started_at"]) <= target_ts <= float(live_session["ended_at"]):
-                    res = {
-                        **live_session,
-                        "duration_sec": round(float(live_session["ended_at"]) - float(live_session["started_at"]), 2),
-                        "active": True,
-                    }
-
-        resp_payload = json.dumps({"req": req, "result": res}, ensure_ascii=False)
-        agent.mqtt.publish(TOPIC_ACTIVITY_RESPONSE, payload=resp_payload, qos=1)
+        res = _execute_activity_query_db(get_activity_db(), req, live_session)
+        agent.mqtt.publish(TOPIC_ACTIVITY_RESPONSE, payload=json.dumps({"req": req, "result": res}, ensure_ascii=False), qos=1)
     except Exception as e:
         LOG.exception("Failed handling activity query")
         try:
-            err_payload = json.dumps({"req": req, "result": [], "error": str(e)}, ensure_ascii=False)
-            agent.mqtt.publish(TOPIC_ACTIVITY_RESPONSE, payload=err_payload, qos=1)
+            agent.mqtt.publish(TOPIC_ACTIVITY_RESPONSE, payload=json.dumps({"req": req, "result": [], "error": str(e)}, ensure_ascii=False), qos=1)
         except Exception as pub_exc:
             LOG.debug("Failed publishing activity query error response: %s", pub_exc)
 

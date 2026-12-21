@@ -30,10 +30,11 @@ class ActionDispatcherMixin:
 
     config: dict[str, Any]
     mqtt: Any
+    _action_executor: concurrent.futures.ThreadPoolExecutor | None
 
     if TYPE_CHECKING:
         def acknowledge(self, command_id: str, status: str, payload: Any = None) -> None: ...
-        def remember_command(self, command_id: str) -> None: ...
+        def remember_command(self, command_id: str) -> bool: ...
         def collect_telemetry(self) -> dict[str, Any]: ...
         def top_processes(self) -> list[dict[str, Any]]: ...
         def make_screenshot(self, command_id: str) -> dict[str, Any]: ...
@@ -59,17 +60,17 @@ class ActionDispatcherMixin:
         def restart_service(self, service: str) -> Any: ...
         def _has_visible_window(self, target_names: Any) -> bool: ...
 
-    def _get_antigravity_service(self):
+    def _get_antigravity_service(self) -> Any:
         return getattr(self, "antigravity_service", None) or getattr(self, "antigravity_manager", None)
 
-    def _pre_suspend_led(self, act_name):
+    def _pre_suspend_led(self, act_name: str) -> None:
         tag = {"sleep": "sleep", "hibernate": "hib", "shutdown": "shut", "restart": "rst"}.get(act_name, act_name)
         try:
             self.mqtt.publish("pc/main/command", f"LED_OFF|agent-{tag}-{int(time.time())}|{int(time.time())+30}", qos=1)
         except Exception as exc:
             LOG.debug("Pre-suspend LED publish failed: %s", exc)
 
-    def _execute_common_action(self, command_id, action, args):
+    def _execute_common_action(self, command_id: str, action: str, args: dict[str, Any]) -> bool:
         return execute_common_agent_action(
             command_id,
             action,
@@ -87,7 +88,7 @@ class ActionDispatcherMixin:
             suspend_fn=suspend_windows_system,
         )
 
-    def _action_diagnose_codex_launch(self, command_id, args):
+    def _action_diagnose_codex_launch(self, command_id: str, args: dict[str, Any]) -> None:
         variant = str(args.get("variant", ""))
         try:
             raw_chatgpt = self.config.get("apps", {}).get("ChatGPT", "")
@@ -103,16 +104,16 @@ class ActionDispatcherMixin:
             result = {"codex_diagnostic": True, "variant": variant, "state": "error", "error": str(error)}
         self.acknowledge(command_id, "executed", result)
 
-    def _action_telemetry(self, command_id, _args):
+    def _action_telemetry(self, command_id: str, _args: Any) -> None:
         self.acknowledge(command_id, "executed", self.collect_telemetry())
 
-    def _action_top_processes(self, command_id, _args):
+    def _action_top_processes(self, command_id: str, _args: Any) -> None:
         self.acknowledge(command_id, "executed", {"processes": self.top_processes()})
 
-    def _action_screenshot(self, command_id, _args):
+    def _action_screenshot(self, command_id: str, _args: Any) -> None:
         self.acknowledge(command_id, "executed", self.make_screenshot(command_id))
 
-    def _action_lock(self, command_id, _args):
+    def _action_lock(self, command_id: str, _args: Any) -> None:
         lock_fn = ctypes.windll.user32.LockWorkStation
         try:
             lock_fn.argtypes = []
@@ -123,8 +124,8 @@ class ActionDispatcherMixin:
             raise RuntimeError("LockWorkStation() returned 0")
         self.acknowledge(command_id, "executed")
 
-    def _action_launch_app(self, command_id, args):
-        def report_progress(data):
+    def _action_launch_app(self, command_id: str, args: dict[str, Any]) -> None:
+        def report_progress(data: Any) -> None:
             self.acknowledge(command_id, "progress", data)
 
         raw_ws = args.get("workspace_id")
@@ -143,12 +144,12 @@ class ActionDispatcherMixin:
         else:
             self.acknowledge(command_id, "executed", res)
 
-    def _action_cancel_workspace(self, command_id, args):
+    def _action_cancel_workspace(self, command_id: str, args: dict[str, Any]) -> None:
         raw_cancel_ws = args.get("workspace_id")
         ws_id = str(raw_cancel_ws) if raw_cancel_ws is not None else ""
         self.acknowledge(command_id, "executed", self.cancel_workspace(ws_id))
 
-    def _action_minimize_all(self, command_id, args):
+    def _action_minimize_all(self, command_id: str, args: dict[str, Any]) -> None:
         try:
             if args.get("verify_codex"):
                 if not self.minimize_workspace_windows():
@@ -161,10 +162,10 @@ class ActionDispatcherMixin:
             LOG.exception("minimize_all failed")
             self.acknowledge(command_id, "failed", {"error": str(error)})
 
-    def _action_screen_off(self, command_id, _args):
+    def _action_screen_off(self, command_id: str, _args: Any) -> None:
         self.acknowledge(command_id, "executed", self.turn_off_displays())
 
-    def _action_stealth_mode(self, command_id, args):
+    def _action_stealth_mode(self, command_id: str, args: dict[str, Any]) -> None:
         res = self.handle_stealth_action(
             state=args.get("state", "toggle"),
             hotkey=args.get("hotkey"),
@@ -173,7 +174,7 @@ class ActionDispatcherMixin:
         ack_status = "failed" if isinstance(res, dict) and res.get("stealth") == "failed" else "executed"
         self.acknowledge(command_id, ack_status, res)
 
-    def _action_volume(self, command_id, args):
+    def _action_volume(self, command_id: str, args: dict[str, Any]) -> None:
         data = self.set_volume(
             percent=args.get("percent"),
             mute=args.get("mute"),
@@ -182,7 +183,7 @@ class ActionDispatcherMixin:
         ack_status = "executed" if data is not None else "failed"
         self.acknowledge(command_id, ack_status, data or {"error": "set_volume_failed"})
 
-    def _action_send_key(self, command_id, args):
+    def _action_send_key(self, command_id: str, args: dict[str, Any]) -> None:
         raw_key = args.get("key")
         key = str(raw_key if raw_key is not None else "esc").lower()
         raw_count = args.get("count")
@@ -195,12 +196,12 @@ class ActionDispatcherMixin:
         else:
             self.acknowledge(command_id, "failed", {"error": f"unsupported key: {key}"})
 
-    def _action_antigravity_list(self, command_id, args):
+    def _action_antigravity_list(self, command_id: str, args: Any) -> None:
         svc = self._get_antigravity_service()
         live = bool(args.get("live", False)) if isinstance(args, dict) else False
         self.acknowledge(command_id, "executed", svc.get_overview(refresh_live=live))
 
-    def _action_antigravity_switch(self, command_id, args):
+    def _action_antigravity_switch(self, command_id: str, args: Any) -> None:
         svc = self._get_antigravity_service()
         acc_id = args.get("account_id") if isinstance(args, dict) else None
         target = args.get("target") if isinstance(args, dict) else None
@@ -208,30 +209,30 @@ class ActionDispatcherMixin:
         res = svc.switch_account(acc_id or "auto", target=target, restart_ide=restart)
         self.acknowledge(command_id, "executed", res)
 
-    def _action_antigravity_warmup(self, command_id, args):
+    def _action_antigravity_warmup(self, command_id: str, args: Any) -> None:
         svc = self._get_antigravity_service()
         target_email = args.get("email") if isinstance(args, dict) else None
         res = svc.run_warmup(target_email=target_email)
         self.acknowledge(command_id, "executed" if res.get("success") else "failed", res)
 
-    def _action_antigravity_settings(self, command_id, args):
+    def _action_antigravity_settings(self, command_id: str, args: Any) -> None:
         svc = self._get_antigravity_service()
         key = str(args.get("key") or "") if isinstance(args, dict) else ""
         val = args.get("value") if isinstance(args, dict) else None
         self.acknowledge(command_id, "executed", svc.update_setting(key, val))
 
-    def _action_antigravity_restart(self, command_id, _args):
+    def _action_antigravity_restart(self, command_id: str, _args: Any) -> None:
         svc = self._get_antigravity_service()
         res = svc.restart_ide()
         self.acknowledge(command_id, "executed" if res.get("restarted") else "failed", res)
 
-    def _action_antigravity_heal(self, command_id, args):
+    def _action_antigravity_heal(self, command_id: str, args: Any) -> None:
         raw_attempts = args.get("attempts") if isinstance(args, dict) else None
         attempts = int(raw_attempts if raw_attempts is not None else 3)
         res = self.heal_vpn_and_antigravity(attempts=attempts)
         self.acknowledge(command_id, "executed" if res.get("success") else "failed", res)
 
-    def _action_antigravity_export(self, command_id, _args):
+    def _action_antigravity_export(self, command_id: str, _args: Any) -> None:
         svc = self._get_antigravity_service()
         bundle = svc.export_accounts(dest_path=EXPORT_PATH)
         self.acknowledge(
@@ -271,7 +272,7 @@ class ActionDispatcherMixin:
         "antigravity_export": "_action_antigravity_export",
     }
 
-    def execute_action(self, command_id, action, args):
+    def execute_action(self, command_id: str, action: str, args: dict[str, Any]) -> None:
         try:
             handler_name = self._ACTION_HANDLERS.get(action)
             if handler_name is not None:
@@ -287,8 +288,8 @@ class ActionDispatcherMixin:
             LOG.exception("Action failed: %s", action)
             self.acknowledge(command_id, "failed", {"error": str(error)})
 
-    def _get_action_executor(self):
-        executor = getattr(self, "_action_executor", None)
+    def _get_action_executor(self) -> concurrent.futures.ThreadPoolExecutor:
+        executor: concurrent.futures.ThreadPoolExecutor | None = getattr(self, "_action_executor", None)
         if executor is None:
             executor = concurrent.futures.ThreadPoolExecutor(
                 max_workers=8,
@@ -297,14 +298,14 @@ class ActionDispatcherMixin:
             self._action_executor = executor
         return executor
 
-    def _shutdown_action_executor(self):
-        executor = getattr(self, "_action_executor", None)
-        self._action_pending_sem = None
+    def _shutdown_action_executor(self) -> None:
+        executor: Any = getattr(self, "_action_executor", None)
+        self._action_pending_sem: Any = None
         if executor is not None:
             self._action_executor = None
             executor.shutdown(wait=False, cancel_futures=True)
 
-    def process_command(self, command):
+    def process_command(self, command: Any) -> None:
         parsed = parse_and_validate_command(
             command,
             topic=TOPIC_COMMAND,
@@ -317,7 +318,8 @@ class ActionDispatcherMixin:
         )
         if parsed is None:
             return
-        command_id, action, args, expires = parsed
+        parsed_any: Any = parsed
+        command_id, action, args, expires = parsed_any
         LOG.info("Executing action=%s id=%s", action, command_id)
         pending_sem = get_bounded_pending_semaphore(self, 48)
         submit_command_with_deadline(

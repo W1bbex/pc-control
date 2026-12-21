@@ -38,8 +38,10 @@ class VpnManagerMixin:
     _init_lock = threading.Lock()
     if TYPE_CHECKING:
         config: dict[str, Any]
+        _incy_lock: threading.RLock
+        _incy_generation: int
 
-    def _get_incy_lock(self):
+    def _get_incy_lock(self) -> threading.RLock:
         lock = getattr(self, "_incy_lock", None)
         if lock is None:
             with VpnManagerMixin._init_lock:
@@ -65,7 +67,7 @@ class VpnManagerMixin:
         return check_incy_vpn_active(probe_fn=cls._run_network_probe)
 
     @classmethod
-    def get_incy_servers(cls) -> list[dict]:
+    def get_incy_servers(cls) -> list[dict[str, Any]]:
         return get_incy_servers()
 
     @staticmethod
@@ -96,7 +98,7 @@ class VpnManagerMixin:
     def _launch_happ_uri(cls, resolved_exe: str, uri: str) -> tuple[bool, int | None]:
         return cls._launch_with_uac_fallback(resolved_exe, uri)
 
-    def _finalize_incy_connection(self, verify_google: bool, already_connected: bool = False) -> dict:
+    def _finalize_incy_connection(self, verify_google: bool, already_connected: bool = False) -> dict[str, Any]:
         if verify_google and not self.probe_google_https(timeout=3.0):
             LOG.warning("INCY connected, but Google HTTPS probe failed! Auto-switching server...")
             heal_res = self.switch_next_incy_server()
@@ -128,49 +130,7 @@ class VpnManagerMixin:
                 LOG.warning("Could not update INCY preferences: %s", e)
             return getattr(self, "_incy_generation", gen) == gen
 
-    def connect_incy_vpn(self, cancel_event=None, timeout=None, verify_google: bool = True) -> dict:
-        """Ensure INCY VPN is connected, autoConnect enabled, and Google HTTPS reachable."""
-        LOG.info("Verifying INCY VPN connection")
-        if self.check_incy_vpn_active():
-            LOG.info("INCY VPN is already active and verified")
-            return self._finalize_incy_connection(verify_google, already_connected=True)
-        if cancel_event and cancel_event.is_set():
-            return {"cancelled": True}
-
-        incy_cmd = self.config.get("apps", {}).get("INCY", r"C:\Program Files\INCY\incy.exe")
-        resolved_exe = os.path.expandvars(str(incy_cmd))
-        if not Path(resolved_exe).exists():
-            LOG.warning("INCY executable not found: %s", resolved_exe)
-            return {"verified": False, "reason": "executable_not_found"}
-
-        with self._get_incy_lock():
-            gen = getattr(self, "_incy_generation", 0) + 1
-            self._incy_generation = gen
-
-        is_running = any(
-            (p.info["name"] or "").lower() == "incy.exe"
-            for p in psutil.process_iter(["name"])
-        )
-        if is_running:
-            LOG.info("INCY process is running but disconnected; stopping to apply autoConnect on fresh launch")
-            if not self._stop_incy_processes():
-                LOG.warning("Failed to stop running INCY process; aborting autoConnect update")
-                return {"verified": False, "reason": "failed_to_stop_existing_incy"}
-
-        if cancel_event and cancel_event.is_set():
-            return {"cancelled": True}
-        if not self._ensure_incy_autoconnect_preference(gen):
-            return {"verified": False, "reason": "superseded"}
-        if cancel_event and cancel_event.is_set():
-            return {"cancelled": True}
-
-        LOG.info("Launching INCY: %s", resolved_exe)
-        launched, err_code = self._launch_incy_executable(resolved_exe)
-        if not launched:
-            return {"verified": False, "reason": "uac_denied_or_failed", "code": err_code}
-
-        if timeout is None:
-            timeout = max(45, int(self.config.get("vpn_ready_delay_seconds", self.config.get("happ_ready_delay_seconds", 45))))
+    def _wait_for_incy_activation(self, gen: int, timeout: int, cancel_event: threading.Event | None, verify_google: bool) -> dict[str, Any]:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if cancel_event and cancel_event.is_set():
@@ -181,15 +141,46 @@ class VpnManagerMixin:
                 LOG.info("INCY VPN connection successfully verified via network probe")
                 return self._finalize_incy_connection(verify_google)
             time.sleep(0.5)
-
         if self.check_incy_vpn_active():
             LOG.info("INCY VPN connection verified at deadline")
             return self._finalize_incy_connection(verify_google)
-
         LOG.warning("INCY VPN verification timed out after %ds", timeout)
         return {"verified": False, "reason": "vpn_verification_timeout"}
 
-    def _apply_incy_server_preference(self, pref_path: Path, servers: list[dict], target_server_id, gen: int):
+    def connect_incy_vpn(self, cancel_event: threading.Event | None = None, timeout: int | None = None, verify_google: bool = True) -> dict[str, Any]:
+        """Ensure INCY VPN is connected, autoConnect enabled, and Google HTTPS reachable."""
+        LOG.info("Verifying INCY VPN connection")
+        if self.check_incy_vpn_active():
+            LOG.info("INCY VPN is already active and verified")
+            return self._finalize_incy_connection(verify_google, already_connected=True)
+        if cancel_event and cancel_event.is_set():
+            return {"cancelled": True}
+        resolved_exe = os.path.expandvars(str(self.config.get("apps", {}).get("INCY", r"C:\Program Files\INCY\incy.exe")))
+        if not Path(resolved_exe).exists():
+            LOG.warning("INCY executable not found: %s", resolved_exe)
+            return {"verified": False, "reason": "executable_not_found"}
+        with self._get_incy_lock():
+            gen = getattr(self, "_incy_generation", 0) + 1
+            self._incy_generation = gen
+        is_running = any((p.info["name"] or "").lower() == "incy.exe" for p in psutil.process_iter(["name"]))
+        if is_running and not self._stop_incy_processes():
+            LOG.warning("Failed to stop running INCY process; aborting autoConnect update")
+            return {"verified": False, "reason": "failed_to_stop_existing_incy"}
+        if cancel_event and cancel_event.is_set():
+            return {"cancelled": True}
+        if not self._ensure_incy_autoconnect_preference(gen):
+            return {"verified": False, "reason": "superseded"}
+        if cancel_event and cancel_event.is_set():
+            return {"cancelled": True}
+        LOG.info("Launching INCY: %s", resolved_exe)
+        launched, err_code = self._launch_incy_executable(resolved_exe)
+        if not launched:
+            return {"verified": False, "reason": "uac_denied_or_failed", "code": err_code}
+        if timeout is None:
+            timeout = max(45, int(self.config.get("vpn_ready_delay_seconds", self.config.get("happ_ready_delay_seconds", 45))))
+        return self._wait_for_incy_activation(gen, timeout, cancel_event, verify_google)
+
+    def _apply_incy_server_preference(self, pref_path: Path, servers: list[dict[str, Any]], target_server_id: str | None, gen: int) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
         with self._get_incy_lock():
             if getattr(self, "_incy_generation", 0) != gen:
                 return None, {"success": False, "error": "Superseded by a newer server switch request"}
@@ -211,7 +202,7 @@ class VpnManagerMixin:
                 return None, {"success": False, "error": f"Failed to write preferences: {e}"}
             return target, None
 
-    def _wait_for_incy_server_reconnect(self, target: dict, gen: int, timeout: float = 25.0) -> dict:
+    def _wait_for_incy_server_reconnect(self, target: dict[str, Any], gen: int, timeout: float = 25.0) -> dict[str, Any]:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if getattr(self, "_incy_generation", 0) != gen:
@@ -238,7 +229,7 @@ class VpnManagerMixin:
             "server_id": target["id"],
         }
 
-    def switch_next_incy_server(self, target_server_id=None) -> dict:
+    def switch_next_incy_server(self, target_server_id: str | None = None) -> dict[str, Any]:
         """Stop INCY, atomically select target/next server in preferences.json, relaunch and wait."""
         servers = self.get_incy_servers()
         if not servers:
@@ -255,6 +246,8 @@ class VpnManagerMixin:
         target, err_res = self._apply_incy_server_preference(pref_path, servers, target_server_id, gen)
         if err_res is not None:
             return err_res
+        if target is None:
+            return {"success": False, "error": "Failed to select INCY server"}
 
         with self._get_incy_lock():
             if getattr(self, "_incy_generation", 0) != gen:
@@ -333,60 +326,50 @@ class VpnManagerMixin:
                     LOG.error("Failed to launch Antigravity executable %s: %s", ag_exe, e)
         return restarted, launch_error
 
-    def heal_vpn_and_antigravity(self, attempts: int = 3, cancel_event=None) -> dict:
-        """Kill stuck IDE, rotate INCY server until Google HTTPS works, and relaunch IDE."""
-        LOG.info("Starting Antigravity & VPN healing routine (attempts=%d)", attempts)
-        if cancel_event and cancel_event.is_set():
-            return {"success": False, "cancelled": True, "error": "Cancelled"}
+    @staticmethod
+    def _sleep_cancelable(seconds: float, cancel_event: threading.Event | None) -> bool:
+        if cancel_event is not None:
+            return bool(cancel_event.wait(seconds))
+        time.sleep(seconds)
+        return False
 
-        self._kill_antigravity_for_heal()
-        working_server = None
+    def _find_working_incy_server(self, attempts: int, cancel_event: threading.Event | None) -> dict[str, Any] | None:
         for attempt in range(1, attempts + 1):
             if cancel_event and cancel_event.is_set():
-                return {"success": False, "cancelled": True, "error": "Cancelled"}
+                return {"cancelled": True}
             LOG.info("Healing attempt %d/%d: switching INCY server", attempt, attempts)
             switch_res = self.switch_next_incy_server()
             if not switch_res.get("success"):
                 LOG.warning("Server switch attempt %d failed: %s", attempt, switch_res.get("error"))
-                if cancel_event and cancel_event.wait(1.0):
-                    return {"success": False, "cancelled": True, "error": "Cancelled"}
-                if not cancel_event:
-                    time.sleep(1.0)
+                if self._sleep_cancelable(1.0, cancel_event):
+                    return {"cancelled": True}
                 continue
-
-            if cancel_event and cancel_event.wait(1.5):
-                return {"success": False, "cancelled": True, "error": "Cancelled"}
-            if not cancel_event:
-                time.sleep(1.5)
+            if self._sleep_cancelable(1.5, cancel_event):
+                return {"cancelled": True}
             if self.probe_google_https(timeout=4.0):
                 LOG.info("Google HTTPS probe succeeded on server %s", switch_res.get("server"))
-                working_server = switch_res
-                break
+                return switch_res
             LOG.warning("Google HTTPS probe failed on server %s; trying next", switch_res.get("server"))
+        return None
 
+    def heal_vpn_and_antigravity(self, attempts: int = 3, cancel_event: threading.Event | None = None) -> dict[str, Any]:
+        """Kill stuck IDE, rotate INCY server until Google HTTPS works, and relaunch IDE."""
+        LOG.info("Starting Antigravity & VPN healing routine (attempts=%d)", attempts)
+        if cancel_event and cancel_event.is_set():
+            return {"success": False, "cancelled": True, "error": "Cancelled"}
+        self._kill_antigravity_for_heal()
+        working_server = self._find_working_incy_server(attempts, cancel_event)
+        if working_server and working_server.get("cancelled"):
+            return {"success": False, "cancelled": True, "error": "Cancelled"}
         if not working_server:
-            if self.check_incy_vpn_active() and self.probe_google_https(timeout=4.0):
-                working_server = {"server": "Текущий сервер INCY", "latency": 0}
-            else:
+            if not (self.check_incy_vpn_active() and self.probe_google_https(timeout=4.0)):
                 return {"success": False, "error": "Не удалось найти сервер INCY с рабочим доступом к Google HTTPS"}
-
+            working_server = {"server": "Текущий сервер INCY", "latency": 0}
         restarted, launch_error = self._relaunch_antigravity_after_heal()
+        base = {"server": working_server.get("server"), "latency": working_server.get("latency", 0), "google_https_ok": True, "restarted_ide": restarted}
         if not restarted:
-            return {
-                "success": False,
-                "server": working_server.get("server"),
-                "latency": working_server.get("latency", 0),
-                "google_https_ok": True,
-                "restarted_ide": False,
-                "error": launch_error or "Не удалось запустить Antigravity IDE",
-            }
-        return {
-            "success": True,
-            "server": working_server.get("server"),
-            "latency": working_server.get("latency", 0),
-            "google_https_ok": True,
-            "restarted_ide": True,
-        }
+            return {"success": False, **base, "error": launch_error or "Не удалось запустить Antigravity IDE"}
+        return {"success": True, **base}
 
     def _resolve_happ_executable(self) -> str:
         happ_cmd = self.config.get("apps", {}).get("Happ", DEFAULT_HAPP_EXECUTABLE)
@@ -395,7 +378,7 @@ class VpnManagerMixin:
             return resolved
         return shutil.which(resolved) or resolved
 
-    def _wait_for_happ_verification(self, started_at: float, timeout, cancel_event) -> dict:
+    def _wait_for_happ_verification(self, started_at: float, timeout: float | None, cancel_event: threading.Event | None) -> dict[str, Any]:
         if timeout is not None:
             verify_timeout = max(0.0, float(timeout) - (time.monotonic() - started_at))
         else:
@@ -417,7 +400,7 @@ class VpnManagerMixin:
         LOG.warning("HAPP VPN connection verification timed out after %ds", verify_timeout)
         return {"verified": False, "reason": "vpn_verification_timeout"}
 
-    def connect_happ_vpn(self, cancel_event=None, timeout=None) -> dict:
+    def connect_happ_vpn(self, cancel_event: threading.Event | None = None, timeout: float | None = None) -> dict[str, Any]:
         """Ensure Happ VPN is connected using the `happ://connect` URL scheme."""
         LOG.info("Connecting HAPP VPN via URL scheme")
         if self.check_happ_vpn_active():

@@ -7,10 +7,7 @@ Thin modular coordinator delegating to desktop mixins and services.
 from __future__ import annotations
 
 import concurrent.futures
-import ctypes
 import json
-import logging
-import logging.handlers
 import os
 import queue
 import signal
@@ -18,8 +15,6 @@ import socket
 import sys
 import threading
 import time
-from ctypes import wintypes
-from pathlib import Path
 from typing import Any
 
 import paho.mqtt.client as mqtt
@@ -30,11 +25,20 @@ from core.agent_common import build_paho_mqtt_client, ensure_mqtt_thread
 from core.antigravity import AntigravityService
 from core.app_emoji_manager import AppEmojiManager
 from core.atomic_files import write_json_atomic
-from core.command_auth import validate_hmac_configuration
 from core.mqtt_fallback import MqttClientWithIpFallback, patch_paho_sockpair
-from core.runtime_config import get_env, load_json_config_file
 from core.stealth_guard import StealthManager
 from desktop.action_dispatcher import ActionDispatcherMixin
+from desktop.agent_bootstrap import (
+    acquire_single_instance as _acquire_single_instance,
+)
+from desktop.agent_bootstrap import (
+    configure_logging,
+    load_agent_config,
+    prune_activity_db_if_due,
+    release_single_instance,
+    stop_background_services,
+    validate_runtime_config,
+)
 from desktop.constants import (
     AGENT_BOOT_ID,
     AGENT_VERSION,
@@ -80,95 +84,12 @@ from desktop.stealth import StealthMixin
 from desktop.telemetry import TelemetryMixin
 from desktop.vpn_manager import VpnManagerMixin
 
-
-def _ensure_dict_section(cfg: dict, key: str) -> dict:
-    section = cfg.get(key)
-    if not isinstance(section, dict):
-        section = {}
-        cfg[key] = section
-    return section
-
-
-def load_agent_config(path: Path = CONFIG_PATH) -> dict:
-    ensure_env_loaded()
-    if not path.exists():
-        return {}
-    config = load_json_config_file(path)
-
-    for env_key, section, cfg_key in (
-        ("MQTT_HOST", "mqtt", "host"),
-        ("MQTT_FALLBACK_IP", "mqtt", "fallback_ip"),
-        ("MQTT_USERNAME", "mqtt", "username"),
-        ("MQTT_PASSWORD", "mqtt", "password"),
-        ("WINDOWS_PASSWORD", "unlock", "password"),
-    ):
-        val = get_env(env_key)
-        if val:
-            _ensure_dict_section(config, section)[cfg_key] = val
-
-    mqtt_port_env = get_env("MQTT_PORT")
-    if mqtt_port_env is not None and mqtt_port_env.strip():
-        raw_port = mqtt_port_env.strip()
-        parsed_port: object = (
-            int(raw_port)
-            if (raw_port.isascii() and raw_port.isdigit() and 1 <= int(raw_port) <= 65535)
-            else raw_port
-        )
-        _ensure_dict_section(config, "mqtt")["port"] = parsed_port
-    return config
-
-
-def configure_logging():
-    LOG_DIR.mkdir(parents=True, exist_ok=True)
-    logger = logging.getLogger("pc-control-agent")
-    logger.setLevel(logging.INFO)
-    formatter = logging.Formatter("%(asctime)s %(levelname)s %(threadName)s %(message)s")
-
-    file_handler = logging.handlers.RotatingFileHandler(
-        LOG_DIR / "agent.log", maxBytes=10 * 1024 * 1024, backupCount=5, encoding="utf-8",
-    )
-    file_handler.setFormatter(formatter)
-
-    root = logging.getLogger()
-    root.setLevel(logging.INFO)
-    if not any(isinstance(h, logging.handlers.RotatingFileHandler) for h in root.handlers):
-        root.addHandler(file_handler)
-
-    logger.propagate = False
-    if not any(isinstance(h, logging.handlers.RotatingFileHandler) for h in logger.handlers):
-        logger.addHandler(file_handler)
-
-    if sys.stdout and getattr(sys.stdout, "isatty", lambda: False)():
-        stream_handler = logging.StreamHandler()
-        stream_handler.setFormatter(formatter)
-        if not any(isinstance(h, logging.StreamHandler) for h in logger.handlers):
-            logger.addHandler(stream_handler)
-
-    return logger
-
-
 LOG = configure_logging()
 patch_paho_sockpair(LOG)
 
 
-def acquire_single_instance():
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.CreateMutexW.restype = wintypes.HANDLE
-    kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
-    kernel32.ReleaseMutex.restype = wintypes.BOOL
-    kernel32.ReleaseMutex.argtypes = [wintypes.HANDLE]
-    kernel32.CloseHandle.restype = wintypes.BOOL
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-
-    mutex = kernel32.CreateMutexW(None, True, "Local\\W1bbexPCControlAgent")
-    if ctypes.get_last_error() == 183:
-        if mutex:
-            try:
-                kernel32.CloseHandle(mutex)
-            except OSError as exc:
-                LOG.debug("Closing duplicate mutex handle failed: %s", exc)
-        raise SystemExit("PC Control Agent is already running")
-    return mutex
+def acquire_single_instance() -> Any:
+    return _acquire_single_instance(LOG)
 
 
 class PCControlAgent(
@@ -180,39 +101,15 @@ class PCControlAgent(
 ):
     """Main Windows desktop agent coordinator."""
 
-    def _validate_runtime_config(self):
-        try:
-            validate_hmac_configuration()
-        except RuntimeError as err:
-            LOG.error("%s", err)
-            sys.exit(1)
-        mqtt_cfg = self.config.get("mqtt")
-        if not isinstance(mqtt_cfg, dict) or not str(mqtt_cfg.get("host") or "").strip():
-            LOG.error("Missing required 'mqtt.host' configuration")
-            sys.exit(1)
-        try:
-            mqtt_port = int(mqtt_cfg.get("port", 8883))
-            if not (1 <= mqtt_port <= 65535):
-                raise ValueError("port out of range")
-            mqtt_cfg["port"] = mqtt_port
-        except (TypeError, ValueError):
-            LOG.error("Invalid 'mqtt.port' configuration: %r", mqtt_cfg.get("port") if isinstance(mqtt_cfg, dict) else None)
-            sys.exit(1)
+    _aux_executor: concurrent.futures.ThreadPoolExecutor | None
 
-        tg_conf = self.config.get("telegram", {})
-        telegram_token = get_env("TELEGRAM_BOT_TOKEN") or tg_conf.get("token") or tg_conf.get("bot_token") or ""
-        raw_tg_uid = get_env("TELEGRAM_USER_ID") or tg_conf.get("user_id") or 0
-        try:
-            telegram_user_id = int(raw_tg_uid) if raw_tg_uid else 0
-        except (TypeError, ValueError):
-            LOG.error("Invalid TELEGRAM_USER_ID / telegram.user_id")
-            sys.exit(1)
-        return telegram_token, telegram_user_id
+    def _validate_runtime_config(self) -> tuple[str, int]:
+        return validate_runtime_config(self.config, LOG)
 
     def _init_runtime_state(self) -> None:
         self.stop_event = threading.Event()
         self.boot_id = AGENT_BOOT_ID
-        self.fast_watcher_thread = None
+        self.fast_watcher_thread: threading.Thread | None = None
         self.command_queue: queue.Queue[Any] = queue.Queue(maxsize=100)
         self.state_lock = threading.Lock()
         self._incy_lock = threading.RLock()
@@ -238,10 +135,10 @@ class PCControlAgent(
         self.in_pc_control_chat = False
         self._last_activity_prune_at = 0.0
 
-    def _init_subsystems(self, telegram_token, telegram_user_id):
+    def _init_subsystems(self, telegram_token: str, telegram_user_id: int) -> None:
         self.emoji_manager = AppEmojiManager(token=telegram_token, user_id=telegram_user_id)
         activity_config = self.config.get("activity_logging", {})
-        self.activity_tracker = None
+        self.activity_tracker: ActivityTracker | None = None
         if activity_config.get("enabled", True):
             self.activity_tracker = ActivityTracker(
                 activity_config, LOG_DIR, self.stop_event, on_foreground_change=self._on_foreground_change,
@@ -271,7 +168,7 @@ class PCControlAgent(
 
         self.setup_mqtt_client()
 
-    def __init__(self):
+    def __init__(self) -> None:
         try:
             self.config = load_agent_config(CONFIG_PATH)
         except ValueError as err:
@@ -281,7 +178,7 @@ class PCControlAgent(
         self._init_runtime_state()
         self._init_subsystems(telegram_token, telegram_user_id)
 
-    def setup_mqtt_client(self):
+    def setup_mqtt_client(self) -> None:
         mqtt_cfg = self.config.get("mqtt", {})
         self.mqtt = build_paho_mqtt_client(
             mqtt_cfg,
@@ -296,12 +193,12 @@ class PCControlAgent(
             old_client=getattr(self, "mqtt", None),
         )
 
-    def ensure_mqtt_connection(self):
+    def ensure_mqtt_connection(self) -> None:
         ensure_mqtt_thread(
             self, setup_fn=self.setup_mqtt_client, connect_fn=self.connect_with_retry, label="Desktop", log=LOG,
         )
 
-    def publish_media_status(self, state):
+    def publish_media_status(self, state: dict[str, Any]) -> None:
         if not getattr(self, "mqtt_online", False):
             return
         try:
@@ -311,7 +208,7 @@ class PCControlAgent(
         except Exception:
             LOG.exception("Failed to publish media status")
 
-    def load_state(self):
+    def load_state(self) -> None:
         try:
             data = json.loads(STATE_PATH.read_text(encoding="utf-8"))
             if isinstance(data, dict) and isinstance(data.get("processed_ids"), list):
@@ -324,14 +221,14 @@ class PCControlAgent(
             LOG.exception("Could not read state.json; keeping existing processed_ids")
             self.processed_ids = getattr(self, "processed_ids", [])
 
-    def save_state(self):
+    def save_state(self) -> None:
         try:
             write_json_atomic(STATE_PATH, {"processed_ids": self.processed_ids[-50:]})
         except Exception:
             LOG.exception("Could not save state")
             raise
 
-    def is_command_processed(self, command_id):
+    def is_command_processed(self, command_id: str) -> bool:
         ids = getattr(self, "processed_ids", None)
         if not isinstance(ids, list):
             return False
@@ -341,7 +238,7 @@ class PCControlAgent(
                 return command_id in self.processed_ids
         return command_id in ids
 
-    def remember_command(self, command_id):
+    def remember_command(self, command_id: str) -> bool:
         with self.state_lock:
             if command_id in self.processed_ids:
                 return False
@@ -354,7 +251,7 @@ class PCControlAgent(
                 raise
             return True
 
-    def on_connect(self, client, userdata, flags, reason_code, properties):
+    def on_connect(self, client: Any, userdata: Any, flags: Any, reason_code: Any, properties: Any) -> None:
         if reason_code.is_failure:
             LOG.error("MQTT rejected connection: %s", reason_code)
             return
@@ -370,24 +267,24 @@ class PCControlAgent(
                 mm.trigger_poll()
         LOG.info("MQTT connected and subscribed to command, media, and activity topics")
 
-    def on_disconnect(self, client, userdata, disconnect_flags, reason_code, properties):
+    def on_disconnect(self, client: Any, userdata: Any, disconnect_flags: Any, reason_code: Any, properties: Any) -> None:
         self.mqtt_online = False
         LOG.warning("MQTT disconnected: %s", reason_code)
 
-    def _get_aux_executor(self):
-        executor = getattr(self, "_aux_executor", None)
+    def _get_aux_executor(self) -> concurrent.futures.ThreadPoolExecutor:
+        executor: concurrent.futures.ThreadPoolExecutor | None = getattr(self, "_aux_executor", None)
         if executor is None:
             executor = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="desktop-aux")
             self._aux_executor = executor
         return executor
 
-    def _shutdown_aux_executor(self, wait: bool = False):
-        executor = getattr(self, "_aux_executor", None)
+    def _shutdown_aux_executor(self, wait: bool = False) -> None:
+        executor: Any = getattr(self, "_aux_executor", None)
         if executor is not None:
             self._aux_executor = None
             executor.shutdown(wait=wait, cancel_futures=not wait)
 
-    def on_message(self, client, userdata, message):
+    def on_message(self, client: Any, userdata: Any, message: Any) -> None:
         topic = message.topic
         payload_str = message.payload.decode("utf-8", errors="replace")
 
@@ -410,8 +307,8 @@ class PCControlAgent(
         except queue.Full:
             LOG.warning("Desktop command queue full; dropping command %s", command.get("id") if isinstance(command, dict) else None)
 
-    def acknowledge(self, command_id, result, data=None):
-        payload = {
+    def acknowledge(self, command_id: str, result: str, data: Any = None) -> None:
+        payload: dict[str, Any] = {
             "id": command_id,
             "result": result,
             "host": socket.gethostname(),
@@ -425,44 +322,19 @@ class PCControlAgent(
         except Exception as err:
             LOG.warning("Failed publishing ACK for %s: %s", command_id, err)
 
-    def _handle_activity_query(self, payload_str: str):
+    def _handle_activity_query(self, payload_str: str) -> None:
         handle_activity_query(self, payload_str)
 
     def _prune_activity_db_if_due(self, *, force: bool = False) -> int:
-        now = time.time()
-        if not force and (now - getattr(self, "_last_activity_prune_at", 0.0)) < 86400.0:
-            return 0
-        activity_cfg = self.config.get("activity_logging", {}) if isinstance(getattr(self, "config", None), dict) else {}
-        if not isinstance(activity_cfg, dict):
-            activity_cfg = {}
-        raw_days = activity_cfg.get("retention_days", 30)
-        retention_days = 30 if raw_days is None else raw_days
-        if isinstance(retention_days, bool):
-            return 0
-        try:
-            days = int(retention_days)
-        except (TypeError, ValueError):
-            return 0
-        self._last_activity_prune_at = now
-        if days <= 0:
-            return 0
-        try:
-            from core.activity_db import get_activity_db
+        return prune_activity_db_if_due(self, LOG, force=force)
 
-            deleted = get_activity_db().prune_old_sessions(days, now=now)
-            if deleted > 0:
-                LOG.info("Pruned %d expired activity sessions older than %d days", deleted, days)
-            return deleted
-        except Exception:
-            LOG.exception("Failed pruning expired activity sessions")
-            return 0
-
-    def _on_foreground_change(self, exe_path, proc_name, title):
+    def _on_foreground_change(self, exe_path: str | None, proc_name: str, title: str | None) -> None:
         """Route ActivityTracker transitions unless fast_watcher_thread is active."""
-        if not getattr(self, "fast_watcher_thread", None) or not self.fast_watcher_thread.is_alive():
+        thread = getattr(self, "fast_watcher_thread", None)
+        if thread is None or not thread.is_alive():
             self._handle_active_app_change(exe_path, proc_name, title)
 
-    def publish_status(self, force=False):
+    def publish_status(self, force: bool = False) -> None:
         if not getattr(self, "mqtt_online", False):
             return
         lock = getattr(self, "state_lock", None)
@@ -487,21 +359,21 @@ class PCControlAgent(
         }
         self.mqtt.publish(TOPIC_STATUS, json.dumps(payload, ensure_ascii=False), qos=1, retain=True)
 
-    def make_screenshot(self, command_id):
+    def make_screenshot(self, command_id: str) -> dict[str, Any]:
         payload, meta = capture_desktop_screenshot(command_id)
         info = self.mqtt.publish(TOPIC_SCREENSHOT, payload=payload, qos=0, retain=False)
         if info.rc != mqtt.MQTT_ERR_SUCCESS:
             raise RuntimeError("MQTT rejected screenshot")
         return meta
 
-    def _fast_foreground_watcher_loop(self):
+    def _fast_foreground_watcher_loop(self) -> None:
         run_fast_foreground_watcher(self)
 
-    def connect_with_retry(self, max_attempts=None, timeout_per_attempt=20):
+    def connect_with_retry(self, max_attempts: int | None = None, timeout_per_attempt: float = 20) -> bool:
         return connect_mqtt_with_retry(self, max_attempts=max_attempts, timeout_per_attempt=timeout_per_attempt)
 
-    def _start_shutdown_watcher(self):
-        def _on_shutdown(is_logoff: bool = False):
+    def _start_shutdown_watcher(self) -> None:
+        def _on_shutdown(is_logoff: bool = False) -> None:
             self._shutdown_detected = not is_logoff
             publish_agent_shutdown_notice(
                 self, cmd_id_prefix="agent-shutdown", wait_sleep_sec=0.3, include_graceful=not is_logoff,
@@ -510,7 +382,7 @@ class PCControlAgent(
 
         start_shutdown_watcher(_on_shutdown)
 
-    def _start_background_services(self):
+    def _start_background_services(self) -> None:
         self.sensor_helper.start()
         self.media_manager.start()
         self._prune_activity_db_if_due(force=True)
@@ -529,10 +401,10 @@ class PCControlAgent(
         self._start_shutdown_watcher()
         psutil.cpu_percent(interval=None)
 
-    def _stop_pre_connect_services(self):
+    def _stop_pre_connect_services(self) -> None:
         self._stop_background_services()
 
-    def _run_main_loop_iteration(self, interval, next_telemetry):
+    def _run_main_loop_iteration(self, interval: int, next_telemetry: float) -> float:
         self.ensure_mqtt_connection()
         self.check_stealth_offline_watchdog()
         self.check_stealth_process_exit()
@@ -559,10 +431,10 @@ class PCControlAgent(
         self._prune_activity_db_if_due()
         return next_telemetry
 
-    def _flush_active_activity_session(self):
+    def _flush_active_activity_session(self) -> None:
         flush_active_activity_session(self)
 
-    def _publish_exit_notifications(self):
+    def _publish_exit_notifications(self) -> None:
         publish_agent_shutdown_notice(
             self,
             cmd_id_prefix="agent-exit",
@@ -570,34 +442,10 @@ class PCControlAgent(
             include_graceful=bool(getattr(self, "_shutdown_detected", False)),
         )
 
-    def _stop_background_services(self):
-        self.media_manager.stop()
-        for label, fn in (("mqtt loop_stop", self.mqtt.loop_stop), ("mqtt disconnect", self.mqtt.disconnect)):
-            try:
-                fn()
-            except Exception as exc:
-                LOG.debug("%s error on shutdown: %s", label, exc)
-        if hasattr(self, "antigravity_service"):
-            self.antigravity_service.stop()
-        self.sensor_helper.stop()
-        if self.activity_tracker:
-            self.activity_tracker.stop()
-        fast_watcher = getattr(self, "fast_watcher_thread", None)
-        if fast_watcher is not None and hasattr(fast_watcher, "is_alive") and fast_watcher.is_alive():
-            try:
-                fast_watcher.join(timeout=1.0)
-            except Exception as exc:
-                LOG.debug("Foreground watcher join failed: %s", exc)
-        self._shutdown_action_executor()
-        self._shutdown_aux_executor(wait=True)
-        try:
-            from core.activity_db import close_activity_db
+    def _stop_background_services(self) -> None:
+        stop_background_services(self, LOG)
 
-            close_activity_db()
-        except Exception as exc:
-            LOG.debug("Activity DB close failed: %s", exc)
-
-    def run(self):
+    def run(self) -> None:
         connected = False
         try:
             self._start_background_services()
@@ -624,12 +472,12 @@ class PCControlAgent(
             self._stop_background_services()
 
 
-def main():
+def main() -> None:
     ensure_env_loaded()
     mutex = acquire_single_instance()
     agent = PCControlAgent()
 
-    def stop_agent(signum, frame):
+    def stop_agent(signum: int, frame: Any) -> None:
         agent.stop_event.set()
 
     signal.signal(signal.SIGINT, stop_agent)
@@ -638,16 +486,7 @@ def main():
     try:
         agent.run()
     finally:
-        try:
-            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            kernel32.ReleaseMutex.restype = wintypes.BOOL
-            kernel32.ReleaseMutex.argtypes = [wintypes.HANDLE]
-            kernel32.CloseHandle.restype = wintypes.BOOL
-            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-            kernel32.ReleaseMutex(mutex)
-            kernel32.CloseHandle(mutex)
-        except Exception as exc:
-            LOG.debug("Single-instance mutex cleanup skipped: %s", exc)
+        release_single_instance(mutex, LOG)
 
 
 if __name__ == "__main__":

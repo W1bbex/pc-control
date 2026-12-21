@@ -149,7 +149,7 @@ def test_codex_launch_handles_bare_executable_without_dir(monkeypatch):
         return mock_proc
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
-    monkeypatch.setattr(codex_launch, "_codex_processes", lambda: [])
+    monkeypatch.setattr(codex_launch, "_codex_processes", list)
 
     with patch("os.path.isfile", return_value=True):
         res = codex_launch.diagnose_codex_launch(variant="1", alias="chatgpt.exe", has_visible_window=lambda names: True, timeout=0.1)

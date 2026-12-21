@@ -10,13 +10,6 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-CORE_DIR = BASE_DIR / "core"
-if str(BASE_DIR) not in sys.path:
-    sys.path.insert(0, str(BASE_DIR))
-if str(CORE_DIR) not in sys.path:
-    sys.path.insert(0, str(CORE_DIR))
-
 from core.runtime_config import (
     AGENT_VERSION as AGENT_VERSION,
 )
@@ -36,6 +29,13 @@ from core.runtime_config import (
     get_cached_boot_time,
     resolve_state_path,
 )
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+CORE_DIR = BASE_DIR / "core"
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+if str(CORE_DIR) not in sys.path:
+    sys.path.insert(0, str(CORE_DIR))
 
 AGENT_BOOT_ID = f"desktop-{uuid.uuid4().hex[:12]}"
 

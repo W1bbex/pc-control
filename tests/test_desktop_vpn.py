@@ -251,6 +251,58 @@ def test_get_incy_servers_filters_russia_and_sorts_by_latency(tmp_path):
     assert [s["name"] for s in servers] == ["🇫🇮 Финляндия", "🇨🇭 Швейцария", "🇸🇪 Швеция", "🇩🇪 Германия"]
 
 
+def test_vpn_probes_terminate_escalation_and_network_fallback(tmp_path, monkeypatch):
+    from desktop import vpn_probes
+
+    # stop_incy_processes: enumerate error -> False
+    def _boom_iter(*_a, **_kw):
+        raise RuntimeError("psutil fail")
+
+    monkeypatch.setattr(vpn_probes.psutil, "process_iter", _boom_iter)
+    assert vpn_probes.stop_incy_processes() is False
+
+    # stop_incy_processes: terminate fails + kill escalates + still alive -> False
+    stub = MagicMock()
+    stub.info = {"name": "incy.exe", "pid": 42}
+    stub.terminate.side_effect = RuntimeError("deny")
+    stub.kill.side_effect = RuntimeError("deny kill")
+    monkeypatch.setattr(vpn_probes.psutil, "process_iter", lambda *_a, **_kw: [stub])
+    monkeypatch.setattr(vpn_probes.psutil, "wait_procs", lambda procs, timeout=0: ([], list(procs)))
+    assert vpn_probes.stop_incy_processes() is False
+
+    # load_incy_preferences: corrupt / non-dict raise ValueError
+    corrupt = tmp_path / "prefs.json"
+    corrupt.write_text("{bad", encoding="utf-8")
+    with pytest.raises(ValueError, match="Corrupted"):
+        vpn_probes.load_incy_preferences(corrupt)
+    corrupt.write_text("[]", encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid"):
+        vpn_probes.load_incy_preferences(corrupt)
+
+    # run_network_probe: TCP fails, HTTP 204 succeeds; then both fail -> False
+    class _FailSock:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def settimeout(self, _t):
+            pass
+
+        def connect(self, _addr):
+            raise OSError("refused")
+
+    monkeypatch.setattr(vpn_probes.socket, "socket", lambda *_a, **_kw: _FailSock())
+    mock_resp = MagicMock()
+    mock_resp.getcode.return_value = 204
+    mock_resp.__enter__.return_value = mock_resp
+    with patch("desktop.vpn_probes.urllib.request.urlopen", return_value=mock_resp):
+        assert vpn_probes.run_network_probe(timeout=0.5) is True
+    with patch("desktop.vpn_probes.urllib.request.urlopen", side_effect=OSError("offline")):
+        assert vpn_probes.run_network_probe(timeout=0.5) is False
+
+
 def test_switch_next_incy_server_rotates_preferences_and_relaunches(tmp_path):
     pref_file = tmp_path / "preferences.json"
     pref_file.write_text(json.dumps({"selectedServerId": "s1", "autoConnect": False}), encoding="utf-8")

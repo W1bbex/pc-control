@@ -43,7 +43,7 @@ def _update_title_and_emoji(
         LOG.debug("Active app title publish skipped for %s: %s", exe_key, exc)
 
 
-@dataclass
+@dataclass(slots=True)
 class ForegroundWatcherState:
     """Pure state machine governing foreground window resolution, backoff, and title tracking."""
 
@@ -121,6 +121,23 @@ def _clear_chat_flag(agent: Any) -> None:
         agent.in_pc_control_chat = False
 
 
+def _process_resolved_foreground(agent: Any, state: ForegroundWatcherState, hwnd: int) -> None:
+    exe_path, exe_name, title = resolve_hwnd_app_info(hwnd)
+    if not exe_name:
+        state.on_resolve_failed(hwnd, time.monotonic())
+        agent._close_active_session()
+        _clear_chat_flag(agent)
+        return
+    outcome = state.on_resolved(hwnd, exe_name, title)
+    if outcome == "app_changed":
+        with agent.state_lock:
+            agent.in_pc_control_chat = is_telegram_control_chat(state.last_exe_key, title)
+        agent._handle_active_app_change(exe_path, exe_name, title)
+    elif outcome == "title_changed":
+        in_chat = is_telegram_control_chat(state.last_exe_key, title)
+        _update_title_and_emoji(agent, state.last_exe_key, exe_name, title, in_chat, publish_now=True)
+
+
 def run_fast_foreground_watcher(agent: Any) -> None:
     state = ForegroundWatcherState()
 
@@ -134,20 +151,7 @@ def run_fast_foreground_watcher(agent: Any) -> None:
                     agent._close_active_session()
                     _clear_chat_flag(agent)
             elif step == "resolve":
-                exe_path, exe_name, title = resolve_hwnd_app_info(hwnd)
-                if not exe_name:
-                    state.on_resolve_failed(hwnd, time.monotonic())
-                    agent._close_active_session()
-                    _clear_chat_flag(agent)
-                else:
-                    outcome = state.on_resolved(hwnd, exe_name, title)
-                    if outcome == "app_changed":
-                        with agent.state_lock:
-                            agent.in_pc_control_chat = is_telegram_control_chat(state.last_exe_key, title)
-                        agent._handle_active_app_change(exe_path, exe_name, title)
-                    elif outcome == "title_changed":
-                        in_chat = is_telegram_control_chat(state.last_exe_key, title)
-                        _update_title_and_emoji(agent, state.last_exe_key, exe_name, title, in_chat, publish_now=True)
+                _process_resolved_foreground(agent, state, hwnd)
             elif step == "title_only":
                 title = get_window_title(hwnd)
                 if state.on_title_polled(title):

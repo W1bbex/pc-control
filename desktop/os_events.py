@@ -73,12 +73,12 @@ def start_shutdown_watcher(on_shutdown_callback: Callable[..., None]) -> None:
     """Spawns a daemon thread running a hidden Win32 window message loop to capture WM_ENDSESSION."""
     endsession_logoff = 0x80000000
 
-    def _watcher():
+    def _watcher() -> None:
         try:
             import win32con
             import win32gui
 
-            def wndproc(hwnd, msg, wparam, lparam):
+            def wndproc(hwnd: Any, msg: int, wparam: Any, lparam: Any) -> Any:
                 if msg == win32con.WM_QUERYENDSESSION:
                     return 1
                 if msg == win32con.WM_ENDSESSION:
@@ -117,7 +117,7 @@ def start_shutdown_watcher(on_shutdown_callback: Callable[..., None]) -> None:
     threading.Thread(target=_watcher, name="shutdown-watcher", daemon=True).start()
 
 
-@dataclass
+@dataclass(slots=True)
 class _Win32SigState:
     initialized: bool = False
     lock: threading.Lock = field(default_factory=threading.Lock)
@@ -126,7 +126,7 @@ class _Win32SigState:
 _WIN32_SIG_STATE = _Win32SigState()
 
 
-def _ensure_win32_signatures():
+def _ensure_win32_signatures() -> None:
     if _WIN32_SIG_STATE.initialized or sys.platform != "win32":
         return
     with _WIN32_SIG_STATE.lock:

@@ -20,51 +20,41 @@ from core.atomic_files import write_json_atomic
 LOG = logging.getLogger("pc-control-agent")
 
 
+def _signal_incy_procs(procs: list, method: str) -> None:
+    for p in procs:
+        try:
+            getattr(p, method)()
+        except psutil.NoSuchProcess:
+            pass
+        except Exception as e:
+            LOG.warning("Failed %s INCY process pid=%s: %s", method, getattr(p, "pid", "?"), e)
+
+
 def stop_incy_processes() -> bool:
     """Terminate running incy.exe processes, escalating to kill if needed."""
     try:
-        incy_procs = [
-            p for p in psutil.process_iter(["name", "pid"])
-            if (p.info["name"] or "").lower() == "incy.exe"
-        ]
+        incy_procs = [p for p in psutil.process_iter(["name", "pid"]) if (p.info["name"] or "").lower() == "incy.exe"]
     except Exception as e:
         LOG.warning("Failed to enumerate INCY processes: %s", e)
         return False
     if not incy_procs:
         return True
-
-    for p in incy_procs:
-        try:
-            p.terminate()
-        except psutil.NoSuchProcess:
-            pass
-        except Exception as e:
-            LOG.warning("Failed terminating INCY process pid=%s: %s", getattr(p, "pid", "?"), e)
-
+    _signal_incy_procs(incy_procs, "terminate")
     try:
         _gone, alive = psutil.wait_procs(incy_procs, timeout=3.0)
     except Exception as e:
         LOG.warning("Failed waiting for INCY termination: %s", e)
         return False
-
     if alive:
         LOG.warning("INCY processes still running after terminate (%d); escalating to kill", len(alive))
-        for p in alive:
-            try:
-                p.kill()
-            except psutil.NoSuchProcess:
-                pass
-            except Exception as e:
-                LOG.warning("Failed killing INCY process pid=%s: %s", getattr(p, "pid", "?"), e)
+        _signal_incy_procs(alive, "kill")
         try:
             _gone2, alive = psutil.wait_procs(alive, timeout=2.0)
         except Exception as e:
             LOG.warning("Failed waiting for INCY kill: %s", e)
             return False
-
     if alive:
-        pids = [getattr(p, "pid", "?") for p in alive]
-        LOG.error("INCY processes did not terminate (PIDs: %s); aborting preferences update", pids)
+        LOG.error("INCY processes did not terminate (PIDs: %s); aborting preferences update", [getattr(p, "pid", "?") for p in alive])
         return False
     return True
 

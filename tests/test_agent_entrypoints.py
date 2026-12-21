@@ -163,7 +163,7 @@ def test_desktop_agent_main_loop_iteration_and_run_lifecycle() -> None:
         patch("agent.acquire_single_instance", return_value=99),
         patch("agent.PCControlAgent", return_value=fake_ag),
         patch("agent.signal.signal"),
-        patch("agent.ctypes.WinDLL", create=True, return_value=fake_k32),
+        patch("desktop.agent_bootstrap.ctypes.WinDLL", create=True, return_value=fake_k32),
     ):
         agent.main()
     fake_ag.run.assert_called_once()

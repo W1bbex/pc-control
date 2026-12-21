@@ -12,6 +12,7 @@ import socket
 import threading
 import time
 from ctypes import wintypes
+from typing import Any
 
 import psutil
 
@@ -28,6 +29,7 @@ from core.hardware_utils import (
 )
 from core.process_utils import get_top_processes
 from core.runtime_config import activity_privacy_flags
+from desktop.audio_control import get_system_volume, set_system_volume
 from desktop.constants import (
     AGENT_BOOT_ID,
     AGENT_START_TIME,
@@ -44,7 +46,20 @@ _STATE_LOCK_INIT_GUARD = threading.Lock()
 class TelemetryMixin:
     """Provides system hardware metrics, network rates, audio control, and telemetry publishing."""
 
-    def _get_state_lock(self):
+    sensor_helper: Any
+    stealth_mgr: Any
+    emoji_manager: Any
+    mqtt: Any
+    state_lock: Any
+    last_telemetry: dict[str, Any]
+    in_pc_control_chat: bool
+    current_session_app: str | None
+    current_session_title: str | None
+    current_session_exe: str | None
+    current_session_start: float | None
+    current_session_emoji_id: str | None
+
+    def _get_state_lock(self) -> Any:
         lock = getattr(self, "state_lock", None)
         if lock is not None:
             return lock
@@ -56,15 +71,15 @@ class TelemetryMixin:
             return lock
 
     @staticmethod
-    def get_cpu_name():
+    def get_cpu_name() -> str:
         return read_cpu_name()
 
     @staticmethod
-    def get_local_ip():
+    def get_local_ip() -> str:
         return resolve_local_ip()
 
     @staticmethod
-    def get_session_seconds():
+    def get_session_seconds() -> int:
         try:
             for p in psutil.process_iter(["name", "create_time"]):
                 if p.info["name"] and p.info["name"].lower() == "explorer.exe":
@@ -76,7 +91,7 @@ class TelemetryMixin:
         return max(0, int(time.time() - AGENT_START_TIME))
 
     @staticmethod
-    def get_idle_seconds():
+    def get_idle_seconds() -> int | None:
         class LastInputInfo(ctypes.Structure):
             _fields_ = [
                 ("cbSize", ctypes.c_uint),
@@ -106,16 +121,16 @@ class TelemetryMixin:
         return max(0, int(elapsed_ms / 1000))
 
     @staticmethod
-    def get_foreground_window_safe():
+    def get_foreground_window_safe() -> Any:
         try:
             user32 = ctypes.windll.user32
             user32.GetForegroundWindow.restype = wintypes.HWND
             user32.GetForegroundWindow.argtypes = []
             return user32.GetForegroundWindow() or None
-        except Exception:
+        except (AttributeError, OSError, ctypes.ArgumentError):
             return None
 
-    def get_active_application_info(self):
+    def get_active_application_info(self) -> tuple[str, Any, str | None]:
         desktop_emoji = ICONS.get("screen") or ICONS.get("apps", "5330015235644368681")
         try:
             user32 = ctypes.windll.user32
@@ -182,197 +197,105 @@ class TelemetryMixin:
             return "Рабочий стол", desktop_emoji, None
 
     @staticmethod
-    def query_gpu():
+    def query_gpu() -> Any:
         return query_nvidia_gpu(logger=LOG, warn_on_error=True)
 
     @staticmethod
-    def get_volume():
-        import pythoncom
+    def get_volume() -> Any:
+        return get_system_volume()
 
-        co_init = False
-        endpoint = None
-        try:
-            try:
-                pythoncom.CoInitialize()
-                co_init = True
-            except Exception as exc:
-                LOG.debug("COM initialization skipped: %s", exc)
-            from pycaw.pycaw import AudioUtilities
+    def set_volume(self, percent: Any = None, mute: Any = None, toggle: bool = False) -> Any:
+        return set_system_volume(percent=percent, mute=mute, toggle=toggle)
 
-            endpoint = AudioUtilities.GetSpeakers().EndpointVolume
-            return {
-                "percent": round(endpoint.GetMasterVolumeLevelScalar() * 100),
-                "muted": bool(endpoint.GetMute()),
-            }
-        except Exception:
-            return None
-        finally:
-            endpoint = None
-            if co_init:
-                try:
-                    pythoncom.CoUninitialize()
-                except Exception as exc:
-                    LOG.debug("COM uninitialization failed: %s", exc)
-
-    def set_volume(self, percent=None, mute=None, toggle=False):
-        import pythoncom
-
-        co_init = False
-        endpoint = None
-        try:
-            try:
-                pythoncom.CoInitialize()
-                co_init = True
-            except Exception as exc:
-                LOG.debug("COM initialization skipped: %s", exc)
-            from pycaw.pycaw import AudioUtilities
-
-            endpoint = AudioUtilities.GetSpeakers().EndpointVolume
-
-            if toggle:
-                endpoint.SetMute(not bool(endpoint.GetMute()), None)
-            elif mute is not None:
-                endpoint.SetMute(bool(mute), None)
-
-            if percent is not None:
-                value = max(0, min(100, int(percent))) / 100.0
-                endpoint.SetMasterVolumeLevelScalar(value, None)
-
-            return {
-                "percent": round(
-                    endpoint.GetMasterVolumeLevelScalar() * 100
-                ),
-                "muted": bool(endpoint.GetMute()),
-            }
-        except Exception:
-            return None
-        finally:
-            endpoint = None
-            if co_init:
-                try:
-                    pythoncom.CoUninitialize()
-                except Exception as exc:
-                    LOG.debug("COM uninitialization failed: %s", exc)
-
-    def network_rates(self):
+    def network_rates(self) -> dict[str, Any]:
         return compute_network_rates(self, self._get_state_lock())
 
-    def collect_telemetry(self):
-        now = time.time()
-        with self._get_state_lock():
-            app_seq_before = getattr(self, "_active_app_seq", 0)
-        memory = psutil.virtual_memory()
-        frequency = psutil.cpu_freq()
+    @staticmethod
+    def _safe_sensor_val(sensor: dict[str, Any]) -> float | None:
+        val = sensor.get("value")
+        if val is None or isinstance(val, bool):
+            return None
+        try:
+            parsed = float(val)
+            return parsed if math.isfinite(parsed) else None
+        except (ValueError, TypeError):
+            return None
 
-        disks = []
-        seen_devices = set()
+    @staticmethod
+    def _collect_fixed_disks() -> list[dict[str, Any]]:
+        disks: list[dict[str, Any]] = []
+        seen_devices: set[str] = set()
         get_drive_type = ctypes.windll.kernel32.GetDriveTypeW
         try:
             get_drive_type.argtypes = [wintypes.LPCWSTR]
             get_drive_type.restype = wintypes.UINT
         except (AttributeError, TypeError):
             pass
-        drive_fixed = 3
         for partition in psutil.disk_partitions(all=False):
-            if partition.device in seen_devices:
-                continue
-            if get_drive_type(partition.mountpoint) != drive_fixed:
+            if partition.device in seen_devices or get_drive_type(partition.mountpoint) != 3:
                 continue
             seen_devices.add(partition.device)
             try:
                 usage = psutil.disk_usage(partition.mountpoint)
-                disks.append(
-                    {
-                        "drive": partition.device.rstrip("\\"),
-                        "total_gb": round(usage.total / 1_000_000_000, 1),
-                        "free_gb": round(usage.free / 1_000_000_000, 1),
-                        "used_percent": round(usage.percent, 1),
-                    }
-                )
+                disks.append({
+                    "drive": partition.device.rstrip("\\"),
+                    "total_gb": round(usage.total / 1_000_000_000, 1),
+                    "free_gb": round(usage.free / 1_000_000_000, 1),
+                    "used_percent": round(usage.percent, 1),
+                })
             except OSError:
                 continue
+        return disks
 
-        def _safe_sensor_val(s):
-            val = s.get("value")
-            if val is None or isinstance(val, bool):
-                return None
-            try:
-                parsed = float(val)
-                return parsed if math.isfinite(parsed) else None
-            except (ValueError, TypeError):
-                return None
-
-        sensors = self.sensor_helper.snapshot()
+    def _collect_sensor_snapshot(self) -> tuple[list[dict[str, Any]], float | None]:
         temperatures = []
-        for sensor in sensors:
+        for sensor in self.sensor_helper.snapshot():
             stype = sensor.get("type")
             if stype not in ("Temperature", "Fan", "Power"):
                 continue
-            parsed_val = _safe_sensor_val(sensor)
-            if parsed_val is None:
+            parsed_val = self._safe_sensor_val(sensor)
+            if parsed_val is None or (stype != "Fan" and parsed_val == 0):
                 continue
-            if stype == "Fan" or parsed_val != 0:
-                temperatures.append(sensor)
-                if len(temperatures) >= 60:
-                    break
-
-        cpu_temperature = next(
-            (
-                parsed
-                for sensor in temperatures
-                if sensor.get("hardware_type") == "Cpu"
-                and sensor.get("type") == "Temperature"
-                for parsed in (_safe_sensor_val(sensor),)
-                if parsed is not None and parsed > 5
-            ),
+            temperatures.append(sensor)
+            if len(temperatures) >= 60:
+                break
+        cpu_temp = next(
+            (p for s in temperatures if s.get("hardware_type") == "Cpu" and s.get("type") == "Temperature"
+             for p in (self._safe_sensor_val(s),) if p is not None and p > 5),
             None,
         )
+        return temperatures, cpu_temp
+
+    def collect_telemetry(self) -> dict[str, Any]:
+        now = time.time()
+        with self._get_state_lock():
+            app_seq_before = getattr(self, "_active_app_seq", 0)
+        memory, frequency = psutil.virtual_memory(), psutil.cpu_freq()
+        disks = self._collect_fixed_disks()
+        temperatures, cpu_temperature = self._collect_sensor_snapshot()
         idle_seconds = self.get_idle_seconds()
         active_app, active_emoji, active_title = self.get_active_application_info()
-
         is_pc_control = is_telegram_control_chat(active_app, active_title)
         act_enabled, include_titles, _ = activity_privacy_flags(getattr(self, "config", None))
-        pub_app = active_app if act_enabled else None
-        pub_emoji = active_emoji if act_enabled else None
-        pub_title = active_title if include_titles else None
-
         telemetry = {
-            "timestamp": int(now),
-            "ts": now,
-            "agent_mode": "desktop",
-            "host": socket.gethostname(),
-            "os": platform.system().lower(),
-            "windows": platform.platform(),
-            "local_ip": self.get_local_ip(),
+            "timestamp": int(now), "ts": now, "agent_mode": "desktop", "host": socket.gethostname(),
+            "os": platform.system().lower(), "windows": platform.platform(), "local_ip": self.get_local_ip(),
             "uptime_seconds": max(0, int(time.time() - get_cached_boot_time())),
             "boot_id": getattr(self, "boot_id", AGENT_BOOT_ID),
             "cpu": {
-                "name": self.get_cpu_name(),
-                "load_percent": round(psutil.cpu_percent(interval=None), 1),
-                "temp_c": cpu_temperature,
-                "logical_cores": psutil.cpu_count(),
-                "frequency_mhz": (
-                    round(frequency.current)
-                    if frequency and frequency.current
-                    else None
-                ),
+                "name": self.get_cpu_name(), "load_percent": round(psutil.cpu_percent(interval=None), 1),
+                "temp_c": cpu_temperature, "logical_cores": psutil.cpu_count(),
+                "frequency_mhz": round(frequency.current) if frequency and frequency.current else None,
             },
-            "memory": memory_telemetry(memory),
-            "gpu": self.query_gpu(),
-            "disks": disks,
-            "network": self.network_rates(),
-            "volume": self.get_volume(),
-            "idle_seconds": idle_seconds,
-            "session_seconds": self.get_session_seconds(),
-            "active_application": pub_app,
-            "active_application_emoji_id": pub_emoji,
-            "active_window_title": pub_title,
+            "memory": memory_telemetry(memory), "gpu": self.query_gpu(), "disks": disks,
+            "network": self.network_rates(), "volume": self.get_volume(),
+            "idle_seconds": idle_seconds, "session_seconds": self.get_session_seconds(),
+            "active_application": active_app if act_enabled else None,
+            "active_application_emoji_id": active_emoji if act_enabled else None,
+            "active_window_title": active_title if include_titles else None,
             "in_pc_control_chat": is_pc_control,
-            "user_active": (
-                idle_seconds is not None and idle_seconds < 300
-            ),
-            "sensors": temperatures,
-            "stealth_mode": self.stealth_mgr.is_active(),
+            "user_active": idle_seconds is not None and idle_seconds < 300,
+            "sensors": temperatures, "stealth_mode": self.stealth_mgr.is_active(),
         }
         with self._get_state_lock():
             if getattr(self, "_active_app_seq", 0) != app_seq_before and isinstance(getattr(self, "last_telemetry", None), dict):
@@ -386,10 +309,10 @@ class TelemetryMixin:
             return dict(telemetry)
 
     @staticmethod
-    def top_processes():
+    def top_processes() -> list[dict[str, Any]]:
         return get_top_processes()
 
-    def publish_telemetry(self):
+    def publish_telemetry(self) -> None:
         telemetry = self.collect_telemetry()
         with self._get_state_lock():
             self.last_telemetry = telemetry
@@ -401,7 +324,7 @@ class TelemetryMixin:
             retain=False,
         )
 
-    def publish_active_app_update(self, proc_name, emoji_id, title=None, *, is_pc_control=None):
+    def publish_active_app_update(self, proc_name: str, emoji_id: Any, title: str | None = None, *, is_pc_control: bool | None = None) -> None:
         if not getattr(self, "mqtt_online", False):
             return
         try:
@@ -440,7 +363,7 @@ class TelemetryMixin:
         except Exception:
             LOG.exception("Failed to publish instant active app telemetry")
 
-    def snapshot_active_session(self, now: float | None = None):
+    def snapshot_active_session(self, now: float | None = None) -> dict[str, Any] | None:
         now_ts = time.time() if now is None else float(now)
         if not math.isfinite(now_ts):
             return None
@@ -464,14 +387,14 @@ class TelemetryMixin:
                 "emoji_id": getattr(self, "current_session_emoji_id", None) or "",
             }
 
-    def _close_active_session(self):
+    def _close_active_session(self) -> None:
         from core.activity_db import get_activity_db
 
         act_enabled, include_titles, include_paths = activity_privacy_flags(getattr(self, "config", None))
         with self._get_state_lock():
             if not self.current_session_app or not self.current_session_start:
                 return
-            session = {
+            session: dict[str, Any] = {
                 "app_name": self.current_session_app,
                 "window_title": self.current_session_title if include_titles else "",
                 "exe_path": self.current_session_exe if include_paths else None,
@@ -491,83 +414,62 @@ class TelemetryMixin:
         except Exception:
             LOG.exception("Failed to record session to SQLite")
 
-    def _handle_active_app_change(self, exe_path, exe_name, title):
+    def _notify_app_emoji_async(self, state_lock: Any, exe_path: str, exe_name: str, title: str | None, prev_emoji_id: Any) -> None:
+        def _bg_notify() -> None:
+            try:
+                new_emoji_id = self.emoji_manager.notify_app_opened(exe_path, exe_name, title)
+                if not new_emoji_id:
+                    return
+                should_publish, current_title = False, title
+                with state_lock:
+                    if self.current_session_app == exe_name:
+                        self.current_session_emoji_id = new_emoji_id
+                        should_publish = new_emoji_id != prev_emoji_id
+                        current_title = self.current_session_title or title
+                if should_publish:
+                    self.publish_active_app_update(exe_name, new_emoji_id, current_title)
+            except Exception:
+                LOG.exception("Error in _bg_notify")
+
+        threading.Thread(target=_bg_notify, name="emoji-notify-fast", daemon=True).start()
+
+    def _handle_active_app_change(self, exe_path: str | None, exe_name: str, title: str | None) -> None:
         from core.activity_db import get_activity_db
         from core.app_emoji_manager import IGNORED_PROCESSES, read_cached_emoji_id
 
         key = exe_name.lower()
-        if key in IGNORED_PROCESSES:
-            self._close_active_session()
-            return
-
         act_enabled, include_titles, include_paths = activity_privacy_flags(getattr(self, "config", None))
-        if not act_enabled:
+        if key in IGNORED_PROCESSES or not act_enabled:
             self._close_active_session()
             return
         stored_title = title if include_titles else ""
         stored_exe = exe_path if include_paths else None
-
         state_lock = self._get_state_lock()
         emoji_id = read_cached_emoji_id(self.emoji_manager, key)
-
-        session_to_record = None
+        session_to_record: dict[str, Any] | None = None
         with state_lock:
             if self.current_session_app and key == self.current_session_app.lower():
                 self.current_session_title = stored_title
                 return
-
             now = time.time()
             if self.current_session_app and self.current_session_start:
                 session_to_record = {
                     "app_name": self.current_session_app,
                     "window_title": self.current_session_title if include_titles else "",
                     "exe_path": self.current_session_exe if include_paths else None,
-                    "started_at": self.current_session_start,
-                    "ended_at": now,
-                    "emoji_id": self.current_session_emoji_id,
+                    "started_at": self.current_session_start, "ended_at": now, "emoji_id": self.current_session_emoji_id,
                 }
-
-            self.current_session_app = exe_name
-            self.current_session_title = stored_title
-            self.current_session_exe = stored_exe
-            self.current_session_start = now
+            self.current_session_app, self.current_session_title = exe_name, stored_title
+            self.current_session_exe, self.current_session_start = stored_exe, now
             self.current_session_emoji_id = emoji_id
-
         if session_to_record is not None:
             try:
                 get_activity_db().record_session(**session_to_record)
             except Exception:
                 LOG.exception("Failed to record session to SQLite")
-
         is_pc_control = is_telegram_control_chat(exe_name, title)
         with state_lock:
             self.in_pc_control_chat = is_pc_control
-        self.publish_active_app_update(
-            exe_name, emoji_id, title if include_titles else None, is_pc_control=is_pc_control,
-        )
-
+        self.publish_active_app_update(exe_name, emoji_id, title if include_titles else None, is_pc_control=is_pc_control)
         if not emoji_id and exe_path:
-            def _bg_notify():
-                try:
-                    new_emoji_id = self.emoji_manager.notify_app_opened(
-                        exe_path, exe_name, title
-                    )
-                    if new_emoji_id:
-                        should_publish = False
-                        current_title = title
-                        with state_lock:
-                            if self.current_session_app == exe_name:
-                                self.current_session_emoji_id = new_emoji_id
-                                if new_emoji_id != emoji_id:
-                                    should_publish = True
-                                current_title = self.current_session_title or title
-                        if should_publish:
-                            self.publish_active_app_update(exe_name, new_emoji_id, current_title)
-                except Exception:
-                    LOG.exception("Error in _bg_notify")
-
-            threading.Thread(
-                target=_bg_notify,
-                name="emoji-notify-fast",
-                daemon=True,
-            ).start()
+            self._notify_app_emoji_async(state_lock, exe_path, exe_name, title, emoji_id)

@@ -1,7 +1,5 @@
 """Domain tests for Windows icon extraction, AppEmojiManager caching, and PremiumChecker."""
 
-"""Tests for telemetry collection, GPU queries, process sampling, activity tracking/DB, icon extraction, and emoji caching."""
-
 import ctypes
 import json
 import logging
