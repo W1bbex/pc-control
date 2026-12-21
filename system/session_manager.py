@@ -6,13 +6,14 @@ import threading
 import time
 from ctypes import wintypes
 from dataclasses import dataclass, field
+from typing import Any
 
 import psutil
 
 from system.constants import LOG
 
 
-def _configure_kernel32():
+def _configure_kernel32() -> Any:
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
     kernel32.CreateMutexW.restype = wintypes.HANDLE
@@ -23,7 +24,7 @@ def _configure_kernel32():
     return kernel32
 
 
-def acquire_single_instance():
+def acquire_single_instance() -> Any:
     kernel32 = _configure_kernel32()
 
     mutex = kernel32.CreateMutexW(
@@ -49,7 +50,7 @@ def acquire_single_instance():
     return mutex
 
 
-def release_single_instance(mutex):
+def release_single_instance(mutex: Any) -> None:
     if not mutex:
         return
     try:
@@ -66,14 +67,14 @@ def release_single_instance(mutex):
         LOG.debug("Single-instance mutex cleanup failed: %s", exc)
 
 
-@dataclass
+@dataclass(slots=True)
 class _ConsoleSessionCache:
     payload: dict | None = None
     updated_at: float = 0.0
     lock: threading.Lock = field(default_factory=threading.Lock)
 
 
-@dataclass
+@dataclass(slots=True)
 class _BootInfoCache:
     info: dict | None = None
     updated_at: float = 0.0
@@ -85,7 +86,7 @@ _CONSOLE_CACHE = _ConsoleSessionCache()
 _BOOT_CACHE = _BootInfoCache()
 
 
-def _query_fast_startup_enabled():
+def _query_fast_startup_enabled() -> bool | None:
     try:
         import winreg
         with winreg.OpenKey(
@@ -93,11 +94,11 @@ def _query_fast_startup_enabled():
             r"SYSTEM\CurrentControlSet\Control\Session Manager\Power"
         ) as key:
             return bool(winreg.QueryValueEx(key, "HiberbootEnabled")[0])
-    except Exception:
+    except (ImportError, OSError):
         return None
 
 
-def _refresh_boot_info_bg():
+def _refresh_boot_info_bg() -> None:
     try:
         get_boot_info(allow_subprocess=True)
     finally:
@@ -105,14 +106,38 @@ def _refresh_boot_info_bg():
             _BOOT_CACHE.refresh_in_flight = False
 
 
-def get_boot_info(allow_subprocess: bool = True):
+def _parse_boot_event_xml(xml_text: str) -> tuple[str, int | None, str]:
+    import xml.etree.ElementTree as ET
+
+    root = ET.fromstring(xml_text)
+    data = {
+        el.attrib["Name"]: el.text
+        for el in root.iter("{http://schemas.microsoft.com/win/2004/08/events/event}Data")
+        if el.attrib.get("Name")
+    }
+    raw_boot = data.get("BootType")
+    if not raw_boot:
+        return "unknown", None, "Неизвестный тип запуска"
+    try:
+        boot_code = int(str(raw_boot).strip(), 0)
+    except (ValueError, TypeError):
+        return "unknown", None, "Неизвестный тип запуска"
+    mapping = {
+        0: ("cold_boot", "Холодный запуск"),
+        1: ("hybrid_boot", "Windows восстановлена через быстрый запуск"),
+        2: ("resume", "Выход из гибернации"),
+    }
+    boot_type, boot_label = mapping.get(boot_code, ("unknown", "Неизвестный тип запуска"))
+    return boot_type, boot_code, boot_label
+
+
+def get_boot_info(allow_subprocess: bool = True) -> dict[str, Any]:
     """Detect boot type (cold_boot, hybrid_boot, resume) from Windows Event Log and registry (cached)."""
     with _BOOT_CACHE.lock:
-        if _BOOT_CACHE.info is not None:
-            if _BOOT_CACHE.info.get("boot_type") != "unknown":
-                return dict(_BOOT_CACHE.info)
-            if (time.monotonic() - _BOOT_CACHE.updated_at) < 60.0:
-                return dict(_BOOT_CACHE.info)
+        if _BOOT_CACHE.info is not None and (
+            _BOOT_CACHE.info.get("boot_type") != "unknown" or (time.monotonic() - _BOOT_CACHE.updated_at) < 60.0
+        ):
+            return dict(_BOOT_CACHE.info)
         if not allow_subprocess:
             if not _BOOT_CACHE.refresh_in_flight:
                 _BOOT_CACHE.refresh_in_flight = True
@@ -124,49 +149,20 @@ def get_boot_info(allow_subprocess: bool = True):
                 "fast_startup_enabled": _query_fast_startup_enabled(),
             }
 
-    boot_type = "unknown"
-    boot_code = None
-    boot_label = "Неизвестный тип запуска"
+    boot_type, boot_code, boot_label = "unknown", None, "Неизвестный тип запуска"
     fast_startup_enabled = _query_fast_startup_enabled()
-
     try:
         out = subprocess.run(
             [
                 "wevtutil", "qe", "System",
                 "/q:*[System[Provider[@Name='Microsoft-Windows-Kernel-Boot'] and (EventID=27 or EventID=20)]]",
-                "/rd:true", "/c:1", "/f:RenderedXml"
+                "/rd:true", "/c:1", "/f:RenderedXml",
             ],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=3,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=3,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         if out.returncode == 0 and out.stdout.strip():
-            import xml.etree.ElementTree as ET
-            root = ET.fromstring(out.stdout)
-            data = {}
-            for el in root.iter("{http://schemas.microsoft.com/win/2004/08/events/event}Data"):
-                name = el.attrib.get("Name")
-                if name:
-                    data[name] = el.text
-
-            raw_boot = data.get("BootType")
-            if raw_boot:
-                try:
-                    boot_code = int(str(raw_boot).strip(), 0)
-                except (ValueError, TypeError):
-                    boot_code = None
-                if boot_code == 0:
-                    boot_type = "cold_boot"
-                    boot_label = "Холодный запуск"
-                elif boot_code == 1:
-                    boot_type = "hybrid_boot"
-                    boot_label = "Windows восстановлена через быстрый запуск"
-                elif boot_code == 2:
-                    boot_type = "resume"
-                    boot_label = "Выход из гибернации"
+            boot_type, boot_code, boot_label = _parse_boot_event_xml(out.stdout)
     except Exception as e:
         LOG.warning("Could not read boot type from event log: %s", e)
 
@@ -197,7 +193,7 @@ class WTSINFOEXW(ctypes.Structure):
     ]
 
 
-def _configure_session_ctypes(kernel32, wtsapi32, user32):
+def _configure_session_ctypes(kernel32: Any, wtsapi32: Any, user32: Any) -> None:
     wtsapi32.WTSQuerySessionInformationW.argtypes = [
         wintypes.HANDLE,
         wintypes.DWORD,
@@ -228,7 +224,7 @@ def _configure_session_ctypes(kernel32, wtsapi32, user32):
     user32.GetUserObjectInformationW.restype = wintypes.BOOL
 
 
-def _query_wts_username(wtsapi32, session_id):
+def _query_wts_username(wtsapi32: Any, session_id: int) -> tuple[bool, str]:
     buf = ctypes.c_void_p()
     returned = wintypes.DWORD()
     ok = bool(wtsapi32.WTSQuerySessionInformationW(None, session_id, 5, ctypes.byref(buf), ctypes.byref(returned)))
@@ -241,7 +237,7 @@ def _query_wts_username(wtsapi32, session_id):
     return ok, username
 
 
-def _query_wts_connect_state(wtsapi32, session_id):
+def _query_wts_connect_state(wtsapi32: Any, session_id: int) -> int | None:
     buf = ctypes.c_void_p()
     returned = wintypes.DWORD()
     connect_state = None
@@ -254,7 +250,7 @@ def _query_wts_connect_state(wtsapi32, session_id):
     return connect_state
 
 
-def _query_wts_session_flags(wtsapi32, session_id):
+def _query_wts_session_flags(wtsapi32: Any, session_id: int) -> int | None:
     buf = ctypes.c_void_p()
     returned = wintypes.DWORD()
     ok = bool(wtsapi32.WTSQuerySessionInformationW(None, session_id, 25, ctypes.byref(buf), ctypes.byref(returned)))
@@ -270,7 +266,7 @@ def _query_wts_session_flags(wtsapi32, session_id):
     return None
 
 
-def _find_logonui_in_session(kernel32, session_id):
+def _find_logonui_in_session(kernel32: Any, session_id: int) -> bool | None:
     saw_uncertain_logonui = False
     try:
         for p in psutil.process_iter(["name", "pid"]):
@@ -286,12 +282,12 @@ def _find_logonui_in_session(kernel32, session_id):
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 saw_uncertain_logonui = True
                 continue
-    except Exception:
+    except (OSError, AttributeError, RuntimeError, ctypes.ArgumentError, psutil.Error):
         return None
     return None if saw_uncertain_logonui else False
 
 
-def _classify_console_session(kernel32, session_id, connect_state, session_flags, input_desktop_accessible, err_desk):
+def _classify_console_session(kernel32: Any, session_id: int, connect_state: int | None, session_flags: int | None, input_desktop_accessible: bool, err_desk: int) -> tuple[str, str]:
     if connect_state is not None and connect_state != 0:
         return "locked", f"wts_disconnected(connect_state={connect_state})"
     if session_flags == 1:
@@ -308,7 +304,7 @@ def _classify_console_session(kernel32, session_id, connect_state, session_flags
     return "locked", f"input_desktop_denied(err={err_desk})"
 
 
-def active_console_session(ttl=0.5):
+def active_console_session(ttl: float = 0.5) -> dict[str, Any]:
     """
     Query real state of active console session using Windows API (WTS + LogonUI + Input Desktop).
     Returns honest states: no_console, login_screen, locked, unlocked, unknown.
@@ -319,7 +315,7 @@ def active_console_session(ttl=0.5):
         if _CONSOLE_CACHE.payload is not None and (now - _CONSOLE_CACHE.updated_at) < ttl:
             return dict(_CONSOLE_CACHE.payload)
 
-    def _cache_and_return(payload):
+    def _cache_and_return(payload: dict[str, Any]) -> dict[str, Any]:
         with _CONSOLE_CACHE.lock:
             _CONSOLE_CACHE.payload = dict(payload)
             _CONSOLE_CACHE.updated_at = time.monotonic()
@@ -376,7 +372,7 @@ def active_console_session(ttl=0.5):
     })
 
 
-def find_active_interactive_session_id():
+def find_active_interactive_session_id() -> int | None:
     kernel32 = ctypes.windll.kernel32
     wtsapi32 = ctypes.windll.wtsapi32
     kernel32.WTSGetActiveConsoleSessionId.restype = wintypes.DWORD

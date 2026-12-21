@@ -4,6 +4,7 @@ import ipaddress
 import os
 import subprocess
 from pathlib import Path
+from typing import Any
 
 from core.process_utils import (
     get_top_processes,
@@ -56,12 +57,14 @@ def _rewrite_hosts_bytes(raw_bytes: bytes, target_ip: str, target_domain: str) -
 class ProcessManagerMixin:
     """Mixin for process inspection, process termination, service management, and hosts mapping."""
 
+    config: dict[str, Any]
+
     @staticmethod
-    def top_processes():
+    def top_processes() -> list[dict[str, Any]]:
         return get_top_processes()
 
     @staticmethod
-    def kill_process(process_name):
+    def kill_process(process_name: Any) -> dict[str, Any]:
         return kill_process_by_name(
             process_name,
             PROTECTED_PROCESSES,
@@ -69,14 +72,14 @@ class ProcessManagerMixin:
         )
 
     @staticmethod
-    def kill_process_by_pid(pid):
+    def kill_process_by_pid(pid: Any) -> dict[str, Any]:
         return kill_process_pid(pid, PROTECTED_PROCESSES)
 
-    def restart_service(self, service_key):
+    def restart_service(self, service_key: Any) -> dict[str, Any]:
         return restart_windows_service(service_key, self.config.get("services"))
 
     @staticmethod
-    def restart_desktop_agent():
+    def restart_desktop_agent() -> dict[str, Any]:
         task_name = "PC Control Desktop Agent"
         subprocess.run(
             ["schtasks.exe", "/End", "/TN", task_name],
@@ -96,7 +99,7 @@ class ProcessManagerMixin:
             raise RuntimeError(err)
         return {"task": task_name}
 
-    def _ensure_hosts_mapping(self):
+    def _ensure_hosts_mapping(self) -> None:
         try:
             target_ip = get_env("API_HOSTS_IP", self.config.get("api_hosts_ip", "")).strip()
             if not target_ip:

@@ -4,8 +4,9 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from core.agent_common import execute_common_agent_action, suspend_windows_system
 from core.runtime_config import get_env
@@ -24,10 +25,10 @@ class ActionDispatcher:
     """Execute commands using the system agent’s supplied callbacks."""
 
     def __init__(
-        self, config, unlock_lock, *, acknowledge, collect_telemetry, publish_status,
-        top_processes, turn_off_led, kill_process, kill_process_by_pid,
-        restart_service, restart_desktop_agent,
-    ):
+        self, config: dict[str, Any], unlock_lock: Any, *, acknowledge: Callable[..., Any], collect_telemetry: Callable[[], Any], publish_status: Callable[..., Any],
+        top_processes: Callable[[], Any], turn_off_led: Callable[[], Any], kill_process: Callable[[Any], Any], kill_process_by_pid: Callable[[Any], Any],
+        restart_service: Callable[[Any], Any], restart_desktop_agent: Callable[[], Any],
+    ) -> None:
         self.config = config
         self.unlock_lock = unlock_lock
         self.acknowledge = acknowledge
@@ -103,7 +104,7 @@ class ActionDispatcher:
             raise FileNotFoundError("type_password.py script not found")
         return psexec, pythonw, script
 
-    def _wait_for_unlock_confirmation(self, command_id) -> None:
+    def _wait_for_unlock_confirmation(self, command_id: str) -> None:
         deadline = time.time() + 15
         while time.time() < deadline:
             session = active_console_session(ttl=0)
@@ -121,16 +122,16 @@ class ActionDispatcher:
             {"session": final_session["session"]},
         )
 
-    def _action_telemetry(self, command_id, _args):
+    def _action_telemetry(self, command_id: str, _args: dict[str, Any]) -> None:
         self.acknowledge(command_id, "executed", self.collect_telemetry())
 
-    def _action_top_processes(self, command_id, _args):
+    def _action_top_processes(self, command_id: str, _args: dict[str, Any]) -> None:
         self.acknowledge(command_id, "executed", {"processes": self.top_processes()})
 
-    def _action_restart_desktop_agent(self, command_id, _args):
+    def _action_restart_desktop_agent(self, command_id: str, _args: dict[str, Any]) -> None:
         self.acknowledge(command_id, "executed", self.restart_desktop_agent())
 
-    def _action_lock(self, command_id, _args):
+    def _action_lock(self, command_id: str, _args: dict[str, Any]) -> None:
         sid = find_active_interactive_session_id()
         if not sid or sid in (0xFFFFFFFF, -1, 0):
             raise RuntimeError("No active interactive Windows session found to lock")
@@ -161,7 +162,7 @@ class ActionDispatcher:
             {"error": last_error or "Neither PsExec nor tsdiscon.exe is available in Session 0"},
         )
 
-    def _action_unlock(self, command_id, _args):
+    def _action_unlock(self, command_id: str, _args: dict[str, Any]) -> None:
         if not self.unlock_lock.acquire(blocking=False):
             LOG.warning("Rejecting concurrent unlock command %s (unlock_lock is busy)", command_id)
             self.acknowledge(command_id, "busy", {"error": "Another unlock command is currently in progress"})
@@ -203,7 +204,7 @@ class ActionDispatcher:
         finally:
             self.unlock_lock.release()
 
-    def _execute_common_action(self, command_id, action, args) -> bool:
+    def _execute_common_action(self, command_id: str, action: str, args: dict[str, Any]) -> bool:
         return execute_common_agent_action(
             command_id,
             action,
@@ -227,7 +228,7 @@ class ActionDispatcher:
         "unlock": "_action_unlock",
     }
 
-    def execute_action(self, command_id, action, args):
+    def execute_action(self, command_id: str, action: str, args: dict[str, Any]) -> None:
         try:
             handler_name = self._ACTION_HANDLERS.get(action)
             if handler_name is not None:

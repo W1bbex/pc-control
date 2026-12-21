@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import concurrent.futures
 import json
-import os
 import queue
 import signal
 import socket
 import sys
 import threading
 import time
+from typing import Any
 
 import paho.mqtt.client as mqtt
 import psutil
@@ -24,8 +24,14 @@ from core.agent_common import (
 )
 from core.command_auth import validate_hmac_configuration
 from core.mqtt_fallback import MqttClientWithIpFallback, patch_paho_sockpair
-from core.runtime_config import get_env, load_json_config_file
+from core.runtime_config import load_json_config_file
 from system.action_dispatcher import ActionDispatcher
+from system.bootstrap import (
+    apply_env_overrides,
+    handle_shutdown_window_message,
+    start_shutdown_watcher,
+    validate_mqtt_config,
+)
 from system.command_history import (
     MAX_COMMAND_ID_LENGTH,
     MAX_PROCESSED_IDS,
@@ -68,7 +74,15 @@ patch_paho_sockpair(LOG)
 
 
 class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
-    def __init__(self):
+    _action_executor: concurrent.futures.ThreadPoolExecutor | None
+
+    def _apply_env_overrides(self) -> None:
+        apply_env_overrides(self.config)
+
+    def _validate_mqtt_config(self) -> None:
+        validate_mqtt_config(self.config, LOG)
+
+    def __init__(self) -> None:
         ensure_env_loaded()
         try:
             validate_hmac_configuration()
@@ -83,56 +97,17 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
         except ValueError as err:
             LOG.error("%s", err)
             sys.exit(1)
-
-        def _ensure_section(key: str) -> dict:
-            sec = self.config.get(key)
-            if not isinstance(sec, dict):
-                sec = {}
-                self.config[key] = sec
-            return sec
-
-        mqtt_host = get_env("MQTT_HOST")
-        if mqtt_host:
-            _ensure_section("mqtt")["host"] = mqtt_host
-        mqtt_port_env = get_env("MQTT_PORT")
-        if mqtt_port_env is not None and mqtt_port_env.strip():
-            raw_port = mqtt_port_env.strip()
-            parsed_port = int(raw_port) if (raw_port.isascii() and raw_port.isdigit() and 1 <= int(raw_port) <= 65535) else raw_port
-            _ensure_section("mqtt")["port"] = parsed_port
-        mqtt_fallback_ip = get_env("MQTT_FALLBACK_IP")
-        if mqtt_fallback_ip:
-            _ensure_section("mqtt")["fallback_ip"] = mqtt_fallback_ip
-        mqtt_user = get_env("MQTT_USERNAME")
-        if mqtt_user:
-            _ensure_section("mqtt")["username"] = mqtt_user
-        mqtt_pw = get_env("MQTT_PASSWORD")
-        if mqtt_pw:
-            _ensure_section("mqtt")["password"] = mqtt_pw
-        win_pw = get_env("WINDOWS_PASSWORD")
-        if win_pw:
-            _ensure_section("unlock")["password"] = win_pw
-
-        mqtt_cfg = self.config.get("mqtt")
-        if not isinstance(mqtt_cfg, dict) or not str(mqtt_cfg.get("host") or "").strip():
-            LOG.error("Missing required 'mqtt.host' configuration")
-            sys.exit(1)
-        try:
-            mqtt_port = int(mqtt_cfg.get("port", 8883))
-            if not (1 <= mqtt_port <= 65535):
-                raise ValueError("port out of range")
-            mqtt_cfg["port"] = mqtt_port
-        except (TypeError, ValueError):
-            LOG.error("Invalid 'mqtt.port' configuration: %r", mqtt_cfg.get("port"))
-            sys.exit(1)
+        self._apply_env_overrides()
+        self._validate_mqtt_config()
 
         self.stop_event = threading.Event()
-        self.command_queue = queue.Queue(maxsize=100)
+        self.command_queue: queue.Queue[Any] = queue.Queue(maxsize=100)
         self.mqtt_online = False
         self.state_lock = threading.Lock()
         self.unlock_lock = threading.Lock()
-        self.processed_ids = []
-        self.last_session = None
-        self.last_status_publish = 0
+        self.processed_ids: list[str] = []
+        self.last_session: tuple[Any, ...] | None = None
+        self.last_status_publish = 0.0
         self.previous_net = psutil.net_io_counters()
         self.previous_net_time = time.time()
         self._last_reconnect_attempt = 0.0
@@ -142,7 +117,7 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
         self.action_dispatcher = self._build_action_dispatcher()
         self.setup_mqtt_client()
 
-    def _build_action_dispatcher(self):
+    def _build_action_dispatcher(self) -> ActionDispatcher:
         return ActionDispatcher(
             self.config, self.unlock_lock,
             acknowledge=self.acknowledge,
@@ -156,10 +131,10 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
             restart_desktop_agent=self.restart_desktop_agent,
         )
 
-    def execute_action(self, command_id, action, args):
+    def execute_action(self, command_id: str, action: str, args: dict[str, Any]) -> None:
         self.action_dispatcher.execute_action(command_id, action, args)
 
-    def setup_mqtt_client(self):
+    def setup_mqtt_client(self) -> None:
         mqtt_cfg = self.config.get("mqtt", {})
         self.mqtt = build_paho_mqtt_client(
             mqtt_cfg,
@@ -174,7 +149,7 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
             old_client=getattr(self, "mqtt", None),
         )
 
-    def ensure_mqtt_connection(self):
+    def ensure_mqtt_connection(self) -> None:
         ensure_mqtt_thread(
             self,
             setup_fn=self.setup_mqtt_client,
@@ -183,21 +158,21 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
             log=LOG,
         )
 
-    def load_state(self):
+    def load_state(self) -> None:
         try:
             self.processed_ids = load_command_history(STATE_PATH)
         except (OSError, ValueError):
             LOG.exception("Could not load system-agent state")
             raise
 
-    def save_state(self):
+    def save_state(self) -> None:
         try:
             save_command_history(STATE_PATH, self.processed_ids)
         except OSError:
             LOG.exception("Could not save system-agent state")
             raise
 
-    def remember_command(self, command_id):
+    def remember_command(self, command_id: str) -> bool:
         with self.state_lock:
             if command_id in self.processed_ids:
                 return False
@@ -211,14 +186,14 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
                 raise
             return True
 
-    def _get_status_lock(self):
-        lock = getattr(self, "_status_lock", None)
+    def _get_status_lock(self) -> threading.RLock:
+        lock: threading.RLock | None = getattr(self, "_status_lock", None)
         if lock is None:
             lock = threading.RLock()
             self._status_lock = lock
         return lock
 
-    def status_payload(self, allow_boot_subprocess=True):
+    def status_payload(self, allow_boot_subprocess: bool = True) -> dict[str, Any]:
         session = active_console_session()
         boot_info = get_boot_info(allow_subprocess=allow_boot_subprocess)
         return {
@@ -237,14 +212,14 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
             "version": AGENT_VERSION,
         }
 
-    def _turn_off_led_esp(self):
+    def _turn_off_led_esp(self) -> None:
         try:
             now = int(time.time())
             self.mqtt.publish("pc/main/command", f"LED_OFF|sys-led-off-{now}|{now+30}", qos=1)
         except Exception as exc:
             LOG.debug("Failed to publish LED_OFF during shutdown: %s", exc)
 
-    def publish_status(self, force=False, allow_boot_subprocess=True):
+    def publish_status(self, force: bool = False, allow_boot_subprocess: bool = True) -> None:
         if not self.mqtt_online:
             return
         try:
@@ -273,7 +248,7 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
         except Exception:
             LOG.exception("System status publication failed")
 
-    def on_connect(self, client, userdata, flags, reason_code, properties):
+    def on_connect(self, client: Any, userdata: Any, flags: Any, reason_code: Any, properties: Any) -> None:
         if reason_code.is_failure:
             LOG.error("MQTT rejected connection: %s", reason_code)
             return
@@ -282,18 +257,11 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
         self.publish_status(force=True, allow_boot_subprocess=False)
         LOG.info("System MQTT connected")
 
-    def on_disconnect(
-        self,
-        client,
-        userdata,
-        disconnect_flags,
-        reason_code,
-        properties,
-    ):
+    def on_disconnect(self, client: Any, userdata: Any, disconnect_flags: Any, reason_code: Any, properties: Any) -> None:
         self.mqtt_online = False
         LOG.warning("System MQTT disconnected: %s", reason_code)
 
-    def on_message(self, client, userdata, message):
+    def on_message(self, client: Any, userdata: Any, message: Any) -> None:
         try:
             command = json.loads(message.payload.decode("utf-8"))
         except Exception:
@@ -304,8 +272,8 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
         except queue.Full:
             LOG.warning("System command queue full; dropping command %s", command.get("id") if isinstance(command, dict) else None)
 
-    def acknowledge(self, command_id, result, data=None):
-        payload = {
+    def acknowledge(self, command_id: str, result: str, data: Any = None) -> None:
+        payload: dict[str, Any] = {
             "id": command_id,
             "result": result,
             "host": socket.gethostname(),
@@ -323,8 +291,8 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
         except Exception as e:
             LOG.warning("Failed to publish ACK for %s: %s", command_id, e)
 
-    def _get_action_executor(self):
-        executor = getattr(self, "_action_executor", None)
+    def _get_action_executor(self) -> concurrent.futures.ThreadPoolExecutor:
+        executor: concurrent.futures.ThreadPoolExecutor | None = getattr(self, "_action_executor", None)
         if executor is None:
             executor = concurrent.futures.ThreadPoolExecutor(
                 max_workers=6,
@@ -333,14 +301,14 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
             self._action_executor = executor
         return executor
 
-    def _shutdown_action_executor(self):
-        executor = getattr(self, "_action_executor", None)
-        self._action_pending_sem = None
+    def _shutdown_action_executor(self) -> None:
+        executor: Any = getattr(self, "_action_executor", None)
+        self._action_pending_sem: Any = None
         if executor is not None:
             self._action_executor = None
             executor.shutdown(wait=False, cancel_futures=True)
 
-    def process_command(self, command):
+    def process_command(self, command: Any) -> None:
         parsed = parse_and_validate_command(
             command,
             topic=TOPIC_COMMAND,
@@ -353,7 +321,8 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
         )
         if parsed is None:
             return
-        command_id, action, args, expires = parsed
+        parsed_any: Any = parsed
+        command_id, action, args, expires = parsed_any
         LOG.info("Executing system action=%s id=%s", action, command_id)
         pending_sem = get_bounded_pending_semaphore(self, 32)
         submit_command_with_deadline(
@@ -369,7 +338,7 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
             label=f"system action={action}",
         )
 
-    def connect_with_retry(self, max_attempts=None, timeout_per_attempt=20):
+    def connect_with_retry(self, max_attempts: int | None = None, timeout_per_attempt: float = 20) -> bool:
         retry_delay = 1
         attempts = 0
         connect_timeout = max(1.0, min(float(timeout_per_attempt), 5.0))
@@ -393,168 +362,96 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
                 retry_delay = min(5, retry_delay * 2)
         return False
 
-    def _handle_shutdown_window_message(self, hwnd, msg, wparam, lparam, default_handler=None):
-        import win32con
+    def _handle_shutdown_window_message(self, hwnd: Any, msg: int, wparam: Any, lparam: Any, default_handler: Any = None) -> Any:
+        return handle_shutdown_window_message(
+            self, hwnd, msg, wparam, lparam,
+            topic_status=TOPIC_STATUS, agent_boot_id=AGENT_BOOT_ID, log=LOG,
+            default_handler=default_handler,
+        )
 
-        if msg == win32con.WM_QUERYENDSESSION:
-            LOG.info("Windows queried session end (WM_QUERYENDSESSION, lparam=0x%x). Acknowledging readiness.", lparam)
-            return 1
+    def _start_shutdown_watcher(self) -> None:
+        start_shutdown_watcher(self._handle_shutdown_window_message, LOG)
 
-        if msg == win32con.WM_ENDSESSION:
-            if not wparam:
-                LOG.info("Windows shutdown cancelled (WM_ENDSESSION with wparam=0, lparam=0x%x)", lparam)
-                return 0
-            if int(lparam) & 0x80000000:
-                LOG.info("Ignoring user session logoff in SystemAgent (WM_ENDSESSION lparam=0x%x)", lparam)
-                return 0
-            LOG.info("Windows shutdown confirmed in SystemAgent via WM_ENDSESSION (wparam=%s, lparam=0x%x)", wparam, lparam)
-            self._shutdown_detected = True
-            self._turn_off_led_esp()
+    def _publish_offline_on_stop(self) -> None:
+        try:
+            status_payload = {
+                "state": "offline",
+                "agent": "system",
+                "session": "unknown",
+                "ts": time.time(),
+                "boot_id": getattr(self, "boot_id", AGENT_BOOT_ID),
+            }
+            if getattr(self, "_shutdown_detected", False):
+                status_payload["event"] = "graceful_shutdown"
+                status_payload["reason"] = "windows_shutdown"
+            pub_info = self.mqtt.publish(
+                TOPIC_STATUS, json.dumps(status_payload, ensure_ascii=False), qos=1, retain=True,
+            )
             try:
-                status_payload = {
-                    "state": "offline",
-                    "event": "graceful_shutdown",
-                    "reason": "windows_shutdown",
-                    "agent": "system",
-                    "session": "unknown",
-                    "ts": time.time(),
-                    "boot_id": getattr(self, "boot_id", AGENT_BOOT_ID),
-                }
-                pub_info = self.mqtt.publish(
-                    TOPIC_STATUS,
-                    json.dumps(status_payload, ensure_ascii=False),
-                    qos=1,
-                    retain=True,
-                )
-                try:
-                    pub_info.wait_for_publish(timeout=1.5)
-                except Exception as exc:
-                    LOG.debug("Shutdown status wait_for_publish failed: %s", exc)
-                time.sleep(0.3)
+                pub_info.wait_for_publish(timeout=1.5)
             except Exception as exc:
-                LOG.debug("Failed to publish windows_shutdown status: %s", exc)
-            self.stop_event.set()
-            return 0
-        if default_handler is not None:
-            return default_handler(hwnd, msg, wparam, lparam)
-        return 0
-
-    def _start_shutdown_watcher(self):
-        def _watcher():
+                LOG.debug("Final status wait_for_publish failed: %s", exc)
+            time.sleep(0.2)
+        except Exception as exc:
+            LOG.debug("Failed to publish offline status on stop: %s", exc)
+        for method in ("loop_stop", "disconnect"):
             try:
-                import win32gui
+                getattr(self.mqtt, method)()
+            except Exception as exc:
+                LOG.debug("MQTT %s failed on stop: %s", method, exc)
 
-                def wndproc(hwnd, msg, wparam, lparam):
-                    return self._handle_shutdown_window_message(
-                        hwnd, msg, wparam, lparam, default_handler=win32gui.DefWindowProc
-                    )
-
-                wc = win32gui.WNDCLASS()
-                wc.lpfnWndProc = wndproc
-                wc.lpszClassName = f"PCControlSystemShutdownWatcher_{os.getpid()}"
-                hinst = wc.hInstance = win32gui.GetModuleHandle(None)
-                class_atom = win32gui.RegisterClass(wc)
-                hwnd = win32gui.CreateWindow(
-                    class_atom, "PCControlSystemShutdownWatcher", 0, 0, 0, 0, 0, 0, 0, hinst, None
-                )
-                LOG.info("System shutdown watcher window initialized (hwnd=%s)", hwnd)
-                win32gui.PumpMessages()
+    def _run_loop_step(self, interval: int, next_telemetry: float, next_session_check: float) -> tuple[float, float]:
+        self.ensure_mqtt_connection()
+        try:
+            command = self.command_queue.get(timeout=0.2)
+            self.process_command(command)
+        except queue.Empty:
+            pass
+        now = time.time()
+        if self.mqtt_online and now >= next_session_check:
+            try:
+                self.publish_status()
             except Exception:
-                LOG.exception("System shutdown watcher window failed to initialize")
+                LOG.exception("System status publication failed")
+            next_session_check = now + 2
+        if self.mqtt_online and now >= next_telemetry:
+            try:
+                telemetry = self.collect_telemetry()
+                self.mqtt.publish(TOPIC_TELEMETRY, json.dumps(telemetry, ensure_ascii=False), qos=0, retain=False)
+            except Exception:
+                LOG.exception("System telemetry collection failed")
+            next_telemetry = now + interval
+        return next_telemetry, next_session_check
 
-        threading.Thread(target=_watcher, name="system-shutdown-watcher", daemon=True).start()
-
-    def run(self):
+    def run(self) -> None:
         self._ensure_hosts_mapping()
         self._start_shutdown_watcher()
         psutil.cpu_percent(interval=None)
         if not self.connect_with_retry():
             return
         self.mqtt.loop_start()
-        interval = max(
-            5,
-            int(self.config.get("telemetry_interval_seconds", 15)),
-        )
-        next_telemetry = 0
-        next_session_check = 0
-
+        interval = max(5, int(self.config.get("telemetry_interval_seconds", 15)))
+        next_telemetry = 0.0
+        next_session_check = 0.0
         try:
             while not self.stop_event.is_set():
                 try:
-                    self.ensure_mqtt_connection()
-
-                    try:
-                        command = self.command_queue.get(timeout=0.2)
-                        self.process_command(command)
-                    except queue.Empty:
-                        pass
-
-                    now = time.time()
-                    if self.mqtt_online and now >= next_session_check:
-                        try:
-                            self.publish_status()
-                        except Exception:
-                            LOG.exception("System status publication failed")
-                        next_session_check = now + 2
-                    if self.mqtt_online and now >= next_telemetry:
-                        try:
-                            telemetry = self.collect_telemetry()
-                            self.mqtt.publish(
-                                TOPIC_TELEMETRY,
-                                json.dumps(telemetry, ensure_ascii=False),
-                                qos=0,
-                                retain=False,
-                            )
-                        except Exception:
-                            LOG.exception("System telemetry collection failed")
-                        next_telemetry = now + interval
+                    next_telemetry, next_session_check = self._run_loop_step(interval, next_telemetry, next_session_check)
                 except Exception:
                     LOG.exception("System agent loop iteration failed")
                     self.stop_event.wait(2)
         finally:
             self._shutdown_action_executor()
             self._turn_off_led_esp()
-            try:
-                status_payload = {
-                    "state": "offline",
-                    "agent": "system",
-                    "session": "unknown",
-                    "ts": time.time(),
-                    "boot_id": getattr(self, "boot_id", AGENT_BOOT_ID),
-                }
-                if getattr(self, "_shutdown_detected", False):
-                    status_payload["event"] = "graceful_shutdown"
-                    status_payload["reason"] = "windows_shutdown"
-
-                pub_info = self.mqtt.publish(
-                    TOPIC_STATUS,
-                    json.dumps(status_payload, ensure_ascii=False),
-                    qos=1,
-                    retain=True,
-                )
-                try:
-                    pub_info.wait_for_publish(timeout=1.5)
-                except Exception as exc:
-                    LOG.debug("Final status wait_for_publish failed: %s", exc)
-                time.sleep(0.2)
-            except Exception as exc:
-                LOG.debug("Failed to publish offline status on stop: %s", exc)
-            try:
-                self.mqtt.loop_stop()
-            except Exception as exc:
-                LOG.debug("MQTT loop_stop failed on stop: %s", exc)
-            try:
-                self.mqtt.disconnect()
-            except Exception as exc:
-                LOG.debug("MQTT disconnect failed on stop: %s", exc)
+            self._publish_offline_on_stop()
 
 
-def main():
+def main() -> None:
     ensure_env_loaded()
     mutex = acquire_single_instance()
     agent = SystemAgent()
 
-    def stop_agent(signum, frame):
+    def stop_agent(signum: int, frame: Any) -> None:
         agent.stop_event.set()
 
     signal.signal(signal.SIGINT, stop_agent)

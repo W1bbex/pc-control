@@ -10,6 +10,7 @@ import threading
 import time
 from ctypes import wintypes
 from pathlib import Path
+from typing import Any
 
 import psutil
 
@@ -99,11 +100,11 @@ class HardwareMonitorMixin:
     """Mixin for hardware telemetry, sensor reading, and GPU/CPU stats."""
 
     @staticmethod
-    def get_cpu_name():
+    def get_cpu_name() -> str:
         return read_cpu_name()
 
     @staticmethod
-    def get_local_ip():
+    def get_local_ip() -> str:
         return resolve_local_ip()
 
     @staticmethod
@@ -128,7 +129,7 @@ class HardwareMonitorMixin:
         return DATA_DIR / "admin-sensors.json"
 
     @classmethod
-    def read_sensors(cls):
+    def read_sensors(cls) -> list[dict[str, Any]]:
         target = cls._find_sensor_snapshot()
         for attempt in range(3):
             try:
@@ -152,7 +153,7 @@ class HardwareMonitorMixin:
         return []
 
     @staticmethod
-    def query_gpu():
+    def query_gpu() -> dict[str, Any] | None:
         return query_nvidia_gpu(
             logger=LOG,
             warn_on_error=True,
@@ -161,7 +162,7 @@ class HardwareMonitorMixin:
 
     _init_lock = threading.Lock()
 
-    def _get_net_state_lock(self):
+    def _get_net_state_lock(self) -> threading.Lock:
         lock = getattr(self, "_net_state_lock", None)
         if lock is None:
             with HardwareMonitorMixin._init_lock:
@@ -171,10 +172,10 @@ class HardwareMonitorMixin:
                     self._net_state_lock = lock
         return lock
 
-    def network_rates(self):
+    def network_rates(self) -> dict[str, float]:
         return compute_network_rates(self, self._get_net_state_lock())
 
-    def collect_telemetry(self):
+    def collect_telemetry(self) -> dict[str, Any]:
         now = time.time()
         memory = psutil.virtual_memory()
         frequency = psutil.cpu_freq()
