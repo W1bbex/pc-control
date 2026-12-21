@@ -134,7 +134,7 @@ def _resolve_icon_bitmap_size(icon_info: Any, fallback_size: int | None) -> tupl
     height = fallback_size or 256
     bm = BITMAP()
     target_bmp = icon_info.hbmColor or icon_info.hbmMask
-    if target_bmp and gdi32.GetObjectW(target_bmp, ctypes.sizeof(bm), ctypes.byref(bm)):
+    if target_bmp and gdi32 is not None and gdi32.GetObjectW(target_bmp, ctypes.sizeof(bm), ctypes.byref(bm)):
         if bm.bmWidth > 0 and bm.bmHeight > 0:
             width = int(bm.bmWidth)
             height = max(1, int(bm.bmHeight if icon_info.hbmColor else bm.bmHeight // 2))
@@ -142,13 +142,13 @@ def _resolve_icon_bitmap_size(icon_info: Any, fallback_size: int | None) -> tupl
 
 
 def _release_icon_resources(mem_dc: Any, hdc: Any, icon_info: Any) -> None:
-    if mem_dc:
+    if mem_dc and gdi32 is not None:
         gdi32.DeleteDC(mem_dc)
-    if hdc:
+    if hdc and user32 is not None:
         user32.ReleaseDC(0, hdc)
-    if icon_info.hbmColor:
+    if icon_info.hbmColor and gdi32 is not None:
         gdi32.DeleteObject(icon_info.hbmColor)
-    if icon_info.hbmMask:
+    if icon_info.hbmMask and gdi32 is not None:
         gdi32.DeleteObject(icon_info.hbmMask)
 
 
