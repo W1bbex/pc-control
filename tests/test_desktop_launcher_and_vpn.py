@@ -97,7 +97,7 @@ def test_launcher_winerror_740_retries_with_runas_uac():
     mock_running_proc = MagicMock()
     mock_running_proc.info = {"name": "tool.exe"}
 
-    with patch("desktop.launcher.shutil.which", return_value=r"C:\Tools\tool.exe"), \
+    with patch("desktop.launch_plan.shutil.which", return_value=r"C:\Tools\tool.exe"), \
          patch("desktop.launcher.Path.exists", return_value=True), \
          patch("subprocess.Popen", side_effect=err_740), \
          patch("desktop.launcher.psutil.process_iter", side_effect=[[], [mock_running_proc]]), \

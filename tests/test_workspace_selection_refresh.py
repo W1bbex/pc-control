@@ -58,7 +58,7 @@ def test_chatgpt_alias_waits_for_delayed_real_process():
 def test_codex_launch_does_not_report_success_without_window():
     launcher = LauncherMixin()
     launcher.config = {"apps": {"ChatGPT": "chatgpt-desktop.exe"}}
-    with patch("desktop.launcher.shutil.which", return_value=None), \
+    with patch("desktop.launch_plan.shutil.which", return_value=None), \
          patch("desktop.launcher.diagnose_codex_launch", return_value={"state": "not_started"}) as run:
         result = launcher.launch_app("ChatGPT")
     assert result["success"] is False

@@ -14,7 +14,7 @@ def test_direct_happ_button_does_not_use_default_incy():
     launcher.config = {"default_vpn": "incy", "apps": {"Happ": "happ.exe", "INCY": "incy.exe"}}
     with patch.object(launcher, "check_happ_vpn_active", return_value=True, create=True) as happ, \
          patch.object(launcher, "check_incy_vpn_active", return_value=True, create=True) as incy, \
-         patch("desktop.launcher.shutil.which", side_effect=lambda value: value):
+         patch("desktop.launch_plan.shutil.which", side_effect=lambda value: value):
         result = launcher.launch_app("Happ")
     assert result["success"] is True
     happ.assert_called_once()
@@ -26,7 +26,7 @@ def test_direct_incy_button_does_not_use_default_happ():
     launcher.config = {"default_vpn": "happ", "apps": {"Happ": "happ.exe", "INCY": "incy.exe"}}
     with patch.object(launcher, "check_happ_vpn_active", return_value=True, create=True) as happ, \
          patch.object(launcher, "check_incy_vpn_active", return_value=True, create=True) as incy, \
-         patch("desktop.launcher.shutil.which", side_effect=lambda value: value):
+         patch("desktop.launch_plan.shutil.which", side_effect=lambda value: value):
         result = launcher.launch_app("INCY")
     assert result["success"] is True
     incy.assert_called_once()
@@ -59,7 +59,7 @@ def test_happ_open_only_does_not_connect_vpn():
     with patch.object(launcher, "check_happ_vpn_active", create=True) as check, \
          patch.object(launcher, "connect_happ_vpn", create=True) as connect, \
          patch("desktop.launcher.psutil.process_iter", return_value=[process]), \
-         patch("desktop.launcher.shutil.which", side_effect=lambda value: value):
+         patch("desktop.launch_plan.shutil.which", side_effect=lambda value: value):
         result = launcher.launch_app("Happ", connect_vpn=False)
     assert result["success"] is True
     check.assert_not_called()
@@ -72,7 +72,7 @@ def test_happ_open_only_starts_app_without_vpn_automation():
     with patch.object(launcher, "check_happ_vpn_active", create=True) as check, \
          patch.object(launcher, "connect_happ_vpn", create=True) as connect, \
          patch("desktop.launcher.psutil.process_iter", return_value=[]), \
-         patch("desktop.launcher.shutil.which", side_effect=lambda value: value), \
+         patch("desktop.launch_plan.shutil.which", side_effect=lambda value: value), \
          patch("desktop.launcher.subprocess.Popen") as start, \
          patch("desktop.launcher.time.sleep"):
         start.return_value.poll.return_value = None
