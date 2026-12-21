@@ -148,7 +148,7 @@ pc-control/
    python3 -m venv venv
    venv/bin/pip install -r requirements.txt
    ```
-3. Для выката обновлений на сервер с локальной машины используется [`scripts/deploy_vds.py`](./scripts/deploy_vds.py) с проверкой SHA-256 манифеста и автоматическим откатом. При выкате и откате скрипт выбирает точку входа по манифесту релиза, устанавливает переопределение `ExecStart` и сверяет загруженную команду systemd перед перезапуском.
+4. Для выката обновлений на сервер с локальной машины используется [`scripts/deploy_vds.py`](./scripts/deploy_vds.py) с проверкой SHA-256 манифеста ([`scripts/vds_manifest.py`](./scripts/vds_manifest.py)) и автоматическим откатом. При выкате и откате скрипт выбирает точку входа по манифесту релиза, устанавливает переопределение `ExecStart` и сверяет загруженную команду systemd перед перезапуском.
 
 ### 3. Прошивка ESP8266
 
@@ -163,14 +163,16 @@ pc-control/
 
 ## Тестирование
 
-Установите зависимости разработки из [`requirements-dev.txt`](./requirements-dev.txt) и запустите весь набор тестов из корня:
+Установите зависимости разработки из [`requirements-dev.txt`](./requirements-dev.txt) и запустите проверки из корня:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-.\.venv\Scripts\python.exe -m pytest tests -q
+.\.venv\Scripts\python.exe -m ruff check .
+.\.venv\Scripts\python.exe -m mypy
+.\.venv\Scripts\python.exe -m pytest tests -q --cov=core --cov=desktop --cov=system --cov=vds_bot --cov=agent --cov=boot_agent --cov-report=term-missing:skip-covered --cov-fail-under=85
 ```
 
-[Windows CI](./.github/workflows/tests.yml) проверяет установку и импорт зависимостей без запуска агентов, синтаксис и неопределённые имена в рабочих модулях, а также весь набор тестов.
+[GitHub Actions CI](./.github/workflows/tests.yml) прогоняет матрицу `Python 3.10–3.13` на `windows-latest` (импорт зависимостей, `ruff check .`, строгий `mypy`, проверка таймаутов прошивки и полный набор `pytest` с порогом покрытия `85%`) и на `ubuntu-latest` (`linux-vds`: `ruff check .`, `mypy vds_bot core` и кроссплатформенные тесты `pytest -m "not windows"` с покрытием VDS-модулей не ниже `85%`), а также отдельно собирает прошивку ESP8266.
 
 - Набор тестов покрывает сценарии питания, состояния ПК, протоколы агентов, WTS/Win32, интерфейс бота и Python-модель логики ESP8266.
 - Тесты запускаются с моками системных/сетевых вызовов; прошивка C++ и живой интерактивный вход на реальный `Winlogon` проверяются отдельно на целевом стенде.

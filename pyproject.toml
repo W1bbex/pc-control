@@ -21,31 +21,15 @@ extend-exclude = ["backups", ".venv", ".agents", "data", "logs", "web_review"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "ASYNC", "T201", "PIE", "RUF", "C901", "PLW0603"]
-ignore = ["E501", "E402", "RUF001", "RUF002", "RUF003"]
+ignore = ["E501", "RUF001", "RUF002", "RUF003"]
 
 [tool.ruff.lint.mccabe]
-max-complexity = 12
+max-complexity = 10
 
 [tool.ruff.lint.per-file-ignores]
 "scripts/*.py" = ["T201", "C901"]
-"tests/*.py" = ["T201", "B", "PIE", "RUF", "C901", "UP041"]
+"tests/**/*.py" = ["T201", "C901"]
 "hardware/esp8266/check_esp_timeouts.py" = ["T201"]
-# Ratchet: pre-existing legacy debt (shrink-only)
-"boot_agent.py" = ["C901"]
-"core/antigravity/service.py" = ["C901"]
-"desktop/codex_launch.py" = ["C901"]
-"desktop/launcher.py" = ["C901"]
-"desktop/mqtt_runtime.py" = ["C901"]
-"desktop/telemetry.py" = ["C901"]
-"desktop/vpn_manager.py" = ["C901"]
-"desktop/vpn_probes.py" = ["C901"]
-"system/session_manager.py" = ["C901"]
-"vds_bot/bot.py" = ["C901"]
-"vds_bot/monitoring.py" = ["C901"]
-"vds_bot/physical_button.py" = ["C901"]
-"vds_bot/ui_markups.py" = ["C901"]
-"vds_bot/ui_templates.py" = ["C901"]
-"vds_bot/workspace_runner.py" = ["C901"]
 
 [tool.mypy]
 python_version = "3.10"
@@ -67,78 +51,8 @@ files = [
     "vds_bot",
 ]
 
-# Ratchet: pre-existing untyped modules (shrink-only)
-[[tool.mypy.overrides]]
-module = [
-    "core.activity_logger",
-    "core.agent_common",
-    "core.antigravity.quota_client",
-    "core.app_emoji_manager",
-    "core.hardware_utils",
-    "core.media_catalog",
-    "core.process_utils",
-    "desktop.launcher",
-    "desktop.os_events",
-    "desktop.sensors",
-    "desktop.stealth",
-    "desktop.vpn_manager",
-    "system.action_dispatcher",
-    "system.hardware_monitor",
-    "system.session_manager",
-    "vds_bot.action_helpers",
-    "vds_bot.antigravity_ack",
-    "vds_bot.console_service",
-    "vds_bot.health_engine",
-    "vds_bot.history",
-    "vds_bot.instance_lock",
-    "vds_bot.mqtt_dispatcher",
-    "vds_bot.mqtt_gateway",
-    "vds_bot.physical_events",
-    "vds_bot.player_ui",
-    "vds_bot.power_effects",
-    "vds_bot.power_flow",
-    "vds_bot.power_scheduler",
-    "vds_bot.power_transitions",
-    "vds_bot.power_ui",
-    "vds_bot.routers.antigravity_router",
-    "vds_bot.routers.command_router",
-    "vds_bot.routers.console_router",
-    "vds_bot.routers.monitoring_router",
-    "vds_bot.routers.physical_router",
-    "vds_bot.routers.player_router",
-    "vds_bot.routers.power_router",
-    "vds_bot.routers.workspace_router",
-    "vds_bot.telegram_delivery",
-    "vds_bot.telegram_ui",
-    "vds_bot.ui_markups",
-    "vds_bot.ui_templates",
-    "vds_bot.workspace_runner",
-    "vds_bot.workspace_ui",
-]
-disallow_untyped_defs = false
-disallow_incomplete_defs = false
-
-# Ratchet: pre-existing legacy modules failing check_untyped_defs (shrink-only)
-[[tool.mypy.overrides]]
-module = [
-    "agent",
-    "boot_agent",
-    "core.media_manager",
-    "core.mqtt_fallback",
-    "desktop.action_dispatcher",
-    "desktop.telemetry",
-    "system.process_manager",
-    "vds_bot.bot",
-    "vds_bot.monitoring",
-    "vds_bot.physical_button",
-    "vds_bot.player_manager",
-]
-disallow_untyped_defs = false
-disallow_incomplete_defs = false
-check_untyped_defs = false
-
 [tool.coverage.run]
-branch = false
+branch = true
 omit = ["*/__main__.py"]
 
 [tool.coverage.report]

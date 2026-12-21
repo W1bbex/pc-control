@@ -18,7 +18,7 @@ BROKER_CONFIG_PATH = SCRIPT_DIR / "fixtures" / "test_broker.yaml"
 if str(VDS_DIR) not in sys.path:
     sys.path.insert(0, str(VDS_DIR))
 
-from mqtt_gateway import (
+from mqtt_gateway import (  # noqa: E402
     TOPIC_ESP_STATUS,
     TOPIC_GENERAL_ACK,
     TOPIC_SYSTEM_STATUS,
