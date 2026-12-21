@@ -15,10 +15,10 @@ from core.atomic_files import write_json_atomic
 
 from .card_ownership import CardOwnership, get_card_ownership
 from .pending_activity import PendingActivityStore
-from .workspace_runner import WORKSPACE_STEPS
+from .workspace_steps import WORKSPACE_STEPS
 
 
-@dataclass
+@dataclass(slots=True)
 class ShutdownState:
     """Runtime and persisted shutdown timer / confirmation state."""
 
@@ -33,7 +33,7 @@ class ShutdownState:
     awaiting_time_chat_id: int | None = None
 
 
-@dataclass
+@dataclass(slots=True)
 class PlayerCardState:
     """Active Telegram media player card state and latest playback payload."""
 
@@ -47,7 +47,7 @@ class PlayerCardState:
     latest_media: dict[str, Any] = field(default_factory=dict)
 
 
-@dataclass
+@dataclass(slots=True)
 class ConsoleState:
     """Interactive remote console session state and pending/early ACKs."""
 
@@ -58,7 +58,7 @@ class ConsoleState:
     early_acks: dict[str, Any] = field(default_factory=dict)
 
 
-@dataclass
+@dataclass(slots=True)
 class PendingCommands:
     """In-flight non-console MQTT request maps and deadline metadata."""
 

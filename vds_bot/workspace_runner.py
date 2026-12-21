@@ -12,9 +12,17 @@ import logging
 import threading
 import time
 import uuid
+from typing import Any
 
 from .power_state import OperationToken
-from .telegram_ui import ICONS
+from .workspace_steps import (
+    GAME_INFO,
+    WORKSPACE_STEPS,
+    find_skipped_optional_steps,
+    find_unverified_steps,
+    get_game_steps,
+    get_workspace_steps,
+)
 from .workspace_ui import (
     build_minimize_failed_markup,
     build_setup_cancel_markup,
@@ -27,150 +35,10 @@ from .workspace_ui import (
 LOG = logging.getLogger("pc-control-bot.workspace")
 
 
-def get_workspace_steps(vpn="incy"):
-    vpn_is_happ = str(vpn).lower() == "happ"
-    vpn_item = (
-        {
-            "id": "happ_vpn",
-            "label": "Happ (VPN)",
-            "emoji_id": ICONS.get("app_happ"),
-            "fallback_emoji": "🌐",
-            "icon_key": "app_happ",
-        }
-        if vpn_is_happ
-        else {
-            "id": "incy_vpn",
-            "label": "INCY (VPN)",
-            "emoji_id": ICONS.get("app_incy"),
-            "fallback_emoji": "🌐",
-            "icon_key": "app_incy",
-        }
-    )
-    return [
-        {
-            "id": "telegram",
-            "label": "Telegram",
-            "emoji_id": ICONS.get("app_telegram") or ICONS.get("telegram"),
-            "fallback_emoji": "💬",
-            "icon_key": "telegram",
-        },
-        {
-            "id": "yandex_music",
-            "label": "Yandex Music",
-            "emoji_id": ICONS.get("app_yandex_music") or ICONS.get("music"),
-            "fallback_emoji": "🎵",
-            "icon_key": "music",
-        },
-        vpn_item,
-        {
-            "id": "chrome",
-            "label": "Google Chrome",
-            "emoji_id": ICONS.get("app_chrome") or ICONS.get("chrome"),
-            "fallback_emoji": "🌐",
-            "icon_key": "chrome",
-        },
-        {
-            "id": "antigravity",
-            "label": "Antigravity",
-            "emoji_id": ICONS.get("app_antigravity") or ICONS.get("terminal"),
-            "fallback_emoji": "🚀",
-            "icon_key": "terminal",
-        },
-        {
-            "id": "chatgpt",
-            "label": "ChatGPT",
-            "emoji_id": ICONS.get("app_chatgpt") or ICONS.get("bot"),
-            "fallback_emoji": "🤖",
-            "icon_key": "bot",
-        },
-    ]
-
-
-GAME_INFO = {
-    "minecraft": {
-        "id": "game_minecraft",
-        "name": "Minecraft",
-        "scenario": "Игровой сетап: Minecraft",
-        "emoji_id": ICONS.get("game_minecraft") or ICONS.get("game"),
-        "fallback_emoji": "⛏",
-    },
-    "warcraft3": {
-        "id": "game_warcraft3",
-        "name": "Warcraft 3",
-        "scenario": "Игровой сетап: Warcraft 3",
-        "emoji_id": ICONS.get("game_warcraft3") or ICONS.get("game"),
-        "fallback_emoji": "⚔",
-    },
-    "gta5": {
-        "id": "game_gta5",
-        "name": "GTA 5 Legacy",
-        "scenario": "Игровой сетап: GTA 5 Legacy",
-        "emoji_id": ICONS.get("game_gta5") or ICONS.get("game"),
-        "fallback_emoji": "🚗",
-    },
-    "roblox": {
-        "id": "game_roblox",
-        "name": "Roblox",
-        "scenario": "Игровой сетап: Roblox",
-        "emoji_id": ICONS.get("game_roblox") or ICONS.get("game"),
-        "fallback_emoji": "🟥",
-    },
-    "gtasa": {
-        "id": "game_gtasa",
-        "name": "GTA SA",
-        "scenario": "Игровой сетап: GTA SA",
-        "emoji_id": ICONS.get("game_gtasa") or ICONS.get("game"),
-        "fallback_emoji": "🚗",
-    },
-}
-
-
-def get_game_steps(game_key="gta5", vpn="incy"):
-    vpn_is_happ = str(vpn).lower() == "happ"
-    vpn_item = (
-        {
-            "id": "happ_vpn",
-            "label": "Happ (VPN)",
-            "emoji_id": ICONS.get("app_happ"),
-            "fallback_emoji": "🌐",
-            "icon_key": "app_happ",
-        }
-        if vpn_is_happ
-        else {
-            "id": "incy_vpn",
-            "label": "INCY (VPN)",
-            "emoji_id": ICONS.get("app_incy"),
-            "fallback_emoji": "🌐",
-            "icon_key": "app_incy",
-        }
-    )
-    g_info = GAME_INFO.get(game_key, GAME_INFO["gta5"])
-    return [
-        vpn_item,
-        {
-            "id": "antigravity",
-            "label": "Antigravity",
-            "emoji_id": ICONS.get("app_antigravity") or ICONS.get("terminal"),
-            "fallback_emoji": "🚀",
-            "icon_key": "terminal",
-        },
-        {
-            "id": g_info["id"],
-            "label": g_info["name"],
-            "emoji_id": g_info["emoji_id"],
-            "fallback_emoji": g_info["fallback_emoji"],
-            "icon_key": "game",
-        },
-    ]
-
-
-WORKSPACE_STEPS = get_workspace_steps("happ")
-
-
 class WorkspaceRunner:
     """Service executing asynchronous workspace and gaming setup flows."""
 
-    def __init__(self, app) -> None:
+    def __init__(self, app: Any) -> None:
         self.app = app
         self._workspace_start_lock = threading.Lock()
         self._dispatch_lock = threading.Lock()
@@ -199,7 +67,7 @@ class WorkspaceRunner:
                     return not res
         return getattr(pf, "workspace_cancelled", False) is True
 
-    def _reset_flow_for_workspace(self, ws_id=None, *, op_token: OperationToken | None = None):
+    def _reset_flow_for_workspace(self, ws_id: str | None = None, *, op_token: OperationToken | None = None) -> None:
         pf = getattr(self.app, "power_flow", None)
         if not pf:
             return
@@ -211,7 +79,7 @@ class WorkspaceRunner:
             return
         pf.reset_flow(expected_workspace_id=ws_id)
 
-    def stop_workspace_if_locked(self, chat_id, message_id, *, ws_id=None, op_token: OperationToken | None = None):
+    def stop_workspace_if_locked(self, chat_id: int, message_id: int | None, *, ws_id: str | None = None, op_token: OperationToken | None = None) -> bool:
         app = self.app
         if app.mqtt.system_status == "online" and app.mqtt.system_session == "unlocked":
             return False
@@ -222,7 +90,7 @@ class WorkspaceRunner:
         self._reset_flow_for_workspace(ws_id, op_token=op_token)
         return True
 
-    def wait_event_or_cancel(self, event, timeout, *, op_token: OperationToken | None = None):
+    def wait_event_or_cancel(self, event: threading.Event, timeout: float, *, op_token: OperationToken | None = None) -> bool:
         start = time.time()
         while time.time() - start < timeout:
             if self._is_operation_cancelled(op_token):
@@ -231,7 +99,7 @@ class WorkspaceRunner:
                 return True
         return False
 
-    def update_workspace_card_ui(self):
+    def update_workspace_card_ui(self) -> None:
         app = self.app
         if self._active_token is not None and self._is_operation_cancelled(self._active_token):
             return
@@ -247,14 +115,14 @@ class WorkspaceRunner:
         target_user = getattr(app, "workspace_card_chat_id", None) or getattr(app, "allowed_user_id", None)
         app.ui.send_message(target_user, text, reply_markup=markup, message_id=msg_id)
 
-    def _start_async_runner(self, runner_fn, thread_name, log_label):
+    def _start_async_runner(self, runner_fn: Any, thread_name: str, log_label: str) -> None:
         with self._workspace_start_lock:
             if self._workspace_running:
                 LOG.warning("%s runner is already active, ignoring duplicate start request", log_label)
                 return
             self._workspace_running = True
 
-        def _runner():
+        def _runner() -> None:
             try:
                 runner_fn()
             except Exception:
@@ -273,10 +141,10 @@ class WorkspaceRunner:
             daemon=True,
         ).start()
 
-    def start_async_workspace_setup(self, chat_id, card_message_id=None, workspace_id=None, vpn=None):
+    def start_async_workspace_setup(self, chat_id: int, card_message_id: int | None = None, workspace_id: str | None = None, vpn: str | None = None) -> None:
         selected_vpn = vpn or getattr(self.app, "chosen_vpn", None) or "incy"
 
-        def _invoke():
+        def _invoke() -> None:
             sig = inspect.signature(self.run_workspace_setup_steps)
             if "vpn" in sig.parameters or any(p.kind == p.VAR_KEYWORD for p in sig.parameters.values()):
                 self.run_workspace_setup_steps(chat_id, card_message_id, workspace_id, vpn=selected_vpn)
@@ -285,7 +153,7 @@ class WorkspaceRunner:
 
         self._start_async_runner(_invoke, "workspace-runner-thread", "Workspace setup")
 
-    def _wait_desktop_online(self, *, op_token: OperationToken | None = None):
+    def _wait_desktop_online(self, *, op_token: OperationToken | None = None) -> str:
         app = self.app
         if self._is_operation_cancelled(op_token):
             return "cancelled"
@@ -303,8 +171,8 @@ class WorkspaceRunner:
         return "online" if app.mqtt.desktop_status == "online" else "offline"
 
     def _finish_setup_message(
-        self, chat_id, msg_id, text, markup, *, ws_id=None, op_token: OperationToken | None = None
-    ):
+        self, chat_id: int, msg_id: int | None, text: str, markup: Any, *, ws_id: str | None = None, op_token: OperationToken | None = None
+    ) -> None:
         if op_token is not None and self._is_operation_cancelled(op_token):
             self._reset_flow_for_workspace(ws_id, op_token=op_token)
             return
@@ -312,8 +180,8 @@ class WorkspaceRunner:
         self._reset_flow_for_workspace(ws_id, op_token=op_token)
 
     def _run_minimize_windows_step(
-        self, chat_id, msg_id, render_checklist, *, ws_id=None, op_token: OperationToken | None = None
-    ):
+        self, chat_id: int, msg_id: int | None, render_checklist: Any, *, ws_id: str | None = None, op_token: OperationToken | None = None
+    ) -> bool:
         app = self.app
         if app.workspace_execution_data.get("desktop_minimized") is True:
             return True
@@ -338,7 +206,7 @@ class WorkspaceRunner:
             return False
         return True
 
-    def _prepare_setup_session(self, active_vpn, steps, title, minimize_windows):
+    def _prepare_setup_session(self, active_vpn: str, steps: Any, title: str, minimize_windows: bool) -> None:
         app = self.app
         app.chosen_vpn = active_vpn
         app.current_workspace_steps = steps
@@ -357,8 +225,8 @@ class WorkspaceRunner:
         app.current_scenario_title = f"{title}..."
 
     def _dispatch_and_wait_vpn(
-        self, chat_id, msg_id, render_checklist, *, launch_app_name, ws_id, active_vpn,
-        retry_label, retry_callback, vpn_fail_note, op_token: OperationToken | None = None,
+        self, chat_id: int, msg_id: int | None, render_checklist: Any, *, launch_app_name: str, ws_id: str, active_vpn: str,
+        retry_label: str, retry_callback: str, vpn_fail_note: str, op_token: OperationToken | None = None,
     ) -> bool:
         app = self.app
         pf = getattr(app, "power_flow", None)
@@ -422,8 +290,8 @@ class WorkspaceRunner:
         return True
 
     def _wait_and_verify_setup_execution(
-        self, chat_id, msg_id, render_checklist, *, ws_id, retry_label, retry_callback,
-        cancelled_header, exec_fail_header, incomplete_header, op_token: OperationToken | None = None,
+        self, chat_id: int, msg_id: int | None, render_checklist: Any, *, ws_id: str, retry_label: str, retry_callback: str,
+        cancelled_header: str, exec_fail_header: str, incomplete_header: str, op_token: OperationToken | None = None,
     ) -> bool:
         app = self.app
         pf = getattr(app, "power_flow", None)
@@ -467,11 +335,7 @@ class WorkspaceRunner:
             )
             return False
 
-        unverified = [
-            s["label"]
-            for s in app.current_workspace_steps
-            if s.get("required", True) and app.app_statuses.get(s["id"]) != "✅"
-        ]
+        unverified = find_unverified_steps(app.current_workspace_steps, app.app_statuses)
         if unverified:
             notice_text = render_checklist() + f"\n\n<b>{incomplete_header}</b>\nНе подтверждены: {', '.join(unverified)}"
             self._finish_setup_message(
@@ -485,26 +349,73 @@ class WorkspaceRunner:
             return False
         return True
 
-    def _run_setup_flow(
-        self,
-        chat_id,
-        *,
-        active_vpn,
-        steps,
-        title,
-        launch_app_name,
-        ws_id,
-        retry_label,
-        retry_callback,
-        vpn_fail_note,
-        cancelled_header,
-        exec_fail_header,
-        incomplete_header,
-        success_body,
-        minimize_windows=False,
-        include_esc=False,
-        card_message_id=None,
-    ):
+    def _bind_setup_card(self, chat_id: int, msg_id: int | None) -> None:
+        app = self.app
+        app.workspace_card_msg_id = msg_id
+        app.workspace_card_chat_id = chat_id
+        power_flow = getattr(app, "power_flow", None)
+        if not power_flow:
+            return
+        setter = getattr(power_flow, "set_workspace_card_message_id", None)
+        if callable(setter):
+            setter(msg_id)
+            return
+        if not getattr(power_flow, "message_id", None):
+            power_flow.message_id = msg_id
+        power_flow.workspace_card_msg_id = msg_id
+
+    def _finish_setup_success(self, chat_id: int, msg_id: int | None, render_checklist: Any, *, success_body: str, include_esc: bool, ws_id: str, op_token: OperationToken | None) -> None:
+        app = self.app
+        skipped_optional = find_skipped_optional_steps(app.current_workspace_steps, app.app_statuses)
+        body = render_checklist() + f"\n\n{success_body}"
+        if skipped_optional:
+            body += f"\n\n⚠️ Необязательные шаги пропущены: {', '.join(html.escape(str(x)) for x in skipped_optional)}."
+        self._finish_setup_message(
+            chat_id, msg_id, body, build_setup_success_markup(include_esc=include_esc), ws_id=ws_id, op_token=op_token,
+        )
+
+    def _execute_setup_steps(self, chat_id: int, msg_id: int | None, render_checklist: Any, cfg: dict[str, Any], op_token: OperationToken | None) -> None:
+        ws_id = cfg["ws_id"]
+        online_state = self._wait_desktop_online(op_token=op_token)
+        if online_state == "cancelled":
+            self._reset_flow_for_workspace(ws_id, op_token=op_token)
+            return
+        if online_state != "online":
+            LOG.warning("Desktop agent still not online after 15s wait.")
+            error_text = render_checklist() + "\n\n<b>Desktop-агент не в сети.</b>\nWindows загружается или desktop-агент ещё не подключился к брокеру."
+            self._finish_setup_message(
+                chat_id, msg_id, error_text,
+                build_setup_retry_markup(cfg["retry_label"], cfg["retry_callback"], cancel_menu=True),
+                ws_id=ws_id, op_token=op_token,
+            )
+            return
+        if self.stop_workspace_if_locked(chat_id, msg_id, ws_id=ws_id, op_token=op_token):
+            return
+        if not self._dispatch_and_wait_vpn(
+            chat_id, msg_id, render_checklist, launch_app_name=cfg["launch_app_name"], ws_id=ws_id,
+            active_vpn=cfg["active_vpn"], retry_label=cfg["retry_label"], retry_callback=cfg["retry_callback"],
+            vpn_fail_note=cfg["vpn_fail_note"], op_token=op_token,
+        ):
+            return
+        if not self._wait_and_verify_setup_execution(
+            chat_id, msg_id, render_checklist, ws_id=ws_id, retry_label=cfg["retry_label"],
+            retry_callback=cfg["retry_callback"], cancelled_header=cfg["cancelled_header"],
+            exec_fail_header=cfg["exec_fail_header"], incomplete_header=cfg["incomplete_header"], op_token=op_token,
+        ):
+            return
+        if self.stop_workspace_if_locked(chat_id, msg_id, ws_id=ws_id, op_token=op_token):
+            return
+        if cfg["minimize_windows"] and (
+            not self._run_minimize_windows_step(chat_id, msg_id, render_checklist, ws_id=ws_id, op_token=op_token)
+            or self.stop_workspace_if_locked(chat_id, msg_id, ws_id=ws_id, op_token=op_token)
+        ):
+            return
+        self._finish_setup_success(
+            chat_id, msg_id, render_checklist,
+            success_body=cfg["success_body"], include_esc=cfg["include_esc"], ws_id=ws_id, op_token=op_token,
+        )
+
+    def _run_setup_flow(self, chat_id: int, *, active_vpn: str, steps: Any, title: str, launch_app_name: str, ws_id: str, retry_label: str, retry_callback: str, vpn_fail_note: str, cancelled_header: str, exec_fail_header: str, incomplete_header: str, success_body: str, minimize_windows: bool = False, include_esc: bool = False, card_message_id: int | None = None) -> None:
         app = self.app
         op_token = self._bind_operation_token(ws_id)
         if op_token is not None and self._is_operation_cancelled(op_token):
@@ -513,74 +424,21 @@ class WorkspaceRunner:
         self._prepare_setup_session(active_vpn, steps, title, minimize_windows)
         self._active_token = op_token
 
-        def render_checklist():
+        def render_checklist() -> str:
             return build_setup_checklist_text(app.current_scenario_title, app.current_workspace_steps, app.app_statuses)
 
         res = app.ui.send_message(chat_id, render_checklist(), reply_markup=build_setup_cancel_markup(), message_id=card_message_id)
         msg_id = res["message_id"] if res and res.get("message_id") else card_message_id
-        app.workspace_card_msg_id = msg_id
-        app.workspace_card_chat_id = chat_id
-        if hasattr(app, "power_flow") and app.power_flow:
-            setter = getattr(app.power_flow, "set_workspace_card_message_id", None)
-            if callable(setter):
-                setter(msg_id)
-            else:
-                if not getattr(app.power_flow, "message_id", None):
-                    app.power_flow.message_id = msg_id
-                app.power_flow.workspace_card_msg_id = msg_id
-
+        self._bind_setup_card(chat_id, msg_id)
+        cfg = {
+            "active_vpn": active_vpn, "launch_app_name": launch_app_name, "ws_id": ws_id,
+            "retry_label": retry_label, "retry_callback": retry_callback, "vpn_fail_note": vpn_fail_note,
+            "cancelled_header": cancelled_header, "exec_fail_header": exec_fail_header,
+            "incomplete_header": incomplete_header, "success_body": success_body,
+            "minimize_windows": minimize_windows, "include_esc": include_esc,
+        }
         try:
-            online_state = self._wait_desktop_online(op_token=op_token)
-            if online_state == "cancelled":
-                self._reset_flow_for_workspace(ws_id, op_token=op_token)
-                return
-            if online_state != "online":
-                LOG.warning("Desktop agent still not online after 15s wait.")
-                error_text = render_checklist() + "\n\n<b>Desktop-агент не в сети.</b>\nWindows загружается или desktop-агент ещё не подключился к брокеру."
-                self._finish_setup_message(
-                    chat_id,
-                    msg_id,
-                    error_text,
-                    build_setup_retry_markup(retry_label, retry_callback, cancel_menu=True),
-                    ws_id=ws_id,
-                    op_token=op_token,
-                )
-                return
-
-            if self.stop_workspace_if_locked(chat_id, msg_id, ws_id=ws_id, op_token=op_token):
-                return
-            if not self._dispatch_and_wait_vpn(
-                chat_id, msg_id, render_checklist, launch_app_name=launch_app_name, ws_id=ws_id,
-                active_vpn=active_vpn, retry_label=retry_label, retry_callback=retry_callback,
-                vpn_fail_note=vpn_fail_note, op_token=op_token,
-            ):
-                return
-            if not self._wait_and_verify_setup_execution(
-                chat_id, msg_id, render_checklist, ws_id=ws_id, retry_label=retry_label, retry_callback=retry_callback,
-                cancelled_header=cancelled_header, exec_fail_header=exec_fail_header,
-                incomplete_header=incomplete_header, op_token=op_token,
-            ):
-                return
-            if self.stop_workspace_if_locked(chat_id, msg_id, ws_id=ws_id, op_token=op_token):
-                return
-            if minimize_windows and not self._run_minimize_windows_step(
-                chat_id, msg_id, render_checklist, ws_id=ws_id, op_token=op_token
-            ):
-                return
-            if minimize_windows and self.stop_workspace_if_locked(chat_id, msg_id, ws_id=ws_id, op_token=op_token):
-                return
-
-            skipped_optional = [
-                s["label"]
-                for s in app.current_workspace_steps
-                if not s.get("required", True) and app.app_statuses.get(s["id"]) != "✅"
-            ]
-            body = render_checklist() + f"\n\n{success_body}"
-            if skipped_optional:
-                body += f"\n\n⚠️ Необязательные шаги пропущены: {', '.join(html.escape(str(x)) for x in skipped_optional)}."
-            self._finish_setup_message(
-                chat_id, msg_id, body, build_setup_success_markup(include_esc=include_esc), ws_id=ws_id, op_token=op_token,
-            )
+            self._execute_setup_steps(chat_id, msg_id, render_checklist, cfg, op_token)
         finally:
             if op_token is None or self._active_token == op_token:
                 app.active_workspace_cmd_id = None
@@ -588,73 +446,45 @@ class WorkspaceRunner:
             if self._active_token == op_token:
                 self._active_token = None
 
-    def run_workspace_setup_steps(self, chat_id, card_message_id=None, workspace_id=None, vpn=None):
-        """
-        Asynchronous workspace setup steps driven entirely by real progress ACKs from agent.py:
-        - Issue launch_app command with workspace_id and selected vpn.
-        - Checklist card updates dynamically as progress ACKs arrive with step_id.
-        - Strict VPN check: verifies VPN ready ACK. Halts & renders error if VPN fails/times out.
-        - Strict full execution ACK check: verifies launch_app executed ACK.
-        - Strict verification check: every step must be verified (no queued/unverified checkmarks).
-        - Strict minimize_all ACK check: verifies minimize_all executed ACK before rendering final success.
-        """
+    def run_workspace_setup_steps(self, chat_id: int, card_message_id: int | None = None, workspace_id: str | None = None, vpn: str | None = None) -> None:
+        """Run workspace setup steps driven by real progress and execution ACKs from agent.py."""
         app = self.app
-        active_vpn = vpn or getattr(app, "chosen_vpn", None)
-        if not active_vpn:
-            if hasattr(app, "happ_ready_event") and not hasattr(app, "vpn_ready_event"):
-                active_vpn = "happ"
-            else:
-                active_vpn = "incy"
-
+        active_vpn = vpn or getattr(app, "chosen_vpn", None) or (
+            "happ" if hasattr(app, "happ_ready_event") and not hasattr(app, "vpn_ready_event") else "incy"
+        )
         self._run_setup_flow(
-            chat_id,
-            active_vpn=active_vpn,
-            steps=get_workspace_steps(active_vpn),
-            title="Запуск рабочего сетапа",
-            launch_app_name="Рабочий сетап",
-            ws_id=workspace_id or f"desk-ws-{int(time.time())}",
-            retry_label="Повторить сетап",
+            chat_id, active_vpn=active_vpn, steps=get_workspace_steps(active_vpn),
+            title="Запуск рабочего сетапа", launch_app_name="Рабочий сетап",
+            ws_id=workspace_id or f"desk-ws-{int(time.time())}", retry_label="Повторить сетап",
             retry_callback="workspace_start_direct",
             vpn_fail_note="Запуск зависимых приложений отменён в целях безопасности.",
             cancelled_header="Запуск рабочего сетапа отменён.",
             exec_fail_header="Ошибка выполнения рабочего сетапа.",
             incomplete_header="Рабочий сетап завершён с неполным подтверждением.",
             success_body="<b>✅ Рабочий сетап успешно запущен!</b>\nВсе приложения открыты, VPN активен, окна свернуты.",
-            minimize_windows=True,
-            include_esc=False,
-            card_message_id=card_message_id,
+            minimize_windows=True, include_esc=False, card_message_id=card_message_id,
         )
 
-    def start_async_game_setup(self, chat_id, card_message_id=None, game="gta5", vpn=None, workspace_id=None):
+    def start_async_game_setup(self, chat_id: int, card_message_id: int | None = None, game: str = "gta5", vpn: str | None = None, workspace_id: str | None = None) -> None:
         selected_vpn = vpn or getattr(self.app, "chosen_vpn", None) or "incy"
         self._start_async_runner(
             lambda: self.run_game_setup_steps(chat_id, card_message_id, game=game, vpn=selected_vpn, workspace_id=workspace_id),
-            "game-runner-thread",
-            "Game setup",
+            "game-runner-thread", "Game setup",
         )
 
-    def run_game_setup_steps(self, chat_id, card_message_id=None, game="gta5", vpn=None, workspace_id=None):
+    def run_game_setup_steps(self, chat_id: int, card_message_id: int | None = None, game: str = "gta5", vpn: str | None = None, workspace_id: str | None = None) -> None:
         active_vpn = vpn or getattr(self.app, "chosen_vpn", None) or "incy"
         g_info = GAME_INFO.get(game, GAME_INFO["gta5"])
-        game_name = g_info["name"]
-        scenario_name = g_info["scenario"]
+        game_name, scenario_name = g_info["name"], g_info["scenario"]
         vpn_name = "INCY" if active_vpn == "incy" else "Happ"
-
         self._run_setup_flow(
-            chat_id,
-            active_vpn=active_vpn,
-            steps=get_game_steps(game, active_vpn),
-            title=scenario_name,
-            launch_app_name=scenario_name,
-            ws_id=workspace_id or f"game-ws-{int(time.time())}",
-            retry_label="Повторить запуск",
+            chat_id, active_vpn=active_vpn, steps=get_game_steps(game, active_vpn),
+            title=scenario_name, launch_app_name=scenario_name,
+            ws_id=workspace_id or f"game-ws-{int(time.time())}", retry_label="Повторить запуск",
             retry_callback=f"direct_game_vpn:{game}:{active_vpn}",
             vpn_fail_note="Запуск игры отменён в целях безопасности.",
-            cancelled_header=f"Запуск {game_name} отменён.",
-            exec_fail_header=f"Ошибка запуска {game_name}.",
+            cancelled_header=f"Запуск {game_name} отменён.", exec_fail_header=f"Ошибка запуска {game_name}.",
             incomplete_header="Игровой сетап завершён с неполным подтверждением.",
             success_body=f"<b>✅ Игровой сетап успешно запущен!</b>\n{vpn_name} VPN подключен, Antigravity активен, {game_name} запущена.",
-            minimize_windows=False,
-            include_esc=True,
-            card_message_id=card_message_id,
+            minimize_windows=False, include_esc=True, card_message_id=card_message_id,
         )

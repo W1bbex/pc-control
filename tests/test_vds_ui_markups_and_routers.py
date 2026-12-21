@@ -1,14 +1,12 @@
 """Domain tests for VDS Telegram UI markups, template escaping, and monitoring/power routers."""
 
-"""Tests for monitoring dashboard formatting, menu navigation view state, and auto-refresh behavior."""
-
 import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from vds_bot.bot import PcControlBotApp, resolve_menu_view
 from vds_bot.routers.antigravity_router import _resolve_account_id
-from vds_bot.telegram_ui import TelegramBotApi
+from vds_bot.telegram_client import TelegramBotApi
 
 
 def test_main_menu_markup_excludes_player_and_activity():
@@ -127,9 +125,8 @@ def test_resolve_menu_view_mapping():
 
 
 def test_apps_menu_navigation_prevents_dashboard_auto_refresh(monkeypatch):
-    import vds_bot.bot as bot_mod
 
-    monkeypatch.setattr(bot_mod, "ALLOWED_USER_ID", 12345)
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USER_ID", str(12345))
     app = PcControlBotApp.create_for_tests(
         allowed_user_id=12345,
         ui=MagicMock(),
@@ -470,7 +467,7 @@ def test_extracted_power_ui_presentation():
     assert btn["style"] == "primary"
     assert btn["icon_custom_emoji_id"] == "123"
 
-    mode, detail, label = resolve_target_mode_info(
+    mode, _detail, label = resolve_target_mode_info(
         auto_launch_workspace=True,
         auto_launch_game=False,
         target_workspace_vpn="happ",
@@ -497,7 +494,7 @@ def test_power_ui_get_unlock_failed_markup_escapes_html():
     """Verify get_unlock_failed_markup escapes reason string to prevent unclosed HTML tags."""
     from vds_bot.power_ui import get_unlock_failed_markup
 
-    text, markup = get_unlock_failed_markup("Failed due to <b>XSS</b> <script>")
+    text, _markup = get_unlock_failed_markup("Failed due to <b>XSS</b> <script>")
     assert "&lt;script&gt;" in text
     assert "&lt;b&gt;XSS&lt;/b&gt;" in text
     assert "<script>" not in text
@@ -572,3 +569,144 @@ def test_antigravity_card_formats_idle_and_masked_email():
     assert "w1bbex52@gmail.com" not in text
     assert "100% Idle" in text
     assert "43.82%" in text
+
+
+def test_ui_templates_cards_and_launch_log_branches():
+    from types import SimpleNamespace
+
+    from vds_bot.ui_templates import (
+        UiTemplatesMixin,
+        _build_launch_log_lines,
+        _format_launch_mmss,
+        _resolve_launch_mode_and_status,
+    )
+
+    tpl = UiTemplatesMixin()
+    assert _format_launch_mmss(None) == "--:--"
+    assert _format_launch_mmss(125) == "02:05"
+
+    # Mode and status branches
+    assert _resolve_launch_mode_and_status("POWERING_ON", "unlocked", "online", "workspace", "Happ", 1)[0].startswith("Разблок + Сетап")
+    assert _resolve_launch_mode_and_status("POWERING_ON", "login_screen", "online", "game", "CS2", 1)[0].startswith("Разблок + Игра")
+    assert _resolve_launch_mode_and_status("UNLOCKING", "locked", "online", "unlock", None, 2)[2].startswith("Ввод пароля")
+    assert _resolve_launch_mode_and_status("UNLOCK_FAILED", "login_screen", "online", None, None, 1)[2] == "Сбой ввода пароля"
+    assert _resolve_launch_mode_and_status("POWERING_ON", "unknown", "online", "skip", None, 0)[0] == "Без авторазблокировки"
+    assert _resolve_launch_mode_and_status("POWERING_ON", "unknown", "offline", None, None, 0)[0] == "Ожидание выбора режима"
+
+    tags = {"check": "✓", "spinner": "⟳", "clock": "🕒", "lock": "🔒", "cross": "✕", "apps": "A", "game": "G"}
+    lines_ws = _build_launch_log_lines("UNLOCKING", 30, "unknown", "online", "workspace", "INCY", 10, None, None, tags)
+    assert any("Инициализация экрана входа" in ln for ln in lines_ws)
+    assert any("Авторазблок в очереди" in ln for ln in lines_ws)
+    lines_game = _build_launch_log_lines("UNLOCK_FAILED", 40, "login_screen", "offline", "game", "Dota", None, 20, None, tags)
+    assert any("Ошибка ввода пароля" in ln for ln in lines_game)
+    assert any("Игровой сетап" in ln for ln in lines_game)
+    lines_skip = _build_launch_log_lines("DONE", 50, "unlocked", "online", "skip", None, 10, 20, 30, tags)
+    assert any("Сессия разблокирована" in ln for ln in lines_skip)
+
+    # activity_card_text empty + long app name + truncation
+    assert "пока нет" in tpl.activity_card_text([], "2026-12-22")
+    long_items = [{"app_name": "X" * 120, "total_duration": 3700, "emoji_id": "123"} for _ in range(12)]
+    act = tpl.activity_card_text(long_items, "2026-12-22")
+    assert "1ч 1м" in act and "…" in act
+
+    # console_card_text executing vs idle
+    assert "Выполняется" in tpl.console_card_text(target="system", shell="cmd", last_cmd="<b>ls</b>", is_executing=True)
+    assert "Готова" in tpl.console_card_text(target="desktop", shell="powershell", is_executing=False)
+
+    # power_menu_text branches
+    for st, sess, desk, esp in (
+        ("READY", "unlocked", "online", "online"),
+        ("DEGRADED", "locked", "offline", "offline"),
+        ("OFFLINE", "custom_state", "pending", "unknown"),
+    ):
+        txt = tpl.power_menu_text(
+            SimpleNamespace(state=SimpleNamespace(value=st), label="🟢 Тест", reason="Причина"),
+            session=sess,
+            desktop_status=desk,
+            esp_status=esp,
+        )
+        assert "ПК и экран" in txt and "Причина" in txt
+
+    # sound_menu_text branches
+    assert "без звука" in tpl.sound_menu_text({"percent": 40, "muted": True})
+    assert "без звука" in tpl.sound_menu_text({"percent": None, "muted": True})
+    assert "40%" not in tpl.sound_menu_text({"percent": None, "muted": False})
+    assert "55%" in tpl.sound_menu_text(55)
+    assert "Управление звуком" in tpl.sound_menu_text(None)
+    assert "Программы" in tpl.apps_menu_text()
+    assert "42" in tpl.history_menu_text(42)
+    assert "VPN" in tpl.workspace_vpn_choice_text()
+
+
+def test_monitoring_router_offline_errors_and_led_actions():
+    from types import SimpleNamespace
+
+    from vds_bot.routers import monitoring_router as mr
+
+    app = MagicMock()
+    app.ui.templates.back_button.return_value = [{"text": "Назад", "callback_data": "menu"}]
+    app.ui.templates.history_menu_markup.return_value = {"inline_keyboard": []}
+    app.ui.templates.monitoring_menu_markup.return_value = {"inline_keyboard": []}
+    app.ui.templates.led_menu_markup.return_value = {"inline_keyboard": []}
+    app.ui.templates.led_palette_markup.return_value = {"inline_keyboard": []}
+    app.monitoring.dashboard_text.return_value = "DASH"
+    app.monitoring.history.stats.return_value = {"count": 10}
+    app.pending = SimpleNamespace(screenshots={}, telemetry_cmd_ids={}, telemetry_views={}, timestamps={})
+    app.card_leases = {}
+
+    # monitoring_menu, led_menu, led_palette
+    assert mr.route_monitoring_callback(app, "monitoring_menu", 1, 2, "cb") is True
+    assert mr.route_monitoring_callback(app, "led_menu", 1, 2, "cb") is True
+    assert mr.route_monitoring_callback(app, "led_palette", 1, 2, "cb") is True
+    assert mr.route_monitoring_callback(app, "history_menu", 1, 2, "cb") is True
+
+    # Offline guards
+    app.mqtt.desktop_status = "offline"
+    app.ui.answer_callback.reset_mock()
+    assert mr.route_monitoring_callback(app, "menu_activity", 1, 2, "cb") is True
+    assert mr.route_monitoring_callback(app, "screenshot", 1, 2, "cb") is True
+    assert mr.route_monitoring_callback(app, "telemetry_now", 1, 2, "cb") is True
+    assert app.ui.answer_callback.call_count == 3
+    assert all(call.kwargs.get("alert") is True for call in app.ui.answer_callback.call_args_list)
+
+    # Online screenshot & telemetry MQTT failure paths
+    app.mqtt.desktop_status = "online"
+    app.mqtt.generate_command_id = lambda _p: "desk-1"
+    app.mqtt.publish_desktop_action.return_value = None
+    assert mr.route_monitoring_callback(app, "screenshot", 1, 2, "cb") is True
+    assert not app.pending.screenshots
+    assert mr.route_monitoring_callback(app, "telemetry_now", 1, 2, "cb") is True
+    assert not app.pending.telemetry_cmd_ids
+
+    # Screenshot fallback when generate_command_id is absent
+    del app.mqtt.generate_command_id
+    app.mqtt.publish_desktop_action.return_value = None
+    assert mr.route_monitoring_callback(app, "screenshot", 1, 2, "cb") is True
+
+    # Activity query MQTT failure cleans up pending
+    app.mqtt.query_activity.return_value = False
+    app.pending_activity_store = MagicMock()
+    assert mr.route_monitoring_callback(app, "menu_activity", 1, 2, "cb") is True
+
+    # Unknown chart period
+    app.ui.answer_callback.reset_mock()
+    assert mr.route_monitoring_callback(app, "history:99y", 1, 2, "cb") is True
+    assert app.ui.answer_callback.call_args.kwargs.get("alert") is True
+
+    # LED offline + invalid brightness + unknown preset + MQTT failure
+    app.mqtt.esp_status = "offline"
+    app.ui.answer_callback.reset_mock()
+    assert mr.route_monitoring_callback(app, "led_action:on", 1, 2, "cb") is True
+    assert app.ui.answer_callback.call_args.kwargs.get("alert") is True
+
+    app.mqtt.esp_status = "online"
+    app.mqtt.publish_esp_action.return_value = None
+    for cb in ("led_action:on", "led_action:off", "led_action:bright:bad", "led_action:bright:128", "led_action:preset:999", "led_action:preset:1", "led_action:mystery"):
+        assert mr.route_monitoring_callback(app, cb, 1, 2, "cb") is True
+
+    # LED bright success clamps to 0..255
+    app.mqtt.publish_esp_action.return_value = "esp-1"
+    app.ui.answer_callback.reset_mock()
+    assert mr.route_monitoring_callback(app, "led_action:bright:300", 1, 2, "cb") is True
+    assert app.user_led_brightness == 255
+    assert "100%" in app.ui.answer_callback.call_args.args[1]

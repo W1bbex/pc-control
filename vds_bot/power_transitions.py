@@ -155,7 +155,7 @@ def is_flow_expired(stage: str, expires_at: float, now: float) -> bool:
     return stage != PowerFlowStage.IDLE and expires_at > 0 and now > expires_at
 
 
-def has_reboot_offline_signal(system_status, session, *, mqtt_online: bool = True):
+def has_reboot_offline_signal(system_status: Any, session: Any, *, mqtt_online: bool = True) -> bool:
     if not mqtt_online:
         return False
     return system_status == "offline" or (
@@ -164,14 +164,14 @@ def has_reboot_offline_signal(system_status, session, *, mqtt_online: bool = Tru
 
 
 def can_confirm_reboot(
-    system_status,
-    session,
-    was_offline,
-    _elapsed=0.0,
+    system_status: Any,
+    session: Any,
+    was_offline: bool,
+    _elapsed: float = 0.0,
     *,
-    boot_id_changed=False,
-    same_boot_id=False,
-):
+    boot_id_changed: bool = False,
+    same_boot_id: bool = False,
+) -> bool:
     if system_status != "online":
         return False
     if same_boot_id and not boot_id_changed:
@@ -212,7 +212,7 @@ def decide_reboot_session(
     return "reboot_done", mark_offline
 
 
-def unlock_ack_expired(sent_at, now):
+def unlock_ack_expired(sent_at: float, now: float) -> bool:
     return sent_at > 0.0 and now - sent_at > UNLOCK_ACK_TIMEOUT_SECONDS
 
 

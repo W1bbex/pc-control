@@ -9,7 +9,7 @@ from typing import Any
 from .card_ownership import CardLease, discard_card_lease, is_card_owner, pop_card_lease
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PendingActivityEntry:
     """Single in-flight desktop activity query tracked by the bot."""
 

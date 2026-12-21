@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from vds_bot.player_ui import player_card_caption, player_card_markup, player_card_text
-from vds_bot.telegram_ui import TelegramBotApi
+from vds_bot.telegram_client import TelegramBotApi
 
 pytestmark = pytest.mark.windows
 
@@ -209,7 +209,7 @@ class TestMediaPlayerUI:
         }
 
         # Search with comma-separated artists and slight duration difference
-        title, artist, tid, is_liked, cover = mm._resolve_track("idk", "седьмоенебо, sekairotten", 130.0)
+        _title, _artist, tid, is_liked, cover = mm._resolve_track("idk", "седьмоенебо, sekairotten", 130.0)
         assert tid == "155806688"
 
         assert is_liked
@@ -309,7 +309,7 @@ class TestMediaPlayerUI:
         }
 
         # Resolve 'sekairotten' - must NEVER pick 'idk' despite 'idk' being in likes!
-        title, artist, tid, is_liked, cover = mm._resolve_track("sekairotten", "sekairotten", 122.0)
+        title, _artist, tid, is_liked, _cover = mm._resolve_track("sekairotten", "sekairotten", 122.0)
         assert title == "sekairotten"
 
         assert tid == "154887343"

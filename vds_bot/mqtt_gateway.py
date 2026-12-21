@@ -8,11 +8,11 @@ import secrets
 import threading
 import time
 from collections import deque
+from typing import Any
 
 import paho.mqtt.client as mqtt
 
-from core.command_auth import sign_command_payload
-
+from . import mqtt_protocol
 from .health_engine import HealthEngine, parse_ts
 
 LOG = logging.getLogger("pc-control-bot.mqtt_gateway")
@@ -47,7 +47,7 @@ TOPIC_ACTIVITY_RESPONSE = "pc/main/windows/activity/response"
 
 
 class MqttGateway:
-    def __init__(self, username, password, host="127.0.0.1", port=1883, on_event_callback=None):
+    def __init__(self, username: str, password: str, host: str = "127.0.0.1", port: int = 1883, on_event_callback: Any = None) -> None:
         self.username = username
         self.password = password
         self.host = host
@@ -56,17 +56,17 @@ class MqttGateway:
 
         self.mqtt_online = False
         self.health = HealthEngine()
-        self._unlock_candidate = None
+        self._unlock_candidate: Any = None
         self.health.update("telegram", "unknown")
 
-        self.pending_commands = {}
+        self.pending_commands: dict[str, dict[str, Any]] = {}
         self.pending_lock = threading.Lock()
-        self.last_media_state = {}
+        self.last_media_state: dict[str, Any] = {}
         self._stop_event = threading.Event()
         self.health_thread = threading.Thread(target=self._health_loop, daemon=True)
 
-        self._event_queue: deque = deque()
-        self._command_acks: deque = deque()
+        self._event_queue: deque[tuple[str, Any]] = deque()
+        self._command_acks: deque[tuple[str, Any]] = deque()
         self._events_available = threading.Condition()
         self._dispatch_stopping = False
         self._dispatch_thread = threading.Thread(target=self._dispatch_loop, daemon=True, name="mqtt-event-dispatcher")
@@ -82,10 +82,11 @@ class MqttGateway:
         self.client.on_subscribe = self._on_subscribe
         self.client.on_disconnect = self._on_disconnect
         self.client.on_message = self._on_message
-        self._pending_subscribe_mid = None
+        self._pending_subscribe_mid: int | None = None
+        self._esp_pbtn_locked: bool | None = None
         self.last_publish_outcome = "rejected"
 
-    def start(self):
+    def start(self) -> None:
         self._stop_event.clear()
         with self._events_available:
             self._dispatch_stopping = False
@@ -104,7 +105,7 @@ class MqttGateway:
         except Exception:
             LOG.exception("MQTT gateway connect failed")
 
-    def stop(self, timeout=2.0):
+    def stop(self, timeout: float = 2.0) -> None:
         self._stop_event.set()
         try:
             if hasattr(self, "client") and self.client is not None:
@@ -122,22 +123,22 @@ class MqttGateway:
             self._dispatch_thread.join(timeout=timeout)
 
     @property
-    def system_status(self):
+    def system_status(self) -> str:
         return self.health.get_status("windows_system")
 
     @property
-    def system_session(self):
+    def system_session(self) -> str:
         return self.health.get_status("windows_session")
 
     @property
-    def desktop_status(self):
+    def desktop_status(self) -> str:
         return self.health.get_status("windows_desktop")
 
     @property
-    def esp_status(self):
+    def esp_status(self) -> str:
         return self.health.get_status("esp")
 
-    def _on_connect(self, client, userdata, flags, reason_code, properties=None):
+    def _on_connect(self, client: Any, userdata: Any, flags: Any, reason_code: Any, properties: Any = None) -> None:
         if reason_code == 0:
             topics = [
                 (TOPIC_SYSTEM_STATUS, 1),
@@ -177,16 +178,10 @@ class MqttGateway:
         else:
             LOG.warning("MQTT connection failed with code: %s", reason_code)
 
-    def _on_subscribe(self, client, userdata, mid, reason_code_list, properties=None):
+    def _on_subscribe(self, client: Any, userdata: Any, mid: Any, reason_code_list: Any, properties: Any = None) -> None:
         if self._pending_subscribe_mid is not None and mid != self._pending_subscribe_mid:
             return
-        codes = reason_code_list if isinstance(reason_code_list, (list, tuple)) else [reason_code_list]
-        failed = []
-        for code in codes:
-            if getattr(code, "is_failure", False):
-                failed.append(code)
-            elif isinstance(code, int) and code >= 128:
-                failed.append(code)
+        failed = mqtt_protocol.is_suback_failure(reason_code_list)
         if failed:
             LOG.warning("MQTT SUBACK rejected subscriptions: %s", failed)
             self.mqtt_online = False
@@ -197,7 +192,7 @@ class MqttGateway:
         self.health.update("mqtt_broker", "online")
         LOG.info("MQTT connected and subscribed successfully")
 
-    def _on_disconnect(self, client, userdata, flags, reason_code, properties=None):
+    def _on_disconnect(self, client: Any, userdata: Any, flags: Any, reason_code: Any, properties: Any = None) -> None:
         LOG.warning("MQTT disconnected: %s", reason_code)
         self.mqtt_online = False
         self._unlock_candidate = None
@@ -207,56 +202,28 @@ class MqttGateway:
             self.health.set_all_unknown(exclude=["telegram"])
         self._emit_health_state()
 
-    def _record_windows_session(self, session, current, boot_id, ts, retained, source):
+    def _record_windows_session(self, session: Any, current: Any, boot_id: Any, ts: Any, retained: bool, source: Any) -> None:
         component = self.health.components["windows_session"]
-        sample_ts = parse_ts(ts)
-        candidate = None
-        if session == "unlocked":
-            session = "unknown"
-            if (current == "online" and not retained and sample_ts and sample_ts > 0
-                    and abs(time.time() - sample_ts) <= component.stale_threshold
-                    and source not in ("input_desktop_accessible", "logonui_not_running")):
-                now = time.monotonic()
-                previous = getattr(self, "_unlock_candidate", None)
-                if previous and previous[0] == boot_id and component.status != "stale":
-                    candidate = previous
-                else:
-                    candidate = (boot_id, sample_ts, now)
-                if min(sample_ts - candidate[1], now - candidate[2]) >= UNLOCK_CONFIRM_SECONDS:
-                    session = "unlocked"
-
+        session, candidate = mqtt_protocol.evaluate_unlocked_session_candidate(
+            session, current, boot_id, parse_ts(ts), retained, source,
+            component.stale_threshold, component.status,
+            getattr(self, "_unlock_candidate", None),
+            time.time(), time.monotonic(), UNLOCK_CONFIRM_SECONDS,
+        )
         if self.health.update("windows_session", session, boot_id=boot_id, ts=ts, is_retained=retained):
             self._unlock_candidate = candidate
 
-    def _emit_lifecycle_event(self, event, data, retain):
+    def _emit_lifecycle_event(self, event: str, data: Any, retain: bool) -> None:
         emit_data = dict(data) if isinstance(data, dict) else {}
         emit_data["_retained"] = bool(retain)
         self._emit(event, emit_data)
 
-    @staticmethod
-    def _parse_json_dict(payload: str, label: str) -> dict:
-        data = json.loads(payload)
-        if not isinstance(data, dict):
-            raise ValueError(f"{label} must be a JSON object")
-        return data
+    _parse_json_dict = staticmethod(mqtt_protocol.parse_json_dict)
 
     def _on_esp_status_message(self, payload: str, retain: bool) -> None:
-        pbtn_locked = None
-        try:
-            data = self._parse_json_dict(payload, "ESP status payload")
-            if "event" in data and "state" not in data:
-                LOG.info("ESP diagnostic retained=%s data=%s", retain, payload[:1024])
-                return
-            raw_state = data.get("state")
-            current = str(raw_state) if raw_state is not None else "unknown"
-            boot_id = data.get("boot_id")
-            ts = data.get("ts")
-            if isinstance(data.get("pbtn_locked"), bool):
-                pbtn_locked = data["pbtn_locked"]
-            LOG.info("ESP status retained=%s data=%s", retain, payload[:1024])
-        except Exception:
-            current, boot_id, ts = payload, None, None
-
+        should_process, current, boot_id, ts, pbtn_locked = mqtt_protocol.parse_esp_status(payload, retain)
+        if not should_process:
+            return
         try:
             updated = self.health.update("esp", current, boot_id=boot_id, ts=ts, is_retained=retain)
             if pbtn_locked is not None and (updated or not retain):
@@ -266,29 +233,14 @@ class MqttGateway:
             LOG.warning("Failed to update esp health: %s", e)
 
     def _on_system_status_message(self, payload: str, retain: bool) -> None:
+        data, current, session, boot_id, ts = mqtt_protocol.parse_system_status(payload)
         try:
-            data = self._parse_json_dict(payload, "System status payload")
-            current = str(data["state"]) if data.get("state") is not None else "unknown"
-            session = str(data["session"]) if data.get("session") is not None else "unknown"
-            boot_id, ts = data.get("boot_id"), data.get("ts")
-        except Exception:
-            data = {}
-            current, session, boot_id, ts = payload, "unknown", None, None
-
-        try:
-            event = data.get("event")
             with self.health.transaction():
-                if event == "graceful_shutdown" or data.get("state") in ("shutdown", "graceful_shutdown"):
-                    accepted = self.health.set_graceful_shutdown(
-                        ts=ts,
-                        reason=data.get("reason", "windows_shutdown"),
-                        component="windows_system",
-                        boot_id=boot_id,
-                        is_retained=retain,
-                    )
-                    if not accepted:
-                        return
-                    event = "graceful_shutdown"
+                ok, event = mqtt_protocol.apply_status_graceful_shutdown(
+                    self.health, "windows_system", data, boot_id, ts, retain,
+                )
+                if not ok:
+                    return
                 self.health.update("windows_system", current, boot_id=boot_id, ts=ts, is_retained=retain)
                 self._record_windows_session(session, current, boot_id, ts, retain, data.get("session_source"))
             if event in ("graceful_shutdown", "stealth_exit"):
@@ -298,28 +250,14 @@ class MqttGateway:
             LOG.warning("Failed to update windows_system/session health: %s", e)
 
     def _on_desktop_status_message(self, payload: str, retain: bool) -> None:
+        data, current, boot_id, ts = mqtt_protocol.parse_desktop_status(payload)
         try:
-            data = self._parse_json_dict(payload, "Desktop status payload")
-            current = str(data["state"]) if data.get("state") is not None else "unknown"
-            boot_id, ts = data.get("boot_id"), data.get("ts")
-        except Exception:
-            data = {}
-            current, boot_id, ts = payload, None, None
-
-        try:
-            event = data.get("event")
             with self.health.transaction():
-                if event == "graceful_shutdown" or data.get("state") in ("shutdown", "graceful_shutdown"):
-                    accepted = self.health.set_graceful_shutdown(
-                        ts=ts,
-                        reason=data.get("reason", "windows_shutdown"),
-                        component="windows_desktop",
-                        boot_id=boot_id,
-                        is_retained=retain,
-                    )
-                    if not accepted:
-                        return
-                    event = "graceful_shutdown"
+                ok, event = mqtt_protocol.apply_status_graceful_shutdown(
+                    self.health, "windows_desktop", data, boot_id, ts, retain,
+                )
+                if not ok:
+                    return
                 self.health.update("windows_desktop", current, boot_id=boot_id, ts=ts, is_retained=retain)
             if event in ("graceful_shutdown", "stealth_exit"):
                 self._emit_lifecycle_event(event, data, retain)
@@ -345,35 +283,39 @@ class MqttGateway:
         except Exception as e:
             LOG.warning("Failed parsing telemetry on %s: %s", topic, e)
 
-    def _on_message(self, client, userdata, message):
+    def _on_json_event_message(self, topic: str, payload: str) -> None:
+        label, event_name, update_media = {
+            TOPIC_MEDIA_STATUS: ("media status", "media_status", True),
+            TOPIC_ACTIVITY_RESPONSE: ("activity response", "activity_response", False),
+            TOPIC_PHYSICAL_INPUT: ("physical_input payload", "physical_input", False),
+        }[topic]
+        try:
+            data = self._parse_json_dict(payload, label)
+            if update_media:
+                self.last_media_state = data
+            self._emit(event_name, data)
+        except Exception as e:
+            LOG.warning("Failed parsing %s: %s", label, e)
+
+    def _on_message(self, client: Any, userdata: Any, message: Any) -> None:
         topic = message.topic
         if topic == TOPIC_SCREENSHOT:
             self._emit("screenshot_image", message.payload)
             return
 
         payload = message.payload.decode("utf-8", errors="replace").strip()
-
         if topic in (TOPIC_MEDIA_STATUS, TOPIC_ACTIVITY_RESPONSE, TOPIC_PHYSICAL_INPUT):
-            label, event_name, update_media = {
-                TOPIC_MEDIA_STATUS: ("media status", "media_status", True),
-                TOPIC_ACTIVITY_RESPONSE: ("activity response", "activity_response", False),
-                TOPIC_PHYSICAL_INPUT: ("physical_input payload", "physical_input", False),
-            }[topic]
-            try:
-                data = self._parse_json_dict(payload, label)
-                if update_media:
-                    self.last_media_state = data
-                self._emit(event_name, data)
-            except Exception as e:
-                LOG.warning("Failed parsing %s: %s", label, e)
+            self._on_json_event_message(topic, payload)
             return
 
-        if topic == TOPIC_ESP_STATUS:
-            self._on_esp_status_message(payload, message.retain)
-        elif topic == TOPIC_SYSTEM_STATUS:
-            self._on_system_status_message(payload, message.retain)
-        elif topic == TOPIC_DESKTOP_STATUS:
-            self._on_desktop_status_message(payload, message.retain)
+        status_handlers = {
+            TOPIC_ESP_STATUS: self._on_esp_status_message,
+            TOPIC_SYSTEM_STATUS: self._on_system_status_message,
+            TOPIC_DESKTOP_STATUS: self._on_desktop_status_message,
+        }
+        handler = status_handlers.get(topic)
+        if handler is not None:
+            handler(payload, message.retain)
         elif topic in {TOPIC_SYSTEM_ACK, TOPIC_DESKTOP_ACK, TOPIC_GENERAL_ACK}:
             try:
                 self._handle_ack(json.loads(payload))
@@ -382,13 +324,8 @@ class MqttGateway:
         elif topic in {TOPIC_TELEMETRY, TOPIC_TELEMETRY_LEGACY, TOPIC_SYSTEM_TELEMETRY}:
             self._on_telemetry_message(topic, payload, message.retain)
 
-    def _handle_ack(self, ack_data):
-        if not isinstance(ack_data, dict):
-            raise ValueError("ACK must be a JSON object")
-        cmd_id = ack_data.get("id")
-        result = ack_data.get("result")
-        if not isinstance(cmd_id, str) or not cmd_id or not isinstance(result, str) or not result:
-            raise ValueError("ACK must have a command ID and result")
+    def _handle_ack(self, ack_data: Any) -> None:
+        cmd_id, result = mqtt_protocol.validate_ack_payload(ack_data)
 
         callback = getattr(self, "on_event_callback", None)
         with self.pending_lock:
@@ -411,7 +348,7 @@ class MqttGateway:
         if callback:
             self._emit("ack", ack_data)
 
-    def _health_loop(self):
+    def _health_loop(self) -> None:
         while not self._stop_event.is_set():
             if self._stop_event.wait(5.0):
                 break
@@ -434,7 +371,7 @@ class MqttGateway:
             for cmd_id in expired:
                 LOG.warning("Command %s timed out", cmd_id)
 
-    def _emit_health_state(self):
+    def _emit_health_state(self) -> None:
         statuses = self.health.get_statuses()
         self._emit("health_update", {
             "esp_status": statuses["esp"],
@@ -446,7 +383,7 @@ class MqttGateway:
             "mqtt_broker": statuses["mqtt_broker"],
         })
 
-    def _emit(self, event_name, data, *, required=False):
+    def _emit(self, event_name: str, data: Any, *, required: bool = False) -> None:
         if not self.on_event_callback:
             return
         with self._events_available:
@@ -457,7 +394,7 @@ class MqttGateway:
                 return
         LOG.warning("Event queue full, dropping event: %s", event_name)
 
-    def _dispatch_loop(self):
+    def _dispatch_loop(self) -> None:
         while True:
             with self._events_available:
                 self._events_available.wait_for(
@@ -475,7 +412,7 @@ class MqttGateway:
             except Exception:
                 LOG.exception("Error in event callback for %s", event_name)
 
-    def publish(self, topic, payload, qos=1):
+    def publish(self, topic: str, payload: Any, qos: int = 1) -> bool:
         self.last_publish_outcome = "rejected"
         if not self.mqtt_online:
             LOG.warning("Cannot publish to %s: MQTT offline", topic)
@@ -505,112 +442,54 @@ class MqttGateway:
             LOG.exception("Publish to %s failed", topic)
             return False
 
-    def publish_esp_action(self, action, value=None, command_id=None):
+    def _publish_signed_target_action(self, target: str, topic: str, prefix: str, action: str, args: Any = None, timeout: int = 30, command_id: str | None = None) -> str | None:
+        action_id = command_id or self.generate_command_id(prefix)
+        timeout_sec, expires, payload = mqtt_protocol.build_signed_action_envelope(action_id, action, args, timeout, topic)
+        with self.pending_lock:
+            self.pending_commands[action_id] = {"action": action, "expires": expires, "timeout": timeout_sec, "target": target}
+        success = self.publish(topic, payload)
+        if not success and self.last_publish_outcome != "queued_uncertain":
+            with self.pending_lock:
+                self.pending_commands.pop(action_id, None)
+        return action_id if success else None
+
+    def publish_esp_action(self, action: str, value: Any = None, command_id: str | None = None) -> str | None:
         action_id = command_id or self.generate_command_id("esp")
         expires = int(time.time()) + 30
-        payload = f"{action}|{action_id}|{expires}"
-        if value is not None:
-            payload += f"|{value}"
-
+        payload = mqtt_protocol.format_esp_action_payload(action, action_id, expires, value=value)
         with self.pending_lock:
             self.pending_commands[action_id] = {"action": action, "expires": expires, "timeout": 30, "target": "esp"}
-
         success = self.publish(TOPIC_ESP_COMMAND, payload)
-        if not success:
-            if self.last_publish_outcome != "queued_uncertain":
-                with self.pending_lock:
-                    self.pending_commands.pop(action_id, None)
-            return None
-
-        return action_id
+        if not success and self.last_publish_outcome != "queued_uncertain":
+            with self.pending_lock:
+                self.pending_commands.pop(action_id, None)
+        return action_id if success else None
 
     @staticmethod
     def generate_command_id(prefix: str) -> str:
         return f"{prefix}-{int(time.time()*1000)}-{secrets.token_hex(3)}"
 
-    def publish_system_action(self, action, args=None, timeout=30, command_id=None):
-        """
-        Publishes to pc/main/windows/system/command (boot_agent.py).
-        Actions: "unlock", "lock", "sleep", "restart", "shutdown"
-        Payload schema: {"id": "...", "action": "...", "expires": <unix_ts>, "args": {...}}
-        """
-        action_id = command_id or self.generate_command_id("sys")
-        timeout_sec = int(timeout) if timeout is not None else 30
-        expires = int(time.time()) + timeout_sec
-        payload_data = sign_command_payload({
-            "id": action_id,
-            "action": action.lower(),
-            "expires": expires,
-            "args": args or {},
-        }, topic=TOPIC_SYSTEM_COMMAND)
+    def publish_system_action(self, action: str, args: Any = None, timeout: int = 30, command_id: str | None = None) -> str | None:
+        """Publish signed action to boot_agent.py on TOPIC_SYSTEM_COMMAND."""
+        return self._publish_signed_target_action("system", TOPIC_SYSTEM_COMMAND, "sys", action, args, timeout, command_id)
 
-        with self.pending_lock:
-            self.pending_commands[action_id] = {"action": action, "expires": expires, "timeout": timeout_sec, "target": "system"}
-
-        success = self.publish(TOPIC_SYSTEM_COMMAND, json.dumps(payload_data))
-        if not success:
-            if self.last_publish_outcome != "queued_uncertain":
-                with self.pending_lock:
-                    self.pending_commands.pop(action_id, None)
-            return None
-
-        return action_id
-
-    def publish_desktop_action(self, action, args=None, timeout=30, command_id=None):
-        """
-        Publishes to pc/main/windows/command (agent.py).
-        Actions: "launch_app", "cancel_workspace", "screen_off", "lock", "sleep", "restart", "shutdown", "volume"
-        Payload schema: {"id": "...", "action": "...", "expires": <unix_ts>, "args": {...}}
-        """
+    def publish_desktop_action(self, action: str, args: Any = None, timeout: int = 30, command_id: str | None = None) -> str | None:
+        """Publish signed action to agent.py on TOPIC_DESKTOP_COMMAND."""
         if action.lower() == "screenshot" and (timeout == 30 or timeout is None):
             timeout = 35
-        action_id = command_id or self.generate_command_id("desk")
-        timeout_sec = int(timeout) if timeout is not None else 30
-        expires = int(time.time()) + timeout_sec
-        payload_data = sign_command_payload({
-            "id": action_id,
-            "action": action.lower(),
-            "expires": expires,
-            "args": args or {},
-        }, topic=TOPIC_DESKTOP_COMMAND)
+        return self._publish_signed_target_action("desktop", TOPIC_DESKTOP_COMMAND, "desk", action, args, timeout, command_id)
 
-        with self.pending_lock:
-            self.pending_commands[action_id] = {"action": action, "expires": expires, "timeout": timeout_sec, "target": "desktop"}
-
-        success = self.publish(TOPIC_DESKTOP_COMMAND, json.dumps(payload_data))
-        if not success:
-            if self.last_publish_outcome != "queued_uncertain":
-                with self.pending_lock:
-                    self.pending_commands.pop(action_id, None)
-            return None
-
-        return action_id
-
-    def send_media_command(self, action: str, **kwargs):
+    def send_media_command(self, action: str, **kwargs: Any) -> bool:
         command_id = kwargs.pop("id", None) or self.generate_command_id("media")
-        expires = kwargs.pop("expires", None)
-        if expires is None:
-            expires = int(time.time()) + 30
-        payload_dict = sign_command_payload(
-            {"id": command_id, "action": action, "expires": expires, **kwargs},
-            topic=TOPIC_MEDIA_COMMAND,
-        )
-        payload = json.dumps(payload_dict, ensure_ascii=False)
+        payload = mqtt_protocol.build_media_command_payload(action, command_id, TOPIC_MEDIA_COMMAND, **kwargs)
         return self.publish(TOPIC_MEDIA_COMMAND, payload, qos=1)
 
     def query_activity(
-        self,
-        qtype: str,
-        val: str,
-        *,
-        request_id: str | None = None,
-        day_start_ts: float | None = None,
-        day_end_ts: float | None = None,
-    ):
+        self, qtype: str, val: str, *, request_id: str | None = None,
+        day_start_ts: float | None = None, day_end_ts: float | None = None,
+    ) -> bool:
         req_id = request_id or self.generate_command_id("act")
-        payload_dict: dict = {"id": req_id, "type": qtype, "val": val}
-        if day_start_ts is not None and day_end_ts is not None:
-            payload_dict["day_start_ts"] = float(day_start_ts)
-            payload_dict["day_end_ts"] = float(day_end_ts)
-        payload = json.dumps(sign_command_payload(payload_dict, topic=TOPIC_ACTIVITY_QUERY), ensure_ascii=False)
+        payload = mqtt_protocol.build_activity_query_payload(
+            req_id, qtype, val, TOPIC_ACTIVITY_QUERY, day_start_ts=day_start_ts, day_end_ts=day_end_ts,
+        )
         return self.publish(TOPIC_ACTIVITY_QUERY, payload, qos=1)

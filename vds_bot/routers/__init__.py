@@ -1,5 +1,7 @@
 """Routers package for modular handling of Telegram Bot callbacks and commands."""
 
+from __future__ import annotations
+
 from .antigravity_router import route_antigravity_callback, route_antigravity_command
 from .command_router import route_message
 from .console_router import route_console_callback

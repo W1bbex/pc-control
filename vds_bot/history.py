@@ -7,6 +7,7 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from .tz import MOSCOW
 
@@ -26,19 +27,19 @@ _CHART_LOCK = threading.Lock()
 
 
 class TelemetryHistory:
-    def __init__(self, path: Path, retention_days: int = 90):
+    def __init__(self, path: Path, retention_days: int = 90) -> None:
         self.path = Path(path)
         self.retention_days = retention_days
         self.lock = threading.Lock()
         self.last_cleanup: float = 0.0
         self._initialize()
 
-    def _connect(self):
+    def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.path, timeout=10)
         connection.execute("PRAGMA synchronous=NORMAL")
         return connection
 
-    def _initialize(self):
+    def _initialize(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         conn = self._connect()
         try:
@@ -67,7 +68,7 @@ class TelemetryHistory:
             conn.close()
 
     @staticmethod
-    def _number(value):
+    def _number(value: Any) -> float | None:
         if value is None or isinstance(value, bool):
             return None
         try:
@@ -79,7 +80,7 @@ class TelemetryHistory:
         return number
 
     @staticmethod
-    def _idle_seconds(value):
+    def _idle_seconds(value: Any) -> int | None:
         if value is None or isinstance(value, bool):
             return None
         if not isinstance(value, (int, float)):
@@ -95,7 +96,7 @@ class TelemetryHistory:
         return idle
 
     @staticmethod
-    def _sanitize_ts(raw_ts):
+    def _sanitize_ts(raw_ts: Any) -> int:
         fallback = int(time.time())
         if raw_ts is None or isinstance(raw_ts, bool):
             return fallback
@@ -109,8 +110,8 @@ class TelemetryHistory:
             return fallback
         return int(ts_val)
 
-    def insert(self, payload):
-        def _get_dict(obj, key):
+    def insert(self, payload: Any) -> None:
+        def _get_dict(obj: Any, key: str) -> dict[str, Any]:
             val = obj.get(key) if isinstance(obj, dict) else None
             return val if isinstance(val, dict) else {}
 
@@ -190,7 +191,7 @@ class TelemetryHistory:
         if time.time() - self.last_cleanup > 86400:
             self.cleanup()
 
-    def cleanup(self):
+    def cleanup(self) -> None:
         cutoff = int(time.time()) - self.retention_days * 86400
         with self.lock:
             conn = self._connect()
@@ -204,7 +205,7 @@ class TelemetryHistory:
         self.last_cleanup = time.time()
 
     @staticmethod
-    def _bucket_size(period_seconds):
+    def _bucket_size(period_seconds: int | float) -> int:
         if period_seconds <= 6 * 3600:
             return 60
         if period_seconds <= 2 * 86400:
@@ -213,7 +214,7 @@ class TelemetryHistory:
             return 1800
         return 7200
 
-    def rows(self, period_seconds):
+    def rows(self, period_seconds: int | float) -> list[tuple[Any, ...]]:
         period = max(1, int(period_seconds))
         now_sec = int(time.time())
         start = max(_MIN_VALID_TS, now_sec - period)
@@ -246,7 +247,7 @@ class TelemetryHistory:
             finally:
                 conn.close()
 
-    def stats(self):
+    def stats(self) -> dict[str, Any]:
         with self.lock:
             conn = self._connect()
             try:
@@ -290,7 +291,7 @@ class TelemetryHistory:
                 conn.close()
 
     @staticmethod
-    def _finite_or_none(value):
+    def _finite_or_none(value: Any) -> float | None:
         if value is None or isinstance(value, bool):
             return None
         try:
@@ -299,159 +300,84 @@ class TelemetryHistory:
             return None
         return num if math.isfinite(num) else None
 
-    def render_chart(self, period_seconds, title):
-        if not HAS_MATPLOTLIB:
-            raise RuntimeError("Компонент matplotlib не установлен")
-        rows = [
+    def _build_chart_rows(self, period_seconds: int | float) -> tuple[list[tuple[Any, ...]], dict[int, tuple[Any, ...]]]:
+        raw_rows = [
             row
             for row in self.rows(period_seconds)
             if isinstance(row[0], int) and _MIN_VALID_TS <= row[0] <= _MAX_VALID_TS
         ]
-        if len(rows) < 2:
+        if len(raw_rows) < 2:
             raise ValueError("Недостаточно данных: подожди хотя бы пару минут")
-
         bucket = self._bucket_size(period_seconds)
-        row_by_time = {row[0]: row for row in rows}
-        first_bucket = rows[0][0]
+        row_by_time = {row[0]: row for row in raw_rows}
         now_bucket = min(_MAX_VALID_TS, (int(time.time()) // bucket) * bucket)
-        last_bucket = min(_MAX_VALID_TS, max(rows[-1][0], now_bucket))
-
+        last_bucket = min(_MAX_VALID_TS, max(raw_rows[-1][0], now_bucket))
         # Protect against unbounded range expansion and MemoryError on skewed/negative timestamps
         expected_min = max(_MIN_VALID_TS, now_bucket - max(int(period_seconds), bucket * 2))
-        first_bucket = max(first_bucket, expected_min, _MIN_VALID_TS)
+        first_bucket = max(raw_rows[0][0], expected_min, _MIN_VALID_TS)
         total_buckets = (last_bucket - first_bucket) // bucket if bucket > 0 else 0
         if total_buckets > 2500:
             first_bucket = max(_MIN_VALID_TS, last_bucket - (2500 * bucket))
-
+        empty = (None,) * 10
         rows = [
-            row_by_time.get(
-                timestamp,
-                (
-                    timestamp,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                ),
-            )
-            for timestamp in range(first_bucket, last_bucket + bucket, bucket)
+            row_by_time.get(ts, (ts, *empty))
+            for ts in range(first_bucket, last_bucket + bucket, bucket)
         ]
+        return rows, row_by_time
 
+    def _plot_telemetry_axes(self, axes: Any, times: list[datetime], rows: list[tuple[Any, ...]], row_by_time: dict[int, tuple[Any, ...]]) -> None:
+        for axis in axes:
+            axis.set_facecolor("#111827")
+            axis.grid(True, color="#334155", alpha=0.45)
+            axis.spines[:].set_color("#475569")
+
+        fin = self._finite_or_none
+        axes[0].plot(times, [fin(r[1]) for r in rows], label="CPU", color="#22d3ee")
+        axes[0].plot(times, [fin(r[3]) for r in rows], label="GPU", color="#a78bfa")
+        axes[0].fill_between(
+            times, 0, [100 if (fin(r[10]) or 0) >= 0.5 else 0 for r in rows],
+            color="#22c55e", alpha=0.08, label="Пользователь активен",
+        )
+        axes[0].fill_between(
+            times, 0, [100 if r[0] in row_by_time else 0 for r in rows],
+            color="#38bdf8", alpha=0.04, label="Есть телеметрия",
+        )
+        axes[0].set_ylabel("Нагрузка, %")
+        axes[0].set_ylim(0, 105)
+        axes[0].legend(loc="upper left", ncol=4)
+
+        specs = (
+            (axes[1], (2, "CPU", "#fb923c"), (4, "GPU", "#f43f5e"), "Температура, °C", None),
+            (axes[2], (6, "RAM", "#34d399"), (7, "Диск C:", "#facc15"), "Использовано, %", (0, 105)),
+            (axes[3], (8, "Скачивание", "#38bdf8"), (9, "Отдача", "#f472b6"), "Сеть, Мбит/с", None),
+        )
+        for ax, (i1, l1, c1), (i2, l2, c2), ylabel, ylim in specs:
+            ax.plot(times, [fin(r[i1]) for r in rows], label=l1, color=c1)
+            ax.plot(times, [fin(r[i2]) for r in rows], label=l2, color=c2)
+            ax.set_ylabel(ylabel)
+            if ylim is not None:
+                ax.set_ylim(*ylim)
+            ax.legend(loc="upper left", ncol=2)
+
+    def render_chart(self, period_seconds: int | float, title: str) -> tuple[bytes, int]:
+        if not HAS_MATPLOTLIB:
+            raise RuntimeError("Компонент matplotlib не установлен")
+        rows, row_by_time = self._build_chart_rows(period_seconds)
         measured_points = sum(1 for row in rows if row[0] in row_by_time)
-        times = [
-            datetime.fromtimestamp(row[0], MOSCOW)
-            for row in rows
-        ]
+        times = [datetime.fromtimestamp(row[0], MOSCOW) for row in rows]
 
         with _CHART_LOCK:
             plt.style.use("dark_background")
-            figure, axes = plt.subplots(
-                4,
-                1,
-                figsize=(12, 10),
-                sharex=True,
-                constrained_layout=True,
-            )
+            figure, axes = plt.subplots(4, 1, figsize=(12, 10), sharex=True, constrained_layout=True)
             try:
                 figure.patch.set_facecolor("#111827")
-                figure.suptitle(
-                    f"PC CONTROL — {title}",
-                    fontsize=17,
-                    fontweight="bold",
-                )
-
-                for axis in axes:
-                    axis.set_facecolor("#111827")
-                    axis.grid(True, color="#334155", alpha=0.45)
-                    axis.spines[:].set_color("#475569")
-
-                axes[0].plot(times, [self._finite_or_none(row[1]) for row in rows], label="CPU", color="#22d3ee")
-                axes[0].plot(times, [self._finite_or_none(row[3]) for row in rows], label="GPU", color="#a78bfa")
-                axes[0].fill_between(
-                    times,
-                    0,
-                    [100 if (self._finite_or_none(row[10]) or 0) >= 0.5 else 0 for row in rows],
-                    color="#22c55e",
-                    alpha=0.08,
-                    label="Пользователь активен",
-                )
-                axes[0].fill_between(
-                    times,
-                    0,
-                    [100 if row[0] in row_by_time else 0 for row in rows],
-                    color="#38bdf8",
-                    alpha=0.04,
-                    label="Есть телеметрия",
-                )
-                axes[0].set_ylabel("Нагрузка, %")
-                axes[0].set_ylim(0, 105)
-                axes[0].legend(loc="upper left", ncol=4)
-
-                axes[1].plot(
-                    times,
-                    [self._finite_or_none(row[2]) for row in rows],
-                    label="CPU",
-                    color="#fb923c",
-                )
-                axes[1].plot(
-                    times,
-                    [self._finite_or_none(row[4]) for row in rows],
-                    label="GPU",
-                    color="#f43f5e",
-                )
-                axes[1].set_ylabel("Температура, °C")
-                axes[1].legend(loc="upper left", ncol=2)
-
-                axes[2].plot(
-                    times,
-                    [self._finite_or_none(row[6]) for row in rows],
-                    label="RAM",
-                    color="#34d399",
-                )
-                axes[2].plot(
-                    times,
-                    [self._finite_or_none(row[7]) for row in rows],
-                    label="Диск C:",
-                    color="#facc15",
-                )
-                axes[2].set_ylabel("Использовано, %")
-                axes[2].set_ylim(0, 105)
-                axes[2].legend(loc="upper left", ncol=2)
-
-                axes[3].plot(
-                    times,
-                    [self._finite_or_none(row[8]) for row in rows],
-                    label="Скачивание",
-                    color="#38bdf8",
-                )
-                axes[3].plot(
-                    times,
-                    [self._finite_or_none(row[9]) for row in rows],
-                    label="Отдача",
-                    color="#f472b6",
-                )
-                axes[3].set_ylabel("Сеть, Мбит/с")
-                axes[3].legend(loc="upper left", ncol=2)
-
+                figure.suptitle(f"PC CONTROL — {title}", fontsize=17, fontweight="bold")
+                self._plot_telemetry_axes(axes, times, rows, row_by_time)
                 locator = mdates.AutoDateLocator(minticks=4, maxticks=10)
                 axes[3].xaxis.set_major_locator(locator)
-                axes[3].xaxis.set_major_formatter(
-                    mdates.ConciseDateFormatter(locator, tz=MOSCOW)
-                )
-
+                axes[3].xaxis.set_major_formatter(mdates.ConciseDateFormatter(locator, tz=MOSCOW))
                 output = io.BytesIO()
-                figure.savefig(
-                    output,
-                    format="png",
-                    dpi=130,
-                    facecolor=figure.get_facecolor(),
-                )
+                figure.savefig(output, format="png", dpi=130, facecolor=figure.get_facecolor())
                 output.seek(0)
                 return output.getvalue(), measured_points
             finally:

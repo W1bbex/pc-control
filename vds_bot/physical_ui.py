@@ -6,7 +6,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from .telegram_ui import ICONS
+from .ui_icons import ICONS
 
 MORSE_UNLOCK_WINDOW_SECONDS = 300.0  # 5 minutes
 

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from .bot_state import get_app_state_lock
 
@@ -36,7 +37,7 @@ def led_brightness_percent(level: int) -> int:
     return round(clamped * 100.0 / 255.0)
 
 
-def apply_led_power(app, turn_on: bool):
+def apply_led_power(app: Any, turn_on: bool) -> Any:
     """Apply LED on/off state and publish corresponding ESP MQTT command."""
     state = "on" if turn_on else "off"
     app_lock = get_app_state_lock(app)
@@ -60,7 +61,7 @@ def apply_led_power(app, turn_on: bool):
     return cmd_id
 
 
-def apply_led_preset(app, preset_id: str):
+def apply_led_preset(app: Any, preset_id: str) -> tuple[str, str, Any] | None:
     """Apply named white preset to app state and publish LED_COLOR."""
     entry = LED_WHITE_PRESETS.get(preset_id)
     if not entry:
@@ -81,14 +82,14 @@ def apply_led_preset(app, preset_id: str):
     return rgb, name, cmd_id
 
 
-def _reply_stealth_feedback(app, chat_id: int, *, callback_id, callback_text: str, chat_text: str, alert: bool = False) -> None:
+def _reply_stealth_feedback(app: Any, chat_id: int, *, callback_id: Any, callback_text: str, chat_text: str, alert: bool = False) -> None:
     if callback_id:
         app.ui.answer_callback(callback_id, callback_text, alert=alert)
     else:
         app.ui.send_message(chat_id, chat_text)
 
 
-def _toggle_stealth_mode(app, chat_id: int, state: str, *, message_id=None, is_command: bool = False, callback_id=None):
+def _toggle_stealth_mode(app: Any, chat_id: int, state: str, *, message_id: int | None = None, is_command: bool = False, callback_id: Any = None) -> Any:
     if getattr(app.mqtt, "desktop_status", None) != "online":
         err_msg = "Desktop-агент не в сети."
         _reply_stealth_feedback(
@@ -140,7 +141,7 @@ def _toggle_stealth_mode(app, chat_id: int, state: str, *, message_id=None, is_c
             "• Звук восстановлен"
         )
 
-    kwargs = {"reply_markup": app.ui.templates.stealth_menu_markup(active=is_on)}
+    kwargs: dict[str, Any] = {"reply_markup": app.ui.templates.stealth_menu_markup(active=is_on)}
     if message_id is not None:
         kwargs["message_id"] = message_id
     msg = app.ui.send_message(chat_id, text, **kwargs)
@@ -152,7 +153,7 @@ def _toggle_stealth_mode(app, chat_id: int, state: str, *, message_id=None, is_c
     return msg
 
 
-def _send_stealth_status(app, chat_id: int):
+def _send_stealth_status(app: Any, chat_id: int) -> Any:
     latest = getattr(app.monitoring, "latest_telemetry", None)
     is_active = bool(latest.get("stealth_mode")) if latest else False
     status_label = "🟢 АКТИВЕН" if is_active else "⚪ ВЫКЛЮЧЕН"
@@ -168,7 +169,7 @@ def _send_stealth_status(app, chat_id: int):
     return msg
 
 
-def apply_stealth_state(app, chat_id: int, state: str, message_id=None, is_command: bool = False, callback_id=None):
+def apply_stealth_state(app: Any, chat_id: int, state: str, message_id: int | None = None, is_command: bool = False, callback_id: Any = None) -> Any:
     """Dispatch stealth_mode change and update/send the stealth control card."""
     if state in ("on", "off"):
         return _toggle_stealth_mode(

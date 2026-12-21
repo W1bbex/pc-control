@@ -21,11 +21,17 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Literal
 
-from .config import get_env
+from .config import get_flow_state_path
 
 LOG = logging.getLogger("pc-control-bot.power_state")
 
-FLOW_STATE_PATH = Path(get_env("FLOW_STATE_PATH", "/var/lib/pc-control-bot/flow_state.json"))
+FLOW_STATE_PATH: Path | None = None
+
+
+def _resolve_flow_state_path(path: Path | None) -> Path:
+    if path is not None:
+        return path
+    return FLOW_STATE_PATH if FLOW_STATE_PATH is not None else get_flow_state_path()
 FLOW_TTL_SECONDS = 300  # 5 minutes
 
 
@@ -131,7 +137,7 @@ def _serialize_bool(value: Any) -> bool:
     return bool(value)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _PersistedFieldSpec:
     name: str
     default: Any
@@ -165,7 +171,7 @@ _PERSISTED_FIELD_SPECS: tuple[_PersistedFieldSpec, ...] = (
 PERSISTED_FLOW_FIELD_NAMES = tuple(spec.name for spec in _PERSISTED_FIELD_SPECS)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OperationToken:
     """Immutable generation-pinned identity for an active power or workspace operation."""
 
@@ -174,7 +180,7 @@ class OperationToken:
     workspace_id: str | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FlowStateLoadResult:
     """Typed outcome for reading and validating persisted flow state."""
 
@@ -183,7 +189,7 @@ class FlowStateLoadResult:
     error: str | None = None
 
 
-@dataclass
+@dataclass(slots=True)
 class PowerFlowState:
     """Typed runtime state for PowerFlowManager flows."""
 
@@ -245,54 +251,56 @@ def build_flow_snapshot(flow: Any) -> dict[str, Any]:
     }
 
 
-def load_persisted_flow_state_result(path: Path = FLOW_STATE_PATH) -> FlowStateLoadResult:
+def load_persisted_flow_state_result(path: Path | None = None) -> FlowStateLoadResult:
     """Load persisted flow state with explicit distinction between missing, corrupt, and I/O failures."""
+    target = _resolve_flow_state_path(path)
     try:
-        if not path.exists():
+        if not target.exists():
             return FlowStateLoadResult(status="missing")
-        raw = path.read_text(encoding="utf-8")
+        raw = target.read_text(encoding="utf-8")
     except FileNotFoundError:
         return FlowStateLoadResult(status="missing")
     except OSError as exc:
-        LOG.exception("Could not read flow state from %s", path)
+        LOG.exception("Could not read flow state from %s", target)
         return FlowStateLoadResult(status="read_error", error=str(exc))
 
     try:
         parsed = json.loads(raw)
     except json.JSONDecodeError as exc:
-        LOG.exception("Corrupt JSON in flow state at %s", path)
+        LOG.exception("Corrupt JSON in flow state at %s", target)
         return FlowStateLoadResult(status="corrupt", error=str(exc))
 
     if not isinstance(parsed, dict):
         msg = f"Expected JSON object in flow state, got {type(parsed).__name__}"
-        LOG.warning("%s (%s)", msg, path)
+        LOG.warning("%s (%s)", msg, target)
         return FlowStateLoadResult(status="corrupt", error=msg)
 
     return FlowStateLoadResult(status="ok", data=parsed)
 
 
-def load_persisted_flow_state(path: Path = FLOW_STATE_PATH) -> dict[str, Any] | None:
+def load_persisted_flow_state(path: Path | None = None) -> dict[str, Any] | None:
     """Load and validate persisted flow state dict if present and valid, else None."""
     result = load_persisted_flow_state_result(path)
     return result.data if result.status == "ok" else None
 
 
-def save_persisted_flow_state(data: dict[str, Any], path: Path = FLOW_STATE_PATH) -> bool:
+def save_persisted_flow_state(data: dict[str, Any], path: Path | None = None) -> bool:
     """Atomically write flow state dict to target path using PID/tid temp file."""
+    target = _resolve_flow_state_path(path)
     temp = None
     try:
-        if path.parent:
-            path.parent.mkdir(parents=True, exist_ok=True)
-        temp = path.with_name(f"{path.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+        if target.parent:
+            target.parent.mkdir(parents=True, exist_ok=True)
+        temp = target.with_name(f"{target.name}.tmp.{os.getpid()}.{threading.get_ident()}")
         temp.write_text(json.dumps(data, indent=2), encoding="utf-8")
         try:
             os.chmod(temp, 0o600)
         except OSError as exc:
             LOG.debug("Could not chmod temp flow state %s: %s", temp, exc)
-        os.replace(temp, path)
+        os.replace(temp, target)
         return True
     except (OSError, TypeError, ValueError):
-        LOG.exception("Could not atomically save flow state to %s", path)
+        LOG.exception("Could not atomically save flow state to %s", target)
         if temp is not None:
             try:
                 temp.unlink(missing_ok=True)
@@ -301,16 +309,17 @@ def save_persisted_flow_state(data: dict[str, Any], path: Path = FLOW_STATE_PATH
         return False
 
 
-def clear_persisted_flow_state(path: Path = FLOW_STATE_PATH) -> None:
+def clear_persisted_flow_state(path: Path | None = None) -> None:
     """Safely remove persisted flow state file if present."""
+    target = _resolve_flow_state_path(path)
     try:
-        if path.exists():
-            path.unlink(missing_ok=True)
+        if target.exists():
+            target.unlink(missing_ok=True)
     except OSError:
-        LOG.warning("Failed to delete flow state at %s", path)
+        LOG.warning("Failed to delete flow state at %s", target)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StartupRecoveryPlan:
     """Pure decision describing how a persisted PowerFlowState should recover on startup."""
 

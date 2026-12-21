@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import html
 import logging
+from typing import Any
 
 from .player_ui import safe_emoji_attr as _safe_emoji_attr
 from .player_ui import safe_finite_float as _safe_finite_float
@@ -14,7 +15,7 @@ from .ui_markups import UiMarkupsMixin
 LOG = logging.getLogger("pc-control-bot.ui_templates")
 
 
-def _format_launch_mmss(sec):
+def _format_launch_mmss(sec: int | float | None) -> str:
     if sec is None:
         return "--:--"
     s = max(0, int(sec))
@@ -60,71 +61,62 @@ def _resolve_launch_mode_and_status(
     return mode_label, note_line, status_desc
 
 
-def _build_launch_log_lines(
-    stage: str,
-    elapsed_seconds: int,
-    sess_clean: str,
-    system_status: str,
-    target_mode: str | None,
-    target_detail: str | None,
-    win_online_elapsed: int | None,
-    logon_ready_elapsed: int | None,
-    unlocked_elapsed: int | None,
-    tags: dict[str, str],
-) -> list[str]:
-    check_tag = tags["check"]
-    spinner_tag = tags["spinner"]
-    clock_tag = tags["clock"]
-    lock_tag = tags["lock"]
-    cross_tag = tags["cross"]
-    log_lines = [f"{check_tag} 00:00 · Подача питания (ESP8266)"]
+def _append_unlock_and_target_lines(
+    log_lines: list[str], stage: str, elapsed_seconds: int, sess_clean: str,
+    target_mode: str | None, target_detail: str | None, unlocked_elapsed: int | None, tags: dict[str, str],
+) -> None:
+    if sess_clean == "unlocked" or unlocked_elapsed is not None:
+        t_unl = _format_launch_mmss(unlocked_elapsed if unlocked_elapsed is not None else elapsed_seconds)
+        log_lines.append(f"{tags['check']} {t_unl} · Сессия разблокирована")
+    elif stage == "UNLOCK_FAILED":
+        log_lines.append(f"{tags['cross']} {_format_launch_mmss(elapsed_seconds)} · Ошибка ввода пароля")
+    elif stage == "UNLOCKING":
+        msg = "Ввод пароля в Windows..." if sess_clean in ("login_screen", "locked") else "Авторазблок в очереди"
+        icon = tags["spinner"] if sess_clean in ("login_screen", "locked") else tags["clock"]
+        log_lines.append(f"{icon} {_format_launch_mmss(elapsed_seconds)} · {msg}")
+    else:
+        msg = "Разблокировка (ожидание решения)" if target_mode is None else "Разблокировка пропущена"
+        log_lines.append(f"{tags['lock']} --:-- · {msg}")
 
+    if target_mode in ("workspace", "game"):
+        is_ws = target_mode == "workspace"
+        detail = html.escape(str(target_detail or ("INCY" if is_ws else "Игра")))
+        if sess_clean == "unlocked":
+            label = f"Запуск сетапа ({detail})..." if is_ws else f"Запуск игры ({detail})..."
+            log_lines.append(f"{tags['spinner']} {_format_launch_mmss(elapsed_seconds)} · {label}")
+        else:
+            label = f"Рабочий сетап ({detail})" if is_ws else f"Игровой сетап ({detail})"
+            log_lines.append(f"{tags['apps' if is_ws else 'game']} --:-- · {label}")
+
+
+def _build_launch_log_lines(
+    stage: str, elapsed_seconds: int, sess_clean: str, system_status: str, target_mode: str | None,
+    target_detail: str | None, win_online_elapsed: int | None, logon_ready_elapsed: int | None,
+    unlocked_elapsed: int | None, tags: dict[str, str],
+) -> list[str]:
+    log_lines = [f"{tags['check']} 00:00 · Подача питания (ESP8266)"]
     if system_status == "online" or win_online_elapsed is not None:
         t_win = _format_launch_mmss(win_online_elapsed if win_online_elapsed is not None else elapsed_seconds)
-        log_lines.append(f"{check_tag} {t_win} · Windows в сети (System Agent)")
+        log_lines.append(f"{tags['check']} {t_win} · Windows в сети (System Agent)")
     else:
-        log_lines.append(f"{spinner_tag} {_format_launch_mmss(elapsed_seconds)} · Загрузка Windows (⏱ {elapsed_seconds}с)")
+        log_lines.append(f"{tags['spinner']} {_format_launch_mmss(elapsed_seconds)} · Загрузка Windows (⏱ {elapsed_seconds}с)")
 
     if sess_clean in ("login_screen", "locked", "unlocked") or logon_ready_elapsed is not None:
         t_logon = _format_launch_mmss(logon_ready_elapsed if logon_ready_elapsed is not None else elapsed_seconds)
-        log_lines.append(f"{check_tag} {t_logon} · Экран входа готов")
+        log_lines.append(f"{tags['check']} {t_logon} · Экран входа готов")
     elif system_status == "online":
-        log_lines.append(f"{spinner_tag} {_format_launch_mmss(elapsed_seconds)} · Инициализация экрана входа...")
+        log_lines.append(f"{tags['spinner']} {_format_launch_mmss(elapsed_seconds)} · Инициализация экрана входа...")
     else:
-        log_lines.append(f"{clock_tag} --:-- · Экран входа Windows")
+        log_lines.append(f"{tags['clock']} --:-- · Экран входа Windows")
 
-    if sess_clean == "unlocked" or unlocked_elapsed is not None:
-        t_unl = _format_launch_mmss(unlocked_elapsed if unlocked_elapsed is not None else elapsed_seconds)
-        log_lines.append(f"{check_tag} {t_unl} · Сессия разблокирована")
-    elif stage == "UNLOCK_FAILED":
-        log_lines.append(f"{cross_tag} {_format_launch_mmss(elapsed_seconds)} · Ошибка ввода пароля")
-    elif stage == "UNLOCKING":
-        if sess_clean in ("login_screen", "locked"):
-            log_lines.append(f"{spinner_tag} {_format_launch_mmss(elapsed_seconds)} · Ввод пароля в Windows...")
-        else:
-            log_lines.append(f"{clock_tag} {_format_launch_mmss(elapsed_seconds)} · Авторазблок в очереди")
-    elif target_mode is None:
-        log_lines.append(f"{lock_tag} --:-- · Разблокировка (ожидание решения)")
-    else:
-        log_lines.append(f"{lock_tag} --:-- · Разблокировка пропущена")
-
-    if target_mode == "workspace":
-        safe_detail_ws = html.escape(str(target_detail or "INCY"))
-        if sess_clean == "unlocked":
-            log_lines.append(f"{spinner_tag} {_format_launch_mmss(elapsed_seconds)} · Запуск сетапа ({safe_detail_ws})...")
-        else:
-            log_lines.append(f"{tags['apps']} --:-- · Рабочий сетап ({safe_detail_ws})")
-    elif target_mode == "game":
-        safe_detail_game = html.escape(str(target_detail or "Игра"))
-        if sess_clean == "unlocked":
-            log_lines.append(f"{spinner_tag} {_format_launch_mmss(elapsed_seconds)} · Запуск игры ({safe_detail_game})...")
-        else:
-            log_lines.append(f"{tags['game']} --:-- · Игровой сетап ({safe_detail_game})")
+    _append_unlock_and_target_lines(
+        log_lines, stage, elapsed_seconds, sess_clean, target_mode, target_detail, unlocked_elapsed, tags,
+    )
     return log_lines
 
 
 class UiTemplatesMixin(UiMarkupsMixin):
-    def activity_card_text(self, summary_data, date_str):
+    def activity_card_text(self, summary_data: list[dict[str, Any]] | None, date_str: Any) -> str:
         safe_date = html.escape(str(date_str))
         if not summary_data:
             return f"📊 <b>Активность за {safe_date}</b>\n\n<i>Записей за этот день пока нет.</i>"
@@ -145,7 +137,7 @@ class UiTemplatesMixin(UiMarkupsMixin):
             lines.pop()
         return "\n".join(lines)
 
-    def console_card_text(self, target="desktop", shell="powershell", last_cmd=None, is_executing=False):
+    def console_card_text(self, target: str | None = "desktop", shell: str | None = "powershell", last_cmd: Any = None, is_executing: bool = False) -> str:
         shell_name = "PowerShell" if (shell or "").lower() == "powershell" else "CMD"
         target_name = "Desktop (User)" if (target or "").lower() == "desktop" else "SYSTEM (Admin)"
 
@@ -178,88 +170,66 @@ class UiTemplatesMixin(UiMarkupsMixin):
         )
         return text
 
-    def power_menu_text(self, pc_state, session=None, desktop_status=None, esp_status=None):
-        power_id = ICONS.get("power")
-        user_id = ICONS.get("user")
+    @staticmethod
+    def _format_power_status_fields(state_val: str, session: Any, desktop_status: Any, esp_status: Any, g: str, y: str, r: str) -> tuple[str, str, str, str]:
+        if state_val in ("READY", "VERIFIED", "ONLINE"):
+            status_icon = f'<tg-emoji emoji-id="{g}">🟢</tg-emoji>'
+        elif state_val in ("BOOTING", "STARTING", "CONNECTING", "DEGRADED", "LOCKED"):
+            status_icon = f'<tg-emoji emoji-id="{y}">🟡</tg-emoji>'
+        else:
+            status_icon = f'<tg-emoji emoji-id="{r}">🔴</tg-emoji>'
+
+        sess_str = str(session or "").lower().strip()
+        sess_map = {
+            "unlocked": (g, "Разблокирована"),
+            "locked": (y, "Заблокирована"),
+            "login_screen": (y, "Заблокирована"),
+            "unknown": (r, "Неизвестно"),
+            "none": (r, "Неизвестно"),
+            "": (r, "Неизвестно"),
+        }
+        s_id, s_lbl = sess_map.get(sess_str, (r, html.escape(sess_str.capitalize())))
+        s_emoji = "🟢" if s_id == g else ("🟡" if s_id == y else "🔴")
+        sess_ru = f'<tg-emoji emoji-id="{s_id}">{s_emoji}</tg-emoji> {s_lbl}'
+
+        desk_str = str(desktop_status or "").lower().strip()
+        d_id, d_e, d_l = (g, "🟢", "В сети") if desk_str == "online" else ((r, "🔴", "Не в сети") if desk_str == "offline" else (r, "🔴", "Ожидание"))
+        esp_str = str(esp_status or "").lower().strip()
+        e_id, e_e, e_l = (g, "🟢", "В сети") if esp_str == "online" else ((y, "🟡", "Не в сети (отключена)") if esp_str == "offline" else (y, "🟡", "Недоступна"))
+        return status_icon, sess_ru, f'<tg-emoji emoji-id="{d_id}">{d_e}</tg-emoji> {d_l}', f'<tg-emoji emoji-id="{e_id}">{e_e}</tg-emoji> {e_l}'
+
+    def power_menu_text(self, pc_state: Any, session: Any = None, desktop_status: Any = None, esp_status: Any = None) -> str:
+        power_id, user_id = ICONS.get("power"), ICONS.get("user")
         green_pulse = ICONS.get("status_active") or "5345809221961167372"
         yellow_pulse = ICONS.get("status_warning") or ICONS.get("pulse_yellow") or "5359432244043754958"
         red_pulse = ICONS.get("status_inactive") or "5345825096160291312"
-
         power_tag = f'<tg-emoji emoji-id="{power_id}">⚡</tg-emoji> ' if power_id else ""
         user_tag = f'<tg-emoji emoji-id="{user_id}">👤</tg-emoji> ' if user_id else ""
-
         state_val = getattr(pc_state, "state", None)
-        if state_val is not None and hasattr(state_val, "value"):
-            state_val = state_val.value
-        state_val = str(state_val or "").upper()
-
-        if state_val in ("READY", "VERIFIED", "ONLINE"):
-            status_icon = f'<tg-emoji emoji-id="{green_pulse}">🟢</tg-emoji>'
-        elif state_val in ("BOOTING", "STARTING", "CONNECTING", "DEGRADED", "LOCKED"):
-            status_icon = f'<tg-emoji emoji-id="{yellow_pulse}">🟡</tg-emoji>'
-        else:
-            status_icon = f'<tg-emoji emoji-id="{red_pulse}">🔴</tg-emoji>'
-
-        sess_str = str(session or "").lower().strip()
-        if sess_str == "unlocked":
-            sess_icon = f'<tg-emoji emoji-id="{green_pulse}">🟢</tg-emoji> '
-            sess_ru = f"{sess_icon}Разблокирована"
-        elif sess_str in ("locked", "login_screen"):
-            sess_icon = f'<tg-emoji emoji-id="{yellow_pulse}">🟡</tg-emoji> '
-            sess_ru = f"{sess_icon}Заблокирована"
-        elif sess_str in ("unknown", "none", ""):
-            sess_icon = f'<tg-emoji emoji-id="{red_pulse}">🔴</tg-emoji> '
-            sess_ru = f"{sess_icon}Неизвестно"
-        else:
-            sess_icon = f'<tg-emoji emoji-id="{red_pulse}">🔴</tg-emoji> '
-            sess_ru = f"{sess_icon}{html.escape(sess_str.capitalize())}"
-
-        desk_str = str(desktop_status or "").lower().strip()
-        if desk_str == "online":
-            desk_icon = f'<tg-emoji emoji-id="{green_pulse}">🟢</tg-emoji> '
-            desk_ru = f"{desk_icon}В сети"
-        elif desk_str == "offline":
-            desk_icon = f'<tg-emoji emoji-id="{red_pulse}">🔴</tg-emoji> '
-            desk_ru = f"{desk_icon}Не в сети"
-        else:
-            desk_icon = f'<tg-emoji emoji-id="{red_pulse}">🔴</tg-emoji> '
-            desk_ru = f"{desk_icon}Ожидание"
-
-        esp_str = str(esp_status or "").lower().strip()
-        if esp_str == "online":
-            esp_icon = f'<tg-emoji emoji-id="{green_pulse}">🟢</tg-emoji> '
-            esp_ru = f"{esp_icon}В сети"
-        elif esp_str == "offline":
-            esp_icon = f'<tg-emoji emoji-id="{yellow_pulse}">🟡</tg-emoji> '
-            esp_ru = f"{esp_icon}Не в сети (отключена)"
-        else:
-            esp_icon = f'<tg-emoji emoji-id="{yellow_pulse}">🟡</tg-emoji> '
-            esp_ru = f"{esp_icon}Недоступна"
-
+        state_val = str((state_val.value if state_val is not None and hasattr(state_val, "value") else state_val) or "").upper()
+        status_icon, sess_ru, desk_ru, esp_ru = self._format_power_status_fields(
+            state_val, session, desktop_status, esp_status, green_pulse, yellow_pulse, red_pulse,
+        )
         clean_label = str(getattr(pc_state, "label", "Готов к работе") or "Готов к работе")
         for e in ("🟢", "🟡", "🔴", "⚪", "⚪️"):
             clean_label = clean_label.replace(e, "").strip()
-        safe_label = html.escape(clean_label)
-
         reason = getattr(pc_state, "reason", None)
         reason_line = f"\n\n<i>{html.escape(str(reason))}</i>" if reason else ""
-
         return (
             f"{power_tag}<b>ПК и экран</b>\n\n"
             f"{user_tag}<b>Состояние</b>\n"
-            f" ├ Статус: {status_icon} {safe_label}\n"
+            f" ├ Статус: {status_icon} {html.escape(clean_label)}\n"
             f" ├ Сессия: {sess_ru}\n"
             f" ├ Desktop-агент: {desk_ru}\n"
-            f" └ Контроллер ESP: {esp_ru}"
-            f"{reason_line}"
+            f" └ Контроллер ESP: {esp_ru}{reason_line}"
         )
 
-    def apps_menu_text(self):
+    def apps_menu_text(self) -> str:
         apps_id = ICONS.get("apps") or ICONS.get("game")
         apps_tag = f'<tg-emoji emoji-id="{apps_id}">📱</tg-emoji> ' if apps_id else ""
         return f"{apps_tag}<b>Программы</b>\n\nЗапуск установленных приложений и рабочего сетапа:"
 
-    def sound_menu_text(self, volume=None):
+    def sound_menu_text(self, volume: Any = None) -> str:
         sound_id = ICONS.get("sound")
         sound_tag = f'<tg-emoji emoji-id="{sound_id}">🔊</tg-emoji> ' if sound_id else ""
         if isinstance(volume, dict):
@@ -283,7 +253,7 @@ class UiTemplatesMixin(UiMarkupsMixin):
             f" └ Выберите действие:"
         )
 
-    def history_menu_text(self, count=0):
+    def history_menu_text(self, count: int = 0) -> str:
         chart_id = ICONS.get("chart")
         chart_tag = f'<tg-emoji emoji-id="{chart_id}">📈</tg-emoji> ' if chart_id else ""
         return (
@@ -293,7 +263,7 @@ class UiTemplatesMixin(UiMarkupsMixin):
             f" └ Выберите период для графика нагрузки, RAM, диска и сети:"
         )
 
-    def workspace_vpn_choice_text(self):
+    def workspace_vpn_choice_text(self) -> str:
         net_id = ICONS.get("network") or ICONS.get("wifi")
         net_tag = f'<tg-emoji emoji-id="{net_id}">📡</tg-emoji> ' if net_id else ""
         return (

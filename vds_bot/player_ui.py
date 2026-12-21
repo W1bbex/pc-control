@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import html
 import math
+from typing import Any
 
 from .ui_icons import DEFAULT_PLAYER_ICONS, ICONS
 
 
-def safe_finite_float(val, default: float = 0.0) -> float:
+def safe_finite_float(val: Any, default: float = 0.0) -> float:
     if val is None or isinstance(val, bool):
         return default
     try:
@@ -18,28 +19,21 @@ def safe_finite_float(val, default: float = 0.0) -> float:
     return parsed if math.isfinite(parsed) else default
 
 
-def safe_emoji_attr(val) -> str:
+def safe_emoji_attr(val: Any) -> str:
     return html.escape(str(val), quote=True)
 
 
-def player_card_text(media_state) -> str:
-    if not media_state or not media_state.get("active"):
-        return "🎵 <b>Яндекс Музыка</b>\n\n<i>Сейчас ничего не играет или плеер закрыт.</i>"
+def _truncate_text(raw: object, limit: int) -> str:
+    text = str(raw).strip()
+    return (text[: limit - 1] + "…") if len(text) > limit else text
 
-    title = media_state.get("title") or "Неизвестный трек"
-    artist = media_state.get("artist") or "Неизвестный исполнитель"
-    pos = safe_finite_float(media_state.get("position"), 0.0)
-    dur = safe_finite_float(media_state.get("duration"), 0.0)
-    is_playing = media_state.get("is_playing", False)
-    icons = dict(DEFAULT_PLAYER_ICONS)
-    if media_state and media_state.get("ui_icons"):
-        icons.update(media_state["ui_icons"])
 
+def _build_player_badges(media_state: dict[str, Any], icons: dict[str, Any], is_playing: bool) -> tuple[str, str, str]:
     tag_note = icons.get("tag_note")
-    tag_artist = icons.get("tag_artist")
     note_badge = f'<tg-emoji emoji-id="{safe_emoji_attr(tag_note)}">🎵</tg-emoji> ' if tag_note else ""
 
-    artist_avatar_id = media_state.get("artist_avatar_id") if media_state else None
+    artist_avatar_id = media_state.get("artist_avatar_id")
+    tag_artist = icons.get("tag_artist")
     if artist_avatar_id:
         artist_badge = f'<tg-emoji emoji-id="{safe_emoji_attr(artist_avatar_id)}">👤</tg-emoji> '
     elif tag_artist:
@@ -47,14 +41,28 @@ def player_card_text(media_state) -> str:
     else:
         artist_badge = ""
 
-    raw_title = str(title).strip()
-    raw_artist = str(artist).strip()
-    if len(raw_title) > 180:
-        raw_title = raw_title[:179] + "…"
-    if len(raw_artist) > 140:
-        raw_artist = raw_artist[:139] + "…"
-    safe_title = html.escape(raw_title, quote=False)
-    safe_artist = html.escape(raw_artist, quote=False)
+    btn_play = icons.get("btn_play") or ICONS.get("play", "5330015871299527534")
+    btn_pause = icons.get("btn_pause") or ICONS.get("pause", "5330570905628222348")
+    status_eid = (btn_play if is_playing else btn_pause) or icons.get(
+        "tag_status_play" if is_playing else "tag_status_pause"
+    )
+    fallback = "▶️" if is_playing else "⏸"
+    status_badge = f'<tg-emoji emoji-id="{safe_emoji_attr(status_eid)}">{fallback}</tg-emoji>' if status_eid else fallback
+    return note_badge, artist_badge, status_badge
+
+
+def player_card_text(media_state: dict[str, Any] | None) -> str:
+    if not media_state or not media_state.get("active"):
+        return "🎵 <b>Яндекс Музыка</b>\n\n<i>Сейчас ничего не играет или плеер закрыт.</i>"
+
+    pos = safe_finite_float(media_state.get("position"), 0.0)
+    dur = safe_finite_float(media_state.get("duration"), 0.0)
+    is_playing = bool(media_state.get("is_playing", False))
+    icons = {**DEFAULT_PLAYER_ICONS, **(media_state.get("ui_icons") or {})}
+    note_badge, artist_badge, status_badge = _build_player_badges(media_state, icons, is_playing)
+
+    safe_title = html.escape(_truncate_text(media_state.get("title") or "Неизвестный трек", 180), quote=False)
+    safe_artist = html.escape(_truncate_text(media_state.get("artist") or "Неизвестный исполнитель", 140), quote=False)
 
     # +2s latency compensation when playing, +1s on duration
     display_pos = max(0.0, (pos + 2.0) if is_playing else pos)
@@ -71,24 +79,12 @@ def player_card_text(media_state) -> str:
 
     tag_dot = icons.get("tag_slider_dot") or ICONS.get("dot", "5330193051585391352")
     dot = f'<tg-emoji emoji-id="{safe_emoji_attr(tag_dot)}">⚪</tg-emoji>'
-
     bar_len = 12
     if display_dur > 0:
-        pct = min(1.0, max(0.0, display_pos / display_dur))
-        filled = round(pct * (bar_len - 1))
+        filled = round(min(1.0, max(0.0, display_pos / display_dur)) * (bar_len - 1))
         bar = "━" * filled + dot + "━" * (bar_len - 1 - filled)
     else:
         bar = "━" * (bar_len // 2) + dot + "━" * (bar_len // 2)
-
-    btn_play = icons.get("btn_play") or ICONS.get("play", "5330015871299527534")
-    btn_pause = icons.get("btn_pause") or ICONS.get("pause", "5330570905628222348")
-    status_eid = (btn_play if is_playing else btn_pause) or icons.get(
-        "tag_status_play" if is_playing else "tag_status_pause"
-    )
-    if status_eid:
-        status_badge = f'<tg-emoji emoji-id="{safe_emoji_attr(status_eid)}">{"▶️" if is_playing else "⏸"}</tg-emoji>'
-    else:
-        status_badge = "▶️" if is_playing else "⏸"
 
     return (
         f"{note_badge}<b>{safe_title}</b>\n"
@@ -98,7 +94,7 @@ def player_card_text(media_state) -> str:
     )
 
 
-def player_card_caption(media_state) -> str:
+def player_card_caption(media_state: dict[str, Any] | None) -> str:
     text = player_card_text(media_state)
     if len(text) <= 1024:
         return text
@@ -117,7 +113,7 @@ def player_card_caption(media_state) -> str:
     return player_card_text(trimmed_state)
 
 
-def player_card_markup(media_state) -> dict:
+def player_card_markup(media_state: dict[str, Any] | None) -> dict[str, Any]:
     is_playing = media_state.get("is_playing", False) if media_state else False
     icons = dict(DEFAULT_PLAYER_ICONS)
     if media_state and media_state.get("ui_icons"):

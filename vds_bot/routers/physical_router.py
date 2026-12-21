@@ -13,14 +13,14 @@ from vds_bot.physical_ui import format_password_display
 LOG = logging.getLogger("pc-control-bot.routers.physical")
 
 
-def _require_esp_online(app, callback_id: str) -> bool:
+def _require_esp_online(app: Any, callback_id: str) -> bool:
     if getattr(app.mqtt, "esp_status", None) == "online":
         return True
     app.ui.answer_callback(callback_id, "❌ Контроллер ESP8266 не в сети!", alert=True)
     return False
 
 
-def _send_and_track_message(app, pbtn, chat_id: int, message_id: int, text: str, markup) -> None:
+def _send_and_track_message(app: Any, pbtn: Any, chat_id: int, message_id: int, text: str, markup: Any) -> None:
     res = app.ui.send_message(chat_id, text, reply_markup=markup, message_id=message_id)
     if res and res.get("message_id"):
         with pbtn._lock:
@@ -28,7 +28,7 @@ def _send_and_track_message(app, pbtn, chat_id: int, message_id: int, text: str,
 
 
 def _edit_password_draft(
-    app,
+    app: Any,
     chat_id: int,
     message_id: int,
     callback_id: str,
@@ -56,7 +56,7 @@ def _edit_password_draft(
 
 
 def _edit_unlock_draft(
-    app,
+    app: Any,
     chat_id: int,
     message_id: int,
     callback_id: str,
@@ -75,7 +75,7 @@ def _edit_unlock_draft(
     return True
 
 
-def _handle_physical_menu(app, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_physical_menu(app: Any, chat_id: int, message_id: int, callback_id: str) -> bool:
     pbtn = app.physical_btn
     app.ui.answer_callback(callback_id)
     with pbtn._lock:
@@ -102,7 +102,7 @@ def _handle_physical_menu(app, chat_id: int, message_id: int, callback_id: str) 
     return True
 
 
-def _handle_physical_test(app, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_physical_test(app: Any, chat_id: int, message_id: int, callback_id: str) -> bool:
     if not _require_esp_online(app, callback_id):
         return True
     if not app.physical_btn.start_test_session(chat_id, message_id=message_id):
@@ -112,7 +112,7 @@ def _handle_physical_test(app, chat_id: int, message_id: int, callback_id: str) 
     return True
 
 
-def _handle_record_begin(app, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_record_begin(app: Any, chat_id: int, message_id: int, callback_id: str) -> bool:
     if not _require_esp_online(app, callback_id):
         return True
     if not app.physical_btn.start_password_record_session(chat_id, message_id=message_id):
@@ -122,7 +122,7 @@ def _handle_record_begin(app, chat_id: int, message_id: int, callback_id: str) -
     return True
 
 
-def _handle_record_save(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_record_save(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     token = data.split(":", 1)[1]
     if not _require_esp_online(app, callback_id):
         return True
@@ -140,7 +140,7 @@ def _handle_record_save(app, data: str, chat_id: int, message_id: int, callback_
     return True
 
 
-def _handle_physical_save(app, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_physical_save(app: Any, chat_id: int, message_id: int, callback_id: str) -> bool:
     if not _require_esp_online(app, callback_id):
         return True
     pbtn = app.physical_btn
@@ -158,7 +158,7 @@ def _handle_physical_save(app, chat_id: int, message_id: int, callback_id: str) 
     return True
 
 
-def _handle_cancel_record(app, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_cancel_record(app: Any, chat_id: int, message_id: int, callback_id: str) -> bool:
     pbtn = app.physical_btn
     app.ui.answer_callback(callback_id, "Отменено")
     if getattr(app.mqtt, "esp_status", None) == "online":
@@ -176,7 +176,7 @@ def _handle_cancel_record(app, chat_id: int, message_id: int, callback_id: str) 
     return True
 
 
-def _handle_password_delete(app, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_password_delete(app: Any, chat_id: int, message_id: int, callback_id: str) -> bool:
     if not _require_esp_online(app, callback_id):
         return True
     app.ui.answer_callback(callback_id)
@@ -195,7 +195,7 @@ def _handle_password_delete(app, chat_id: int, message_id: int, callback_id: str
     return True
 
 
-def _handle_password_delete_confirm(app, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_password_delete_confirm(app: Any, chat_id: int, message_id: int, callback_id: str) -> bool:
     if not _require_esp_online(app, callback_id):
         return True
     app.ui.answer_callback(callback_id, "Удаляю...")
@@ -203,7 +203,7 @@ def _handle_password_delete_confirm(app, chat_id: int, message_id: int, callback
     return True
 
 
-def _handle_physical_unlock(app, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_physical_unlock(app: Any, chat_id: int, message_id: int, callback_id: str) -> bool:
     if not _require_esp_online(app, callback_id):
         return True
     app.ui.answer_callback(callback_id, "Разблокирую...")
@@ -211,7 +211,7 @@ def _handle_physical_unlock(app, chat_id: int, message_id: int, callback_id: str
     return True
 
 
-def _handle_unlock_pattern_begin(app, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_unlock_pattern_begin(app: Any, chat_id: int, message_id: int, callback_id: str) -> bool:
     if not _require_esp_online(app, callback_id):
         return True
     app.ui.answer_callback(callback_id, "Включаю режим записи...")
@@ -219,7 +219,7 @@ def _handle_unlock_pattern_begin(app, chat_id: int, message_id: int, callback_id
     return True
 
 
-def _handle_unlock_pat_save(app, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_unlock_pat_save(app: Any, chat_id: int, message_id: int, callback_id: str) -> bool:
     pbtn = app.physical_btn
     with pbtn._lock:
         seq = "".join(pbtn.unlock_draft)
@@ -246,7 +246,7 @@ def _handle_unlock_pat_save(app, chat_id: int, message_id: int, callback_id: str
 
 
 def _mutate_add_password_symbol(symbol: str) -> Callable[[Any], None]:
-    def _mutate(pbtn) -> None:
+    def _mutate(pbtn: Any) -> None:
         if len(pbtn.password_draft) < 12:
             pbtn.password_draft.append(symbol)
             pbtn.last_press_info = "Введено в боте"
@@ -254,18 +254,18 @@ def _mutate_add_password_symbol(symbol: str) -> Callable[[Any], None]:
     return _mutate
 
 
-def _mutate_pop_password_symbol(pbtn) -> None:
+def _mutate_pop_password_symbol(pbtn: Any) -> None:
     if pbtn.password_draft:
         pbtn.password_draft.pop()
 
 
-def _mutate_clear_password(pbtn) -> None:
+def _mutate_clear_password(pbtn: Any) -> None:
     pbtn.password_draft = []
     pbtn.last_press_info = None
 
 
 def _mutate_add_unlock_symbol(symbol: str) -> Callable[[Any], None]:
-    def _mutate(pbtn) -> None:
+    def _mutate(pbtn: Any) -> None:
         if len(pbtn.unlock_draft) < 8:
             pbtn.unlock_draft.append(symbol)
             pbtn.last_press_info = "Введено в боте"
@@ -273,12 +273,12 @@ def _mutate_add_unlock_symbol(symbol: str) -> Callable[[Any], None]:
     return _mutate
 
 
-def _mutate_pop_unlock_symbol(pbtn) -> None:
+def _mutate_pop_unlock_symbol(pbtn: Any) -> None:
     if pbtn.unlock_draft:
         pbtn.unlock_draft.pop()
 
 
-def _mutate_reset_unlock_draft(pbtn) -> None:
+def _mutate_reset_unlock_draft(pbtn: Any) -> None:
     pbtn.unlock_draft = ["C", "C"]
     pbtn.last_press_info = "Сброс"
 
@@ -301,7 +301,7 @@ _EXACT_HANDLERS: dict[str, Callable[[Any, int, int, str], bool]] = {
 }
 
 
-def route_physical_callback(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def route_physical_callback(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     """Handle physical button and Morse code pattern callback queries. Returns True if handled, False otherwise."""
     handler = _EXACT_HANDLERS.get(data)
     if handler is not None:

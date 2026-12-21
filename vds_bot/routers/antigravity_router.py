@@ -6,6 +6,7 @@ from __future__ import annotations
 import logging
 import time
 import uuid
+from typing import Any
 
 from vds_bot.antigravity_ui import (
     antigravity_account_markup,
@@ -14,6 +15,8 @@ from vds_bot.antigravity_ui import (
     antigravity_card_text,
     antigravity_settings_markup,
     antigravity_settings_text,
+)
+from vds_bot.antigravity_ui_format import (
     hash_account_id,
     tg_icon,
 )
@@ -30,9 +33,9 @@ ANTIGRAVITY_HEAL_TIMEOUT_SECONDS = 120
 
 
 def _register_ag_cmd(
-    app,
+    app: Any,
     cmd_id: str,
-    item: tuple,
+    item: tuple[Any, ...],
     *,
     ttl: float = 60.0,
     capture_lease: bool = False,
@@ -47,14 +50,14 @@ def _register_ag_cmd(
 
 
 def _publish_ag_cmd(
-    app,
-    action,
-    args,
-    item,
+    app: Any,
+    action: str,
+    args: dict[str, Any],
+    item: tuple[Any, ...],
     *,
     timeout: int | None = None,
     capture_lease: bool = False,
-):
+) -> Any:
     cmd_id = f"desk-{uuid.uuid4().hex}"
     ttl = max(60.0, float(timeout) + 15.0) if timeout is not None else 60.0
     _register_ag_cmd(app, cmd_id, item, ttl=ttl, capture_lease=capture_lease)
@@ -71,7 +74,7 @@ def _publish_ag_cmd(
     return sent_id
 
 
-def _resolve_account_id(app, account_ref: str) -> str:
+def _resolve_account_id(app: Any, account_ref: str) -> str:
     if not account_ref.startswith("#"):
         return account_ref
     target_hash = account_ref[1:]
@@ -91,7 +94,7 @@ def _resolve_account_id(app, account_ref: str) -> str:
     return account_ref
 
 
-def _find_account_email(app, account_ref: str) -> str | None:
+def _find_account_email(app: Any, account_ref: str) -> str | None:
     resolved_id = _resolve_account_id(app, account_ref)
     raw_data = getattr(app, "latest_antigravity_data", None)
     data = raw_data if isinstance(raw_data, dict) else {}
@@ -107,13 +110,13 @@ def _find_account_email(app, account_ref: str) -> str | None:
     return resolved_id if "@" in resolved_id else None
 
 
-def _back_markup(app, target: str) -> dict:
+def _back_markup(app: Any, target: str) -> dict[str, Any]:
     if hasattr(app.ui.templates, "back_button"):
         return {"inline_keyboard": [app.ui.templates.back_button(target)]}
     return {"inline_keyboard": [[{"text": "Назад", "callback_data": target}]]}
 
 
-def route_antigravity_command(app, chat_id: int, text: str) -> bool:
+def route_antigravity_command(app: Any, chat_id: int, text: str) -> bool:
     """Handle /antigravity, /ag, /fix_ag and text commands."""
     lower = text.lower().strip()
     if lower in {"/fix_ag", "/heal_ag", "/ag_fix", "почини аг", "лечение аг", "лечение antigravity"}:
@@ -161,7 +164,7 @@ def _parse_ag_switch_callback(tail: str) -> tuple[str | None, str]:
 
 
 def _render_cached_ag_view(
-    app,
+    app: Any,
     view_name: str,
     chat_id: int,
     message_id: int,
@@ -194,7 +197,7 @@ def _render_cached_ag_view(
     )
 
 
-def _route_ag_prefix_callback(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _route_ag_prefix_callback(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     if data.startswith("ag_account:"):
         acc_ref = data.split(":", 1)[1].strip()
         app.ui.answer_callback(callback_id, "")
@@ -229,7 +232,7 @@ _SIMPLE_AG_CALLBACKS = {
 }
 
 
-def route_antigravity_callback(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def route_antigravity_callback(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     """Handle inline button callbacks for unified Antigravity UI."""
     simple_msg = _SIMPLE_AG_CALLBACKS.get(data)
     if simple_msg is not None:
@@ -270,7 +273,7 @@ def route_antigravity_callback(app, data: str, chat_id: int, message_id: int, ca
 
 
 def open_antigravity_menu(
-    app,
+    app: Any,
     chat_id: int,
     message_id: int | None = None,
     *,
@@ -328,243 +331,120 @@ def open_antigravity_menu(
         )
 
 
-def switch_antigravity_account(
-    app,
+def _run_ag_action(
+    app: Any,
     chat_id: int,
-    account_id: str,
-    message_id: int | None = None,
     *,
-    target: str | None = None,
-) -> None:
-    """Send switch command to desktop agent."""
-
-    resolved_id = _resolve_account_id(app, account_id)
-    back_markup = _back_markup(app, "antigravity_menu" if message_id else "menu")
-
+    action: str,
+    args: dict[str, Any],
+    kind: str,
+    message_id: int | None = None,
+    back_target: str | None = None,
+    offline_text: str = "Desktop-агент не в сети.",
+    pending_text: str | None = None,
+    error_text: str = "Не удалось отправить команду: MQTT недоступен.",
+    timeout: int | None = None,
+    capture_on_msg_id: bool = True,
+) -> bool:
+    """Shared offline-check, placeholder-card, publish, and error-reply flow."""
+    resolved_back = back_target or ("antigravity_menu" if message_id else "menu")
+    back_markup = _back_markup(app, resolved_back)
     if getattr(app.mqtt, "desktop_status", None) != "online":
-        app.ui.send_message(
-            chat_id,
-            f"{tg_icon('cross')} Desktop-агент не в сети. Невозможно сменить профиль.",
-            reply_markup=back_markup,
-            message_id=message_id,
-        )
-        return
+        app.ui.send_message(chat_id, f"{tg_icon('cross')} {offline_text}", reply_markup=back_markup, message_id=message_id)
+        return False
 
     target_msg_id = message_id
-    if target_msg_id is None:
-        res = app.ui.send_message(
-            chat_id,
-            f"{tg_icon('refresh')} <b>Переключаю профиль Antigravity...</b>",
-            reply_markup=back_markup,
-        )
+    if target_msg_id is None and pending_text is not None:
+        res = app.ui.send_message(chat_id, pending_text, reply_markup=back_markup)
         if isinstance(res, dict) and res.get("message_id"):
             target_msg_id = res["message_id"]
 
-    args: dict = {"account_id": resolved_id, "restart": True}
-    if target:
-        args["target"] = target
     cmd_id = _publish_ag_cmd(
-        app,
-        "antigravity_switch",
-        args,
-        (chat_id, target_msg_id, "switch"),
-        capture_lease=(message_id is not None),
+        app, action, args, (chat_id, target_msg_id, kind),
+        timeout=timeout, capture_lease=(capture_on_msg_id and message_id is not None),
     )
     if not cmd_id:
-        app.ui.send_message(
-            chat_id,
-            f"{tg_icon('cross')} Не удалось отправить команду переключения: MQTT недоступен.",
-            reply_markup=back_markup,
-            message_id=target_msg_id,
-        )
+        app.ui.send_message(chat_id, f"{tg_icon('cross')} {error_text}", reply_markup=back_markup, message_id=target_msg_id)
+        return False
+    return True
+
+
+def switch_antigravity_account(
+    app: Any, chat_id: int, account_id: str, message_id: int | None = None, *, target: str | None = None,
+) -> None:
+    """Send switch command to desktop agent."""
+    args: dict[str, Any] = {"account_id": _resolve_account_id(app, account_id), "restart": True}
+    if target:
+        args["target"] = target
+    _run_ag_action(
+        app, chat_id, action="antigravity_switch", args=args, kind="switch", message_id=message_id,
+        offline_text="Desktop-агент не в сети. Невозможно сменить профиль.",
+        pending_text=f"{tg_icon('refresh')} <b>Переключаю профиль Antigravity...</b>",
+        error_text="Не удалось отправить команду переключения: MQTT недоступен.",
+    )
 
 
 def warmup_antigravity(
-    app,
-    chat_id: int,
-    *,
-    email: str | None = None,
-    message_id: int | None = None,
+    app: Any, chat_id: int, *, email: str | None = None, message_id: int | None = None,
 ) -> None:
     """Trigger manual warmup ping cycle on desktop agent."""
-
-    back_markup = _back_markup(app, "antigravity_menu" if message_id else "menu")
-    if getattr(app.mqtt, "desktop_status", None) != "online":
-        app.ui.send_message(
-            chat_id,
-            f"{tg_icon('cross')} Desktop-агент не в сети.",
-            reply_markup=back_markup,
-            message_id=message_id,
-        )
-        return
-
-    target_msg_id = message_id
-    if target_msg_id is None:
-        res = app.ui.send_message(
-            chat_id,
-            f"{tg_icon('wave')} <b>Запускаю прогрев квот Antigravity...</b>",
-            reply_markup=back_markup,
-        )
-        if isinstance(res, dict) and res.get("message_id"):
-            target_msg_id = res["message_id"]
-
-    args = {"email": email} if email else {}
-    cmd_id = _publish_ag_cmd(
-        app,
-        "antigravity_warmup",
-        args,
-        (chat_id, target_msg_id, "warmup"),
-        timeout=35,
-        capture_lease=(message_id is not None),
+    _run_ag_action(
+        app, chat_id, action="antigravity_warmup", args={"email": email} if email else {},
+        kind="warmup", message_id=message_id, timeout=35,
+        pending_text=f"{tg_icon('wave')} <b>Запускаю прогрев квот Antigravity...</b>",
+        error_text="Не удалось отправить команду прогрева: MQTT недоступен.",
     )
-    if not cmd_id:
-        app.ui.send_message(
-            chat_id,
-            f"{tg_icon('cross')} Не удалось отправить команду прогрева: MQTT недоступен.",
-            reply_markup=back_markup,
-            message_id=target_msg_id,
-        )
 
 
-def update_antigravity_setting(
-    app,
-    chat_id: int,
-    *,
-    key: str,
-    message_id: int | None = None,
-) -> None:
+def update_antigravity_setting(app: Any, chat_id: int, *, key: str, message_id: int | None = None) -> None:
     """Toggle or cycle an Antigravity setting via desktop agent."""
-
-    back_markup = _back_markup(app, "ag_back_list")
-    if getattr(app.mqtt, "desktop_status", None) != "online":
-        app.ui.send_message(
-            chat_id,
-            f"{tg_icon('cross')} Desktop-агент не в сети.",
-            reply_markup=back_markup,
-            message_id=message_id,
-        )
-        return
-
-    cmd_id = _publish_ag_cmd(
-        app,
-        "antigravity_settings",
-        {"key": key},
-        (chat_id, message_id, "settings"),
-        capture_lease=(message_id is not None),
+    _run_ag_action(
+        app, chat_id, action="antigravity_settings", args={"key": key}, kind="settings",
+        message_id=message_id, back_target="ag_back_list",
+        error_text="Не удалось обновить настройку: MQTT недоступен.",
     )
-    if not cmd_id:
-        app.ui.send_message(
-            chat_id,
-            f"{tg_icon('cross')} Не удалось обновить настройку: MQTT недоступен.",
-            reply_markup=back_markup,
-            message_id=message_id,
-        )
 
 
-def restart_antigravity_ide(app, chat_id: int, message_id: int | None = None) -> None:
+def restart_antigravity_ide(app: Any, chat_id: int, message_id: int | None = None) -> None:
     """Send restart IDE command to desktop agent."""
-
-    back_markup = _back_markup(app, "antigravity_menu" if message_id else "menu")
-    if getattr(app.mqtt, "desktop_status", None) != "online":
-        app.ui.send_message(
-            chat_id,
-            f"{tg_icon('cross')} Desktop-агент не в сети.",
-            reply_markup=back_markup,
-            message_id=message_id,
-        )
-        return
-
-    target_msg_id = message_id
-    if target_msg_id is None:
-        res = app.ui.send_message(
-            chat_id,
-            f"{tg_icon('terminal')} <b>Перезапускаю Antigravity IDE...</b>",
-            reply_markup=back_markup,
-        )
-        if isinstance(res, dict) and res.get("message_id"):
-            target_msg_id = res["message_id"]
-
-    cmd_id = _publish_ag_cmd(
-        app,
-        "antigravity_restart",
-        {},
-        (chat_id, target_msg_id, "restart"),
-        capture_lease=(message_id is not None),
+    _run_ag_action(
+        app, chat_id, action="antigravity_restart", args={}, kind="restart", message_id=message_id,
+        pending_text=f"{tg_icon('terminal')} <b>Перезапускаю Antigravity IDE...</b>",
+        error_text="Не удалось отправить команду перезапуска IDE: MQTT недоступен.",
     )
-    if not cmd_id:
-        app.ui.send_message(
-            chat_id,
-            f"{tg_icon('cross')} Не удалось отправить команду перезапуска IDE: MQTT недоступен.",
-            reply_markup=back_markup,
-            message_id=target_msg_id,
-        )
 
 
-def export_antigravity_accounts(app, chat_id: int) -> None:
+def export_antigravity_accounts(app: Any, chat_id: int) -> None:
     """Export accounts locally on desktop agent."""
-
-    if getattr(app.mqtt, "desktop_status", None) != "online":
-        app.ui.send_message(chat_id, f"{tg_icon('cross')} Desktop-агент не в сети.", reply_markup=_back_markup(app, "menu"))
-        return
-
-    wait_msg_id = None
-    res = app.ui.send_message(
-        chat_id,
-        f"{tg_icon('folder')} <b>Экспортирую профили Antigravity...</b>",
-        reply_markup=_back_markup(app, "menu"),
+    _run_ag_action(
+        app, chat_id, action="antigravity_export", args={}, kind="export",
+        back_target="menu", capture_on_msg_id=False,
+        pending_text=f"{tg_icon('folder')} <b>Экспортирую профили Antigravity...</b>",
+        error_text="Не удалось отправить команду экспорта: MQTT недоступен.",
     )
-    if isinstance(res, dict) and res.get("message_id"):
-        wait_msg_id = res["message_id"]
-
-    cmd_id = _publish_ag_cmd(app, "antigravity_export", {}, (chat_id, wait_msg_id, "export"))
-    if not cmd_id:
-        app.ui.send_message(
-            chat_id,
-            f"{tg_icon('cross')} Не удалось отправить команду экспорта: MQTT недоступен.",
-            reply_markup=_back_markup(app, "menu"),
-            message_id=wait_msg_id,
-        )
 
 
-def heal_antigravity(app, chat_id: int, message_id: int | None = None) -> None:
+def heal_antigravity(app: Any, chat_id: int, message_id: int | None = None) -> None:
     """Send heal/fix command to desktop agent to rotate VPN and restart Antigravity."""
-
-    back_target = "apps_menu" if getattr(app, "current_menu_view", None) == "apps_menu" else ("antigravity_menu" if message_id else "menu")
-    back_markup = _back_markup(app, back_target)
-
-    if getattr(app.mqtt, "desktop_status", None) != "online":
+    back_target = (
+        "apps_menu"
+        if getattr(app, "current_menu_view", None) == "apps_menu"
+        else ("antigravity_menu" if message_id else "menu")
+    )
+    ok = _run_ag_action(
+        app, chat_id, action="heal_antigravity", args={"attempts": 3}, kind="heal",
+        message_id=message_id, back_target=back_target, timeout=ANTIGRAVITY_HEAL_TIMEOUT_SECONDS,
+        offline_text="Desktop-агент не в сети. Лечение недоступно при выключенном ПК.",
+        error_text="Не удалось запустить лечение: MQTT недоступен.",
+    )
+    if ok:
         app.ui.send_message(
             chat_id,
-            f"{tg_icon('cross')} Desktop-агент не в сети. Лечение недоступно при выключенном ПК.",
-            reply_markup=back_markup,
+            f"{tg_icon('wifi')} <b>Запущено авто-лечение Antigravity &amp; VPN:</b>\n"
+            " ├ Завершаю зависшие процессы IDE...\n"
+            " ├ Переключаю сервер INCY VPN на рабочую страну...\n"
+            " ├ Проверяю HTTPS-связь с серверами Google...\n"
+            " └ Перезапускаю Antigravity IDE.",
+            reply_markup=_back_markup(app, back_target),
             message_id=message_id,
         )
-        return
-
-    cmd_id = _publish_ag_cmd(
-        app,
-        "heal_antigravity",
-        {"attempts": 3},
-        (chat_id, message_id, "heal"),
-        timeout=ANTIGRAVITY_HEAL_TIMEOUT_SECONDS,
-        capture_lease=(message_id is not None),
-    )
-    if not cmd_id:
-        app.ui.send_message(
-            chat_id,
-            f"{tg_icon('cross')} Не удалось запустить лечение: MQTT недоступен.",
-            reply_markup=back_markup,
-            message_id=message_id,
-        )
-        return
-
-    app.ui.send_message(
-        chat_id,
-        f"{tg_icon('wifi')} <b>Запущено авто-лечение Antigravity &amp; VPN:</b>\n"
-        " ├ Завершаю зависшие процессы IDE...\n"
-        " ├ Переключаю сервер INCY VPN на рабочую страну...\n"
-        " ├ Проверяю HTTPS-связь с серверами Google...\n"
-        " └ Перезапускаю Antigravity IDE.",
-        reply_markup=back_markup,
-        message_id=message_id,
-    )

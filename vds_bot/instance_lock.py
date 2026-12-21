@@ -6,21 +6,22 @@ import errno
 import os
 import sys
 from pathlib import Path
+from typing import BinaryIO
 
 
 class AlreadyRunningError(RuntimeError):
-    def __init__(self, pid):
+    def __init__(self, pid: int | None) -> None:
         self.pid = pid
         super().__init__(f"Another instance owns the lock (PID {pid or 'unknown'})")
 
 
 class ProcessInstanceLock:
-    def __init__(self, path):
+    def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
-        self._handle = None
+        self._handle: BinaryIO | None = None
 
     @staticmethod
-    def _lock(handle):
+    def _lock(handle: BinaryIO) -> None:
         if sys.platform == "win32":
             import msvcrt
 
@@ -33,7 +34,7 @@ class ProcessInstanceLock:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     @staticmethod
-    def _unlock(handle):
+    def _unlock(handle: BinaryIO) -> None:
         if sys.platform == "win32":
             import msvcrt
 
@@ -44,7 +45,7 @@ class ProcessInstanceLock:
 
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
-    def acquire(self):
+    def acquire(self) -> None:
         if self._handle is not None:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -69,7 +70,7 @@ class ProcessInstanceLock:
             raise
         self._handle = handle
 
-    def release(self):
+    def release(self) -> None:
         handle = self._handle
         self._handle = None
         if handle is not None:

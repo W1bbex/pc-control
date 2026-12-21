@@ -12,6 +12,8 @@ from .antigravity_ui import (
     antigravity_card_text,
     antigravity_settings_markup,
     antigravity_settings_text,
+)
+from .antigravity_ui_format import (
     hash_account_id,
     mask_email,
     tg_icon,
@@ -28,7 +30,7 @@ from .card_ownership import (
 LOG = logging.getLogger("pc-control-bot.antigravity_ack")
 
 
-def store_antigravity_id_hashes(app: Any, ack_data: dict) -> None:
+def store_antigravity_id_hashes(app: Any, ack_data: dict[str, Any]) -> None:
     """Persist short SHA-256 lookup hashes for account IDs returned in overview payloads."""
     new_hashes = {}
     for acc in (ack_data.get("accounts") or []):
@@ -53,7 +55,7 @@ def extract_ag_error(ack_data: Any, fallback: str) -> Any:
     return raw_err if raw_err is not None else fallback
 
 
-def notify_antigravity_timeout(app: Any, pending_ag: Any, target_user: int, *, ag_lease=None) -> None:
+def notify_antigravity_timeout(app: Any, pending_ag: Any, target_user: int, *, ag_lease: Any = None) -> None:
     if not pending_ag:
         return
     if isinstance(pending_ag, (tuple, list)):
@@ -78,8 +80,8 @@ def _render_overview_or_notice(
     overview: Any,
     notice: str,
     *,
-    fallback_markup=None,
-    lease=None,
+    fallback_markup: Any = None,
+    lease: Any = None,
 ) -> None:
     app_lock = get_app_state_lock(app)
     if isinstance(overview, dict) and isinstance(overview.get("accounts"), list):
@@ -115,7 +117,7 @@ def _render_overview_or_notice(
     )
 
 
-def _ack_ag_list(app: Any, req_chat_id: int, req_msg_id: int | None, result: Any, ack_data: Any, *, lease=None) -> None:
+def _ack_ag_list(app: Any, req_chat_id: int, req_msg_id: int | None, result: Any, ack_data: Any, *, lease: Any = None) -> None:
     app_lock = get_app_state_lock(app)
     if result == "executed" and isinstance(ack_data, dict):
         app.latest_antigravity_data = ack_data
@@ -141,7 +143,7 @@ def _ack_ag_list(app: Any, req_chat_id: int, req_msg_id: int | None, result: Any
     )
 
 
-def _format_switch_notice(ack_data: dict, overview: Any) -> str:
+def _format_switch_notice(ack_data: dict[str, Any], overview: Any) -> str:
     email_mode = (overview or {}).get("settings", {}).get("email_display", "full") if isinstance(overview, dict) else "full"
     shown_email = mask_email(str(ack_data.get("email", "—")), email_mode, name=str(ack_data.get("name") or ""))
     target_label = str(ack_data.get("target_label") or "клиент")
@@ -153,7 +155,7 @@ def _format_switch_notice(ack_data: dict, overview: Any) -> str:
     return notice
 
 
-def _ack_ag_switch(app: Any, req_chat_id: int, req_msg_id: int | None, result: Any, ack_data: Any, *, lease=None) -> None:
+def _ack_ag_switch(app: Any, req_chat_id: int, req_msg_id: int | None, result: Any, ack_data: Any, *, lease: Any = None) -> None:
     app_lock = get_app_state_lock(app)
     if result == "executed" and isinstance(ack_data, dict):
         overview = ack_data.get("overview")
@@ -187,7 +189,7 @@ def _ack_ag_switch(app: Any, req_chat_id: int, req_msg_id: int | None, result: A
     )
 
 
-def _format_warmup_notice(ack_data: dict, overview: Any) -> str:
+def _format_warmup_notice(ack_data: dict[str, Any], overview: Any) -> str:
     pinged = ack_data.get("pinged") or []
     errors = ack_data.get("errors") or {}
     email_mode = (overview or {}).get("settings", {}).get("email_display", "full") if isinstance(overview, dict) else "full"
@@ -206,7 +208,7 @@ def _format_warmup_notice(ack_data: dict, overview: Any) -> str:
     return str(ack_data.get("skipped_msg") or "Нет аккаунтов для прогрева (таймеры уже идут).")
 
 
-def _ack_ag_warmup(app: Any, req_chat_id: int, req_msg_id: int | None, _result: Any, ack_data: Any, *, lease=None) -> None:
+def _ack_ag_warmup(app: Any, req_chat_id: int, req_msg_id: int | None, _result: Any, ack_data: Any, *, lease: Any = None) -> None:
     if isinstance(ack_data, dict):
         overview = ack_data.get("overview")
         notice = _format_warmup_notice(ack_data, overview)
@@ -223,7 +225,7 @@ def _ack_ag_warmup(app: Any, req_chat_id: int, req_msg_id: int | None, _result: 
     )
 
 
-def _ack_ag_settings(app: Any, req_chat_id: int, req_msg_id: int | None, result: Any, ack_data: Any, *, lease=None) -> None:
+def _ack_ag_settings(app: Any, req_chat_id: int, req_msg_id: int | None, result: Any, ack_data: Any, *, lease: Any = None) -> None:
     app_lock = get_app_state_lock(app)
     if result == "executed" and isinstance(ack_data, dict):
         overview = ack_data.get("overview")
@@ -262,7 +264,7 @@ def _ack_ag_settings(app: Any, req_chat_id: int, req_msg_id: int | None, result:
     )
 
 
-def _ack_ag_restart(app: Any, req_chat_id: int, req_msg_id: int | None, result: Any, ack_data: Any, *, lease=None) -> None:
+def _ack_ag_restart(app: Any, req_chat_id: int, req_msg_id: int | None, result: Any, ack_data: Any, *, lease: Any = None) -> None:
     overview = ack_data.get("overview") if isinstance(ack_data, dict) else None
     if result == "executed" and isinstance(overview, dict):
         _render_overview_or_notice(
@@ -284,7 +286,7 @@ def _ack_ag_restart(app: Any, req_chat_id: int, req_msg_id: int | None, result: 
     )
 
 
-def _ack_ag_export(app: Any, req_chat_id: int, req_msg_id: int | None, result: Any, ack_data: Any, *, lease=None) -> None:
+def _ack_ag_export(app: Any, req_chat_id: int, req_msg_id: int | None, result: Any, ack_data: Any, *, lease: Any = None) -> None:
     app_lock = get_app_state_lock(app)
     if result == "executed" and isinstance(ack_data, dict):
         cnt = ack_data.get("accounts_count", 0)
@@ -309,7 +311,7 @@ def _ack_ag_export(app: Any, req_chat_id: int, req_msg_id: int | None, result: A
     )
 
 
-def _ack_ag_heal(app: Any, req_chat_id: int, req_msg_id: int | None, result: Any, ack_data: Any, *, lease=None) -> None:
+def _ack_ag_heal(app: Any, req_chat_id: int, req_msg_id: int | None, result: Any, ack_data: Any, *, lease: Any = None) -> None:
     app_lock = get_app_state_lock(app)
     back_markup = None
     if req_msg_id and hasattr(app.ui.templates, "back_button"):

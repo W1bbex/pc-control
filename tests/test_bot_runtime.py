@@ -10,20 +10,19 @@ import psutil
 
 import scripts.auto_backup as auto_backup
 import scripts.deploy_vds as deploy_vds
-import vds_bot.bot as bot_mod
 from vds_bot.bot import PcControlBotApp
 from vds_bot.health_engine import PCState
 from vds_bot.history import TelemetryHistory
 from vds_bot.physical_button import PhysicalButtonManager
 from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
-from vds_bot.telegram_ui import TelegramBotApi
+from vds_bot.telegram_client import TelegramBotApi
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 
 
 def test_bot_single_instance_lock_creates_and_releases_file(tmp_path, monkeypatch):
     lock_file = tmp_path / "bot.lock"
-    monkeypatch.setattr(bot_mod, "LOCK_PATH", lock_file)
+    monkeypatch.setenv("BOT_LOCK_PATH", str(lock_file))
 
     app = PcControlBotApp.create_for_tests()
     app._acquire_lock()
@@ -41,7 +40,7 @@ def test_bot_single_instance_lock_creates_and_releases_file(tmp_path, monkeypatc
 def test_bot_acquire_lock_overwrites_pid_owned_by_unrelated_process(tmp_path, monkeypatch):
     lock_file = tmp_path / "bot.lock"
     lock_file.write_text("99999", encoding="utf-8")
-    monkeypatch.setattr(bot_mod, "LOCK_PATH", lock_file)
+    monkeypatch.setenv("BOT_LOCK_PATH", str(lock_file))
 
     bot = PcControlBotApp.create_for_tests()
     mock_proc = MagicMock()
@@ -60,7 +59,7 @@ def test_bot_acquire_lock_overwrites_pid_owned_by_unrelated_process(tmp_path, mo
 def test_bot_acquire_lock_recovers_when_stale_pid_disappears(tmp_path, monkeypatch):
     lock_file = tmp_path / "bot.lock"
     lock_file.write_text("999999", encoding="utf-8")
-    monkeypatch.setattr(bot_mod, "LOCK_PATH", lock_file)
+    monkeypatch.setenv("BOT_LOCK_PATH", str(lock_file))
 
     app = PcControlBotApp.create_for_tests()
     with patch("psutil.pid_exists", return_value=True), \
@@ -155,7 +154,7 @@ def test_bot_ignores_group_commands_from_unauthorized_users():
 
 
 def test_bot_action_callback_does_not_overwrite_current_menu_view(monkeypatch):
-    monkeypatch.setattr(bot_mod, "ALLOWED_USER_ID", 12345)
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USER_ID", "12345")
     app = PcControlBotApp.create_for_tests(ui=MagicMock(), allowed_user_id=12345, current_menu_view="main")
 
     callback = {
@@ -172,7 +171,7 @@ def test_bot_action_callback_does_not_overwrite_current_menu_view(monkeypatch):
 
 
 def test_bot_handle_callback_tolerates_none_message(monkeypatch):
-    monkeypatch.setattr(bot_mod, "ALLOWED_USER_ID", 12345)
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USER_ID", "12345")
     bot = PcControlBotApp.create_for_tests(
         ui=MagicMock(),
         monitoring=MagicMock(),
@@ -440,7 +439,7 @@ def test_poll_updates_sanitizes_telegram_token_in_error_log(caplog, monkeypatch)
     import logging
 
     secret_token = "99887766:AAFF_SECRET_TOKEN_XYZ"
-    monkeypatch.setattr(bot_mod, "TELEGRAM_TOKEN", secret_token)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", secret_token)
     app = PcControlBotApp.create_for_tests(ui=TelegramBotApi(secret_token))
     app.polling_session = MagicMock()
     app.polling_session.post.side_effect = RuntimeError(
@@ -615,3 +614,59 @@ def test_import_vds_bot_package_clean_resolution():
 
     assert hasattr(vds_bot.monitoring, "MonitoringManager")
     assert hasattr(vds_bot.bot, "PcControlBotApp")
+
+
+def test_bot_app_physical_unlock_and_workspace_trigger_branches():
+    """Verify physical unlock gestures across unlocked, login_screen, and offline PC states."""
+    from vds_bot.bot import PcControlBotApp
+    from vds_bot.power_flow import PowerFlowStage
+
+    ui = MagicMock()
+    ui.send_message.return_value = {"message_id": 500}
+    mqtt = MagicMock()
+    power_flow = MagicMock()
+    power_flow.stage = PowerFlowStage.IDLE
+    power_flow.start_direct_setup.return_value = "ws-1"
+    workspace = MagicMock()
+    app = PcControlBotApp.create_for_tests(
+        ui=ui, mqtt=mqtt, power_flow=power_flow, allowed_user_id=100,
+    )
+    app.workspace = workspace
+
+    # Already unlocked -> info message, no unlock call
+    mqtt.system_session = "unlocked"
+    mqtt.system_status = "online"
+    app.handle_physical_unlock_trigger(100)
+    assert "уже разблокирована" in ui.send_message.call_args.args[1]
+    assert app.last_unlock_gesture_msg_id == 500
+
+    # Unlocked + workspace gesture -> direct setup
+    app.handle_physical_unlock_and_workspace_trigger(100)
+    power_flow.start_direct_setup.assert_called_once()
+    workspace.start_async_workspace_setup.assert_called_once_with(100, workspace_id="ws-1")
+
+    # Already running workspace -> skips duplicate launch
+    workspace.reset_mock()
+    power_flow.stage = PowerFlowStage.WORKSPACE_RUNNING
+    app.handle_physical_unlock_and_workspace_trigger(100)
+    workspace.start_async_workspace_setup.assert_not_called()
+
+    # Online login screen -> manual unlock / workspace flag
+    power_flow.stage = PowerFlowStage.IDLE
+    mqtt.system_session = "login_screen"
+    app.handle_physical_unlock_trigger(100)
+    power_flow.start_manual_unlock.assert_called_with(100)
+    app.handle_physical_unlock_and_workspace_trigger(100)
+    power_flow.start_manual_unlock.assert_called_with(100, auto_launch_workspace=True)
+
+    power_flow.stage = PowerFlowStage.UNLOCKING
+    app.handle_physical_unlock_and_workspace_trigger(100)
+    power_flow.set_auto_launch_workspace.assert_called_with(True, chat_id=100)
+
+    # Offline system -> prepare_unlock_waiting
+    mqtt.system_status = "offline"
+    mqtt.system_session = "unknown"
+    app.handle_physical_unlock_trigger(100)
+    power_flow.prepare_unlock_waiting.assert_called_with(100, auto_launch_workspace=False)
+    app.handle_physical_unlock_and_workspace_trigger(100)
+    power_flow.prepare_unlock_waiting.assert_called_with(100, auto_launch_workspace=True)

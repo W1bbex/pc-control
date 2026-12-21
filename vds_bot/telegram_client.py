@@ -9,6 +9,8 @@ import logging
 import re
 import threading
 import weakref
+from collections.abc import Callable
+from typing import Any
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -17,7 +19,7 @@ from .telegram_delivery import TelegramDelivery
 from .ui_icons import ICONS as ICONS
 from .ui_templates import UiTemplatesMixin
 
-LOG = logging.getLogger("pc-control-bot.telegram_ui")
+LOG = logging.getLogger("pc-control-bot.telegram_client")
 
 # Strategic sanitizer: strips leading Unicode emojis, variation selectors, and joiners
 # from button labels when icon_custom_emoji_id is used, preventing duplicate icons in Telegram UI.
@@ -29,19 +31,19 @@ EMOJI_PREFIX_RE = re.compile(
 class TelegramBotApi:
     """Telegram Bot API HTTP transport with thread-pooled sessions and composed UI templates."""
 
-    def __init__(self, token):
+    def __init__(self, token: str) -> None:
         self.token = token
         self.api_url = f"https://api.telegram.org/bot{token}"
         self._local = threading.local()
-        self._session_override = None
-        self._sessions = []
-        self._thread_sessions = []
+        self._session_override: Any = None
+        self._sessions: list[Any] = []
+        self._thread_sessions: list[tuple[Any, Any]] = []
         self._sessions_lock = threading.Lock()
         self.delivery = TelegramDelivery()
         self.templates = UiTemplatesMixin()
 
     @staticmethod
-    def _build_session():
+    def _build_session() -> requests.Session:
         sess = requests.Session()
         adapter = HTTPAdapter(pool_connections=25, pool_maxsize=25, max_retries=3)
         sess.mount("https://", adapter)
@@ -49,13 +51,13 @@ class TelegramBotApi:
         return sess
 
     @staticmethod
-    def _close_session_quietly(sess):
+    def _close_session_quietly(sess: Any) -> None:
         try:
             sess.close()
         except Exception as exc:
             LOG.debug("Session close failed during cleanup: %s", exc)
 
-    def _prune_dead_sessions_locked(self):
+    def _prune_dead_sessions_locked(self) -> None:
         alive = []
         for thread_ref, sess in getattr(self, "_thread_sessions", []):
             thread = thread_ref() if callable(thread_ref) else None
@@ -67,7 +69,7 @@ class TelegramBotApi:
         self._sessions = [sess for _, sess in alive]
 
     @property
-    def session(self):
+    def session(self) -> Any:
         override = getattr(self, "_session_override", None)
         if override is not None:
             return override
@@ -96,10 +98,10 @@ class TelegramBotApi:
         return sess
 
     @session.setter
-    def session(self, value):
+    def session(self, value: Any) -> None:
         self._session_override = value
 
-    def close_sessions(self):
+    def close_sessions(self) -> None:
         delivery = getattr(self, "delivery", None)
         if delivery is not None:
             delivery.close()
@@ -121,52 +123,49 @@ class TelegramBotApi:
         if local is not None and hasattr(local, "session"):
             delattr(local, "session")
 
-    def sanitize_error(self, err):
+    def sanitize_error(self, err: Any) -> str:
         s = str(err)
         if self.token:
             s = s.replace(self.token, "[REDACTED_BOT_TOKEN]")
         return s
 
     @staticmethod
-    def _sanitize_reply_markup(reply_markup):
+    def _sanitize_inline_button(btn: Any) -> Any:
+        if not isinstance(btn, dict):
+            return btn
+        btn_copy = {k: v for k, v in btn.items() if v is not None}
+        if "style" in btn_copy and btn_copy["style"] not in {"primary", "success", "danger"}:
+            btn_copy.pop("style", None)
+        has_custom_icon = False
+        if "icon_custom_emoji_id" in btn_copy:
+            val = btn_copy["icon_custom_emoji_id"]
+            val_str = str(val).strip() if val is not None else ""
+            if not val_str or val_str.lower() in ("none", "null") or not val_str.isdigit():
+                btn_copy.pop("icon_custom_emoji_id", None)
+            else:
+                btn_copy["icon_custom_emoji_id"] = val_str
+                has_custom_icon = True
+        # Strip redundant leading unicode emojis when a custom emoji chip is rendered.
+        if has_custom_icon and isinstance(btn_copy.get("text"), str):
+            cleaned_text = EMOJI_PREFIX_RE.sub("", btn_copy["text"]).strip()
+            if cleaned_text:
+                btn_copy["text"] = cleaned_text
+        return btn_copy
+
+    @classmethod
+    def _sanitize_reply_markup(cls, reply_markup: Any) -> Any:
         if not isinstance(reply_markup, dict):
             return reply_markup
         sanitized = dict(reply_markup)
-        if "inline_keyboard" in sanitized and isinstance(sanitized["inline_keyboard"], list):
-            new_rows = []
-            for row in sanitized["inline_keyboard"]:
-                if isinstance(row, list):
-                    new_row = []
-                    for btn in row:
-                        if isinstance(btn, dict):
-                            btn_copy = {k: v for k, v in btn.items() if v is not None}
-                            if "style" in btn_copy and btn_copy["style"] not in {"primary", "success", "danger"}:
-                                btn_copy.pop("style", None)
-                            has_custom_icon = False
-                            if "icon_custom_emoji_id" in btn_copy:
-                                val = btn_copy["icon_custom_emoji_id"]
-                                val_str = str(val).strip() if val is not None else ""
-                                if not val_str or val_str.lower() in ("none", "null") or not val_str.isdigit():
-                                    btn_copy.pop("icon_custom_emoji_id", None)
-                                else:
-                                    btn_copy["icon_custom_emoji_id"] = val_str
-                                    has_custom_icon = True
-                            # Strategic fix: when custom emoji chip is displayed (or in all styled buttons),
-                            # strip redundant leading unicode emojis from button text so they never double-render.
-                            if has_custom_icon and "text" in btn_copy and isinstance(btn_copy["text"], str):
-                                cleaned_text = EMOJI_PREFIX_RE.sub("", btn_copy["text"]).strip()
-                                if cleaned_text:
-                                    btn_copy["text"] = cleaned_text
-                            new_row.append(btn_copy)
-                        else:
-                            new_row.append(btn)
-                    new_rows.append(new_row)
-                else:
-                    new_rows.append(row)
-            sanitized["inline_keyboard"] = new_rows
+        rows = sanitized.get("inline_keyboard")
+        if isinstance(rows, list):
+            sanitized["inline_keyboard"] = [
+                [cls._sanitize_inline_button(btn) for btn in row] if isinstance(row, list) else row
+                for row in rows
+            ]
         return sanitized
 
-    def call_raw(self, method, payload=None, timeout=25):
+    def call_raw(self, method: str, payload: dict[str, Any] | None = None, timeout: float = 25) -> dict[str, Any]:
         url = f"{self.api_url}/{method}"
         if payload and isinstance(payload, dict) and "reply_markup" in payload:
             payload = dict(payload)
@@ -183,7 +182,7 @@ class TelegramBotApi:
         except Exception as e:
             return {"ok": False, "description": self.sanitize_error(e)}
 
-    def call(self, method, payload=None, timeout=25):
+    def call(self, method: str, payload: dict[str, Any] | None = None, timeout: float = 25) -> Any:
         data = self.call_raw(method, payload, timeout=timeout)
         if data.get("ok"):
             return data.get("result")
@@ -193,7 +192,7 @@ class TelegramBotApi:
         LOG.warning("Telegram API %s error: %s", method, safe_data)
         return None
 
-    def _run_delivery(self, chat_id, operation, callback=None):
+    def _run_delivery(self, chat_id: int | str, operation: Callable[[], Any], callback: Callable[[Any], Any] | None = None) -> Any:
         delivery = getattr(self, "delivery", None)
         if delivery is not None:
             return delivery.run(chat_id, operation, callback)
@@ -202,30 +201,30 @@ class TelegramBotApi:
             callback(result)
         return result
 
-    def _guarded_send(self, chat_id, text, reply_markup, message_id, business_connection_id, guard):
+    def _guarded_send(self, chat_id: int | str, text: str, reply_markup: Any, message_id: Any, business_connection_id: str | None, guard: Callable[[], bool] | None) -> Any:
         if callable(guard) and not guard():
             return None
         mid = message_id() if callable(message_id) else message_id
         return self._send_message(chat_id, text, reply_markup, mid, business_connection_id)
 
-    def send_message(self, chat_id, text, reply_markup=None, message_id=None, business_connection_id=None, guard=None):
+    def send_message(self, chat_id: int | str, text: str, reply_markup: Any = None, message_id: Any = None, business_connection_id: str | None = None, guard: Callable[[], bool] | None = None) -> Any:
         return self._run_delivery(
             chat_id,
             lambda: self._guarded_send(chat_id, text, reply_markup, message_id, business_connection_id, guard),
         )
 
     def send_message_with_callback(
-        self, chat_id, text, callback, reply_markup=None, message_id=None, business_connection_id=None, guard=None
-    ):
+        self, chat_id: int | str, text: str, callback: Callable[[Any], Any], reply_markup: Any = None, message_id: Any = None, business_connection_id: str | None = None, guard: Callable[[], bool] | None = None
+    ) -> Any:
         return self._run_delivery(
             chat_id,
             lambda: self._guarded_send(chat_id, text, reply_markup, message_id, business_connection_id, guard),
             callback=callback,
         )
 
-    def _send_message(self, chat_id, text, reply_markup=None, message_id=None, business_connection_id=None):
+    def _send_message(self, chat_id: int | str, text: str, reply_markup: Any = None, message_id: Any = None, business_connection_id: str | None = None) -> Any:
         if message_id:
-            payload = {
+            payload: dict[str, Any] = {
                 "chat_id": chat_id,
                 "message_id": message_id,
                 "text": text,
@@ -262,10 +261,10 @@ class TelegramBotApi:
             payload["reply_markup"] = reply_markup
         return self.call("sendMessage", payload, timeout=15)
 
-    def delete_message(self, chat_id, message_id, business_connection_id=None):
+    def delete_message(self, chat_id: int | str, message_id: int | None, business_connection_id: str | None = None) -> Any:
         return self._run_delivery(chat_id, lambda: self._delete_message(chat_id, message_id, business_connection_id))
 
-    def _delete_message(self, chat_id, message_id, business_connection_id=None):
+    def _delete_message(self, chat_id: int | str, message_id: int | None, business_connection_id: str | None = None) -> Any:
         if not chat_id or not message_id:
             return None
         if business_connection_id:
@@ -283,7 +282,7 @@ class TelegramBotApi:
         }
         return self.call("deleteMessage", payload, timeout=10)
 
-    def _post_multipart(self, method, data, files=None, timeout=15, message_id=None, warn_on_error=False):
+    def _post_multipart(self, method: str, data: dict[str, Any], files: dict[str, Any] | None = None, timeout: float = 15, message_id: int | None = None, warn_on_error: bool = False) -> Any:
         url = f"{self.api_url}/{method}"
         try:
             res = self.session.post(url, data=data, files=files, timeout=timeout)
@@ -313,20 +312,20 @@ class TelegramBotApi:
 
     def send_photo(
         self,
-        chat_id,
-        photo,
-        caption=None,
-        reply_markup=None,
-        business_connection_id=None,
-        filename="cover.jpg",
-    ):
+        chat_id: int | str,
+        photo: Any,
+        caption: str | None = None,
+        reply_markup: Any = None,
+        business_connection_id: str | None = None,
+        filename: str = "cover.jpg",
+    ) -> Any:
         return self._run_delivery(
             chat_id,
             lambda: self._send_photo(chat_id, photo, caption, reply_markup, business_connection_id, filename),
         )
 
-    def _send_photo(self, chat_id, photo, caption=None, reply_markup=None, business_connection_id=None, filename="cover.jpg"):
-        data = {
+    def _send_photo(self, chat_id: int | str, photo: Any, caption: str | None = None, reply_markup: Any = None, business_connection_id: str | None = None, filename: str = "cover.jpg") -> Any:
+        data: dict[str, Any] = {
             "chat_id": chat_id,
             "parse_mode": "HTML",
         }
@@ -347,20 +346,20 @@ class TelegramBotApi:
 
     def send_document(
         self,
-        chat_id,
-        document,
-        filename="output.txt",
-        caption=None,
-        reply_markup=None,
-        business_connection_id=None,
-    ):
+        chat_id: int | str,
+        document: str | bytes,
+        filename: str = "output.txt",
+        caption: str | None = None,
+        reply_markup: Any = None,
+        business_connection_id: str | None = None,
+    ) -> Any:
         return self._run_delivery(
             chat_id,
             lambda: self._send_document(chat_id, document, filename, caption, reply_markup, business_connection_id),
         )
 
-    def _send_document(self, chat_id, document, filename="output.txt", caption=None, reply_markup=None, business_connection_id=None):
-        data = {
+    def _send_document(self, chat_id: int | str, document: str | bytes, filename: str = "output.txt", caption: str | None = None, reply_markup: Any = None, business_connection_id: str | None = None) -> Any:
+        data: dict[str, Any] = {
             "chat_id": chat_id,
             "parse_mode": "HTML",
         }
@@ -378,19 +377,19 @@ class TelegramBotApi:
 
     def edit_message_caption(
         self,
-        chat_id,
-        message_id,
-        caption,
-        reply_markup=None,
-        business_connection_id=None,
-    ):
+        chat_id: int | str,
+        message_id: int,
+        caption: str,
+        reply_markup: Any = None,
+        business_connection_id: str | None = None,
+    ) -> Any:
         return self._run_delivery(
             chat_id,
             lambda: self._edit_message_caption(chat_id, message_id, caption, reply_markup, business_connection_id),
         )
 
-    def _edit_message_caption(self, chat_id, message_id, caption, reply_markup=None, business_connection_id=None):
-        payload = {
+    def _edit_message_caption(self, chat_id: int | str, message_id: int, caption: str, reply_markup: Any = None, business_connection_id: str | None = None) -> Any:
+        payload: dict[str, Any] = {
             "chat_id": chat_id,
             "message_id": message_id,
             "caption": caption,
@@ -415,28 +414,28 @@ class TelegramBotApi:
 
     def edit_message_media(
         self,
-        chat_id,
-        message_id,
-        photo,
-        caption=None,
-        reply_markup=None,
-        business_connection_id=None,
-        filename="cover.jpg",
-    ):
+        chat_id: int | str,
+        message_id: int,
+        photo: Any,
+        caption: str | None = None,
+        reply_markup: Any = None,
+        business_connection_id: str | None = None,
+        filename: str = "cover.jpg",
+    ) -> Any:
         return self._run_delivery(
             chat_id,
             lambda: self._edit_message_media(chat_id, message_id, photo, caption, reply_markup, business_connection_id, filename),
         )
 
-    def _edit_message_media(self, chat_id, message_id, photo, caption=None, reply_markup=None, business_connection_id=None, filename="cover.jpg"):
-        media_dict = {
+    def _edit_message_media(self, chat_id: int | str, message_id: int, photo: Any, caption: str | None = None, reply_markup: Any = None, business_connection_id: str | None = None, filename: str = "cover.jpg") -> Any:
+        media_dict: dict[str, Any] = {
             "type": "photo",
             "parse_mode": "HTML",
         }
         if caption:
             media_dict["caption"] = caption
 
-        data = {
+        data: dict[str, Any] = {
             "chat_id": chat_id,
             "message_id": message_id,
         }
@@ -456,10 +455,10 @@ class TelegramBotApi:
         files = {"photo": (filename, photo, content_type)}
         return self._post_multipart("editMessageMedia", data, files=files, timeout=25, message_id=message_id, warn_on_error=True)
 
-    def answer_callback(self, callback_id, text=None, alert=False):
+    def answer_callback(self, callback_id: str | None, text: Any = None, alert: bool = False) -> None:
         if not callback_id:
             return
-        payload = {"callback_query_id": callback_id}
+        payload: dict[str, Any] = {"callback_query_id": callback_id}
         if text:
             str_text = str(text)
             payload["text"] = str_text if len(str_text) <= 200 else str_text[:197] + "..."

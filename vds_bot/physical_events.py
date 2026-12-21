@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from typing import Any
 
 from .physical_morse import (
     PHYSICAL_RECORD_TIMEOUT_SECONDS,
@@ -14,7 +15,7 @@ from .physical_ui import render_recorded_confirmation
 LOG = logging.getLogger("pc-control-bot.physical_button")
 
 
-def handle_unlock_gesture_triggered(mgr, chat_id) -> None:
+def handle_unlock_gesture_triggered(mgr: Any, chat_id: int) -> None:
     with mgr._lock:
         eligible, reason = mgr.is_morse_unlock_eligible()
         if eligible:
@@ -35,7 +36,7 @@ def handle_unlock_gesture_triggered(mgr, chat_id) -> None:
         mgr.ui.send_message(chat_id, "🔓 <b>Жест разблокировки принят!</b>")
 
 
-def handle_unlock_and_workspace_gesture_triggered(mgr, chat_id) -> None:
+def handle_unlock_and_workspace_gesture_triggered(mgr: Any, chat_id: int) -> None:
     with mgr._lock:
         recent_unlock = (time.time() - mgr._gesture_tracker.last_unlock_gesture_at <= 6.0)
         eligible, reason = mgr.is_morse_unlock_eligible()
@@ -58,7 +59,7 @@ def handle_unlock_and_workspace_gesture_triggered(mgr, chat_id) -> None:
         mgr.ui.send_message(chat_id, "🚀 <b>Жест разблокировки + рабочий сетап принят!</b>")
 
 
-def _update_interactive_mode(mgr, cur_mode: str, symbol: str, kind: str, duration: int, chat_id: int) -> bool:
+def _update_interactive_mode(mgr: Any, cur_mode: str, symbol: str, kind: str, duration: int, chat_id: int) -> bool:
     if cur_mode == "test":
         with mgr._lock:
             mgr.input_entries.append(f"{kind.title()} {duration} ms")
@@ -98,7 +99,7 @@ def _update_interactive_mode(mgr, cur_mode: str, symbol: str, kind: str, duratio
     return False
 
 
-def handle_press_event(mgr, event_data: dict, chat_id: int, now: float) -> None:
+def handle_press_event(mgr: Any, event_data: dict[str, Any], chat_id: int, now: float) -> None:
     kind = "CLICK" if event_data.get("kind") == "click" else "HOLD"
     duration = event_data.get("duration_ms", 0)
     symbol = "C" if kind == "CLICK" else "H"
@@ -144,7 +145,7 @@ def handle_press_event(mgr, event_data: dict, chat_id: int, now: float) -> None:
         handle_unlock_gesture_triggered(mgr, chat_id)
 
 
-def handle_success_event(mgr, chat_id: int, now: float) -> None:
+def handle_success_event(mgr: Any, chat_id: int, now: float) -> None:
     with mgr._lock:
         mgr.esp_locked = False
         mgr.last_physical_morse_success_at = now
@@ -158,7 +159,7 @@ def handle_success_event(mgr, chat_id: int, now: float) -> None:
     mgr.ui.send_message(chat_id, msg, reply_markup=mgr.physical_control_markup())
 
 
-def handle_timeout_event(mgr, event_type: str, chat_id: int) -> None:
+def handle_timeout_event(mgr: Any, event_type: str, chat_id: int) -> None:
     if event_type == "test_timeout":
         with mgr._lock:
             if mgr.mode != "test":
@@ -184,7 +185,7 @@ def handle_timeout_event(mgr, event_type: str, chat_id: int) -> None:
     mgr.ui.send_message(chat_id, text, reply_markup=markup, message_id=target_msg_id)
 
 
-def handle_recorded_event(mgr, event_data: dict, chat_id: int) -> None:
+def handle_recorded_event(mgr: Any, event_data: dict[str, Any], chat_id: int) -> None:
     raw_seq = event_data.get("sequence")
     seq = raw_seq if isinstance(raw_seq, str) else ""
     with mgr._lock:
@@ -208,7 +209,7 @@ def handle_recorded_event(mgr, event_data: dict, chat_id: int) -> None:
     mgr.ui.send_message(chat_id, text, reply_markup=markup, message_id=msg_id)
 
 
-def handle_failed_event(mgr, event_data: dict, chat_id: int, now: float) -> None:
+def handle_failed_event(mgr: Any, event_data: dict[str, Any], chat_id: int, now: float) -> None:
     with mgr._lock:
         suppress = mgr._is_error_suppression_active_locked(now=now)
     if suppress:
@@ -234,7 +235,7 @@ def handle_failed_event(mgr, event_data: dict, chat_id: int, now: float) -> None
     mgr.ui.send_message(chat_id, msg, reply_markup=mgr.physical_control_markup())
 
 
-def handle_locked_or_record_error_event(mgr, event_type: str, chat_id: int, now: float) -> None:
+def handle_locked_or_record_error_event(mgr: Any, event_type: str, chat_id: int, now: float) -> None:
     if event_type == "locked":
         with mgr._lock:
             suppress = mgr._is_error_suppression_active_locked(now=now)

@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 from vds_bot.bot import PcControlBotApp
 from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
 from vds_bot.routers.power_router import route_power_callback
-from vds_bot.telegram_ui import TelegramBotApi
+from vds_bot.telegram_client import TelegramBotApi
 
 
 class MockApp:

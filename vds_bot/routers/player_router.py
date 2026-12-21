@@ -24,7 +24,7 @@ _ALLOWED_PLAYER_ACTIONS = {
 }
 
 
-def _safe_float(val, default=0.0):
+def _safe_float(val: Any, default: float = 0.0) -> float:
     if val is None or isinstance(val, bool):
         return default
     try:
@@ -34,12 +34,12 @@ def _safe_float(val, default=0.0):
     return parsed if math.isfinite(parsed) else default
 
 
-def _snapshot_media_state(app) -> dict[str, Any]:
+def _snapshot_media_state(app: Any) -> dict[str, Any]:
     return dict(app.player_state.latest_media or getattr(app.mqtt, "last_media_state", {}) or {})
 
 
 def _claim_active_player_card(
-    app,
+    app: Any,
     chat_id: int,
     message_id: int,
     business_connection_id: str | None,
@@ -55,7 +55,7 @@ def _claim_active_player_card(
         return _snapshot_media_state(app)
 
 
-def _dispatch_player_command(app, action: str, media_state: dict[str, Any], is_active: bool) -> tuple[bool, dict[str, Any]]:
+def _dispatch_player_command(app: Any, action: str, media_state: dict[str, Any], is_active: bool) -> tuple[bool, dict[str, Any]]:
     optimistic_patch: dict[str, Any] = {}
     if action == "toggle_play":
         sent_ok = bool(app.mqtt.send_media_command("toggle_play"))
@@ -89,7 +89,7 @@ def _dispatch_player_command(app, action: str, media_state: dict[str, Any], is_a
 
 
 def _answer_player_callback(
-    app,
+    app: Any,
     action: str,
     callback_id: str,
     sent_ok: bool,
@@ -116,7 +116,7 @@ def _answer_player_callback(
         )
 
 
-def _apply_optimistic_player_patch(app, chat_id: int, message_id: int, optimistic_patch: dict[str, Any]) -> None:
+def _apply_optimistic_player_patch(app: Any, chat_id: int, message_id: int, optimistic_patch: dict[str, Any]) -> None:
     with app.player_state.edit_lock:
         current = _snapshot_media_state(app)
         current.update(optimistic_patch)
@@ -127,7 +127,7 @@ def _apply_optimistic_player_patch(app, chat_id: int, message_id: int, optimisti
 
 
 def _handle_player_action(
-    app,
+    app: Any,
     action: str,
     chat_id: int,
     message_id: int,
@@ -147,7 +147,7 @@ def _handle_player_action(
         _apply_optimistic_player_patch(app, chat_id, message_id, optimistic_patch)
 
 
-def _handle_sound_menu(app, chat_id: int, message_id: int, callback_id: str) -> None:
+def _handle_sound_menu(app: Any, chat_id: int, message_id: int, callback_id: str) -> None:
     with get_app_state_lock(app):
         navigate_card(app, "sound_menu", chat_id=chat_id, message_id=message_id)
     app.ui.answer_callback(callback_id)
@@ -162,7 +162,7 @@ def _handle_sound_menu(app, chat_id: int, message_id: int, callback_id: str) -> 
     )
 
 
-def _handle_volume_callback(app, value: str, callback_id: str) -> None:
+def _handle_volume_callback(app: Any, value: str, callback_id: str) -> None:
     args: dict[str, Any]
     if value == "toggle":
         args = {"toggle": True}
@@ -177,7 +177,7 @@ def _handle_volume_callback(app, value: str, callback_id: str) -> None:
         app.ui.answer_callback(callback_id, "Не удалось изменить громкость: MQTT недоступен.", alert=True)
 
 
-def route_player_callback(app, data: str, chat_id: int, message_id: int, callback_id: str, business_connection_id: str | None = None) -> bool:
+def route_player_callback(app: Any, data: str, chat_id: int, message_id: int, callback_id: str, business_connection_id: str | None = None) -> bool:
     """Handle media player and sound callback queries. Returns True if handled, False otherwise."""
     if data.startswith("player_"):
         _handle_player_action(app, data.replace("player_", "", 1), chat_id, message_id, callback_id, business_connection_id)

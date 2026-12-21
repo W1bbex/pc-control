@@ -7,11 +7,14 @@ import logging
 import uuid
 from typing import Any
 
-from .power_state import PowerFlowStage
+from .power_state import FLOW_TTL_SECONDS, OperationToken, PowerFlowStage
 from .power_transitions import (
     LOGIN_READY_SESSIONS,
     MAX_UNLOCK_ATTEMPTS,
     UNLOCK_ACK_TIMEOUT_SECONDS,
+    checked_stage,
+    decide_unlock_attempt,
+    is_valid_stage_transition,
 )
 from .power_ui import (
     get_unlock_failed_markup,
@@ -225,3 +228,184 @@ def on_unlock_failed(flow: Any, chat_id: int, reason: str) -> None:
     text, markup = get_unlock_failed_markup(reason)
     target_message = flow.resolve_target_message(mid, flow_id)
     flow.ui.send_message(chat_id, text, reply_markup=markup, message_id=target_message)
+
+
+def configure_unlocking_flow_locked(
+    flow: Any, now: float, *, chat_id: int | None = None, message_id: int | None = None
+) -> bool:
+    """Initialize or refresh UNLOCKING stage metadata while holding flow._lock."""
+    flow.flow_id = flow.flow_id or str(uuid.uuid4())
+    if not flow.created_at:
+        flow.created_at = now
+    flow.expires_at = now + FLOW_TTL_SECONDS
+    already_unlocking = flow.stage == PowerFlowStage.UNLOCKING
+    if not already_unlocking:
+        flow.unlock_attempts = 0
+        flow.pending_unlock_command_id = None
+    flow.stage = checked_stage(flow.stage, PowerFlowStage.UNLOCKING)
+    if chat_id:
+        flow.chat_id = chat_id
+    if message_id is not None:
+        flow.message_id = message_id
+    return already_unlocking
+
+
+def claim_unlock_attempt_state(flow: Any, now: float) -> tuple[bool, str | None]:
+    with flow._lock:
+        action, clear_pending, fail_reason = decide_unlock_attempt(
+            flow.stage,
+            flow.pending_unlock_command_id,
+            float(flow.pending_unlock_sent_at or 0.0),
+            flow.unlock_attempts,
+            flow._unlock_dispatch_in_flight,
+            now,
+        )
+        if clear_pending:
+            LOG.warning("Unlock command %s timed out waiting for ACK after 45s", flow.pending_unlock_command_id)
+            flow.pending_unlock_command_id = None
+        if action == "dispatch":
+            flow.unlock_attempts += 1
+            flow._unlock_dispatch_in_flight = True
+            return True, None
+        if action == "skip":
+            if flow.pending_unlock_command_id:
+                LOG.info("Already waiting for an in-flight unlock command ACK (%s)", flow.pending_unlock_command_id)
+            elif flow._unlock_dispatch_in_flight:
+                LOG.info("Unlock dispatch already in progress; skipping duplicate trigger")
+        return False, fail_reason
+
+
+def begin_unlock_command(flow: Any, cmd_id: str, now: float) -> bool:
+    with flow._lock:
+        if flow.stage != PowerFlowStage.UNLOCKING:
+            return False
+        flow.pending_unlock_command_id = cmd_id
+        flow.pending_unlock_sent_at = now
+        return True
+
+
+def rollback_unlock_command(flow: Any, cmd_id: str) -> None:
+    with flow._lock:
+        if flow.pending_unlock_command_id == cmd_id:
+            flow.pending_unlock_command_id = None
+            flow.pending_unlock_sent_at = 0.0
+            flow.unlock_attempts = max(0, flow.unlock_attempts - 1)
+
+
+def clear_timed_out_unlock(
+    flow: Any,
+    cmd_id: str,
+    fallback_chat_id: int,
+    *,
+    system_online: bool,
+    session_ready: bool,
+) -> tuple[int | None, bool, int]:
+    with flow._lock:
+        if not (cmd_id and flow.pending_unlock_command_id and cmd_id == flow.pending_unlock_command_id):
+            return None, False, flow.unlock_attempts
+        flow.pending_unlock_command_id = None
+        flow.pending_unlock_sent_at = 0.0
+        cid = flow.chat_id or fallback_chat_id
+        should_retry = (
+            flow.stage == PowerFlowStage.UNLOCKING
+            and flow.unlock_attempts < MAX_UNLOCK_ATTEMPTS
+            and system_online
+            and session_ready
+        )
+        return cid, should_retry, flow.unlock_attempts
+
+
+def apply_unlock_decision_state(flow: Any, choice: str, chat_id: int, now: float) -> bool | None:
+    with flow._lock:
+        if choice == "flow_unlock_retry" and flow.stage != PowerFlowStage.UNLOCK_FAILED:
+            return None
+        if flow.stage in (PowerFlowStage.WORKSPACE_RUNNING, PowerFlowStage.REBOOTING):
+            LOG.info("Ignoring %s while stage=%s", choice, flow.stage)
+            return None
+        already_unlocking = configure_unlocking_flow_locked(flow, now, chat_id=chat_id)
+        if choice == "flow_unlock_and_workspace":
+            flow.auto_launch_workspace = True
+            flow.auto_launch_game = False
+            if not flow.target_workspace_vpn:
+                flow.target_workspace_vpn = "incy"
+        elif choice == "flow_unlock_and_game":
+            flow.auto_launch_game = True
+            flow.auto_launch_workspace = False
+        elif choice == "flow_unlock_yes":
+            flow.auto_launch_workspace = False
+            flow.auto_launch_game = False
+        return already_unlocking
+
+
+def prepare_unlock_success_state(
+    flow: Any, now: float
+) -> tuple[tuple[str, str | None, int | None, str | None, str | None, str | None], OperationToken | None] | None:
+    with flow._lock:
+        if flow.stage not in (
+            PowerFlowStage.UNLOCKING,
+            PowerFlowStage.POWERING_ON,
+            PowerFlowStage.UNLOCK_FAILED,
+        ):
+            LOG.info("Ignoring stale on_unlock_success while stage=%s", flow.stage)
+            return None
+        flow.pending_unlock_command_id = None
+        mid = flow.message_id
+        flow_id = flow.flow_id
+
+        if flow.auto_launch_game and flow.target_game:
+            game_key = flow.target_game
+            vpn_key = flow.target_game_vpn or "incy"
+            flow.auto_launch_game = False
+            flow.stage = checked_stage(flow.stage, PowerFlowStage.WORKSPACE_RUNNING)
+            flow.expires_at = now + FLOW_TTL_SECONDS
+            ws_id = f"game-{int(now)}"
+            token = flow._issue_operation_token_locked(workspace_id=ws_id)
+            return ("game", flow_id, mid, ws_id, game_key, vpn_key), token
+
+        if flow.auto_launch_workspace:
+            vpn_key = flow.target_workspace_vpn or "incy"
+            flow.auto_launch_workspace = False
+            flow.stage = checked_stage(flow.stage, PowerFlowStage.WORKSPACE_RUNNING)
+            flow.expires_at = now + FLOW_TTL_SECONDS
+            ws_id = f"ws-{int(now)}"
+            token = flow._issue_operation_token_locked(workspace_id=ws_id)
+            return ("workspace", flow_id, mid, ws_id, None, vpn_key), token
+
+        flow.stage = checked_stage(flow.stage, PowerFlowStage.WAITING_WORKSPACE_DECISION)
+        flow.expires_at = now + FLOW_TTL_SECONDS
+        flow.auto_launch_workspace = False
+        return ("decision", flow_id, mid, None, None, None), flow._current_token_locked()
+
+
+def mark_unlock_failed_state(flow: Any) -> tuple[int | None, str | None] | None:
+    with flow._lock:
+        if flow.stage not in (
+            PowerFlowStage.UNLOCKING,
+            PowerFlowStage.POWERING_ON,
+            PowerFlowStage.REBOOTING,
+            PowerFlowStage.UNLOCK_FAILED,
+        ):
+            LOG.info("Ignoring stale on_unlock_failed while stage=%s", flow.stage)
+            return None
+        flow.stage = checked_stage(flow.stage, PowerFlowStage.UNLOCK_FAILED)
+        return flow.message_id, flow.flow_id
+
+
+def prepare_unlock_waiting(flow: Any, chat_id: int, auto_launch_workspace: bool = False) -> None:
+    import time
+
+    now = time.time()
+    with flow._lock:
+        if not is_valid_stage_transition(flow.stage, PowerFlowStage.UNLOCKING):
+            return
+        flow.flow_id = flow.flow_id or str(uuid.uuid4())
+        flow.created_at = flow.created_at or now
+        flow.expires_at = now + FLOW_TTL_SECONDS
+        flow.stage = checked_stage(flow.stage, PowerFlowStage.UNLOCKING)
+        flow.unlock_attempts = 0
+        flow.pending_unlock_command_id = None
+        flow.workspace_cancelled = False
+        if auto_launch_workspace:
+            flow.auto_launch_workspace = True
+        flow.chat_id = chat_id
+    flow.save_state()

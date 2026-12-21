@@ -6,18 +6,20 @@ import logging
 import threading
 import time
 from collections import deque
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
+from typing import Any
 
 LOG = logging.getLogger("pc-control-bot.telegram_delivery")
 
 
-def get_delivery(ui):
+def get_delivery(ui: Any) -> TelegramDelivery | None:
     delivery = getattr(ui, "delivery", None)
     return delivery if isinstance(delivery, TelegramDelivery) else None
 
 
-def send_message_with_callback(ui, chat_id, text, callback, **kwargs):
+def send_message_with_callback(ui: Any, chat_id: Any, text: str, callback: Callable[[Any], Any], **kwargs: Any) -> Any:
     method = getattr(type(ui), "send_message_with_callback", None)
     cls_send = getattr(type(ui), "send_message", None)
     inst_send = getattr(ui, "send_message", None)
@@ -30,10 +32,10 @@ def send_message_with_callback(ui, chat_id, text, callback, **kwargs):
 
 
 class TelegramDelivery:
-    def __init__(self, workers=4, max_pending=1000):
+    def __init__(self, workers: int = 4, max_pending: int = 1000) -> None:
         self._lock = threading.Lock()
         self._idle = threading.Condition(self._lock)
-        self._queues = {}
+        self._queues: dict[Any, deque[tuple[Callable[[], Any], Callable[[Any], Any] | None, Future[Any]]]] = {}
         self._executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="telegram-delivery")
         self._local = threading.local()
         self._closed = False
@@ -42,7 +44,7 @@ class TelegramDelivery:
         self._max_pending = max_pending
 
     @contextmanager
-    def event_context(self):
+    def event_context(self) -> Iterator[None]:
         previous = getattr(self._local, "event", False)
         self._local.event = True
         try:
@@ -50,11 +52,11 @@ class TelegramDelivery:
         finally:
             self._local.event = previous
 
-    def in_event_context(self):
+    def in_event_context(self) -> bool:
         return bool(getattr(self._local, "event", False))
 
-    def submit(self, chat_id, operation, callback=None):
-        result: Future = Future()
+    def submit(self, chat_id: Any, operation: Callable[[], Any], callback: Callable[[Any], Any] | None = None) -> Future[Any]:
+        result: Future[Any] = Future()
         with self._lock:
             if self._closed:
                 LOG.warning("Telegram delivery is closed for chat %s", chat_id)
@@ -81,7 +83,7 @@ class TelegramDelivery:
                 queue.append((operation, callback, result))
         return result
 
-    def _drain(self, chat_id):
+    def _drain(self, chat_id: Any) -> None:
         self._local.worker_chat = chat_id
         try:
             while True:
@@ -110,7 +112,7 @@ class TelegramDelivery:
         finally:
             del self._local.worker_chat
 
-    def run(self, chat_id, operation, callback=None):
+    def run(self, chat_id: Any, operation: Callable[[], Any], callback: Callable[[Any], Any] | None = None) -> Any:
         if hasattr(self._local, "worker_chat") and self._local.worker_chat == chat_id:
             value = operation()
             if callback:
@@ -123,7 +125,7 @@ class TelegramDelivery:
         ready = threading.Event()
         finished = threading.Event()
 
-        def reserve():
+        def reserve() -> None:
             ready.set()
             finished.wait()
 
@@ -146,7 +148,7 @@ class TelegramDelivery:
                 del self._local.worker_chat
             finished.set()
 
-    def close(self, timeout=8.0):
+    def close(self, timeout: float = 8.0) -> None:
         deadline = time.monotonic() + timeout
         with self._idle:
             self._closed = True

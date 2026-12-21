@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from vds_bot.card_ownership import navigate_card
 
@@ -11,15 +12,15 @@ LOG = logging.getLogger("pc-control-bot.routers.console")
 
 
 def _apply_console_changes(
-    app,
+    app: Any,
     *,
-    active_chat_id=...,
-    target=...,
-    shell=...,
-    awaiting_shutdown_time_chat_id=...,
-    view=None,
-    chat_id=None,
-    message_id=None,
+    active_chat_id: Any = ...,
+    target: Any = ...,
+    shell: Any = ...,
+    awaiting_shutdown_time_chat_id: Any = ...,
+    view: str | None = None,
+    chat_id: int | None = None,
+    message_id: int | None = None,
     set_main: bool = False,
 ) -> None:
     if active_chat_id is not ...:
@@ -34,7 +35,7 @@ def _apply_console_changes(
         navigate_card(app, view, chat_id=chat_id, message_id=message_id, set_main_menu_id=set_main)
 
 
-def _update_console_state(app, **changes) -> None:
+def _update_console_state(app: Any, **changes: Any) -> None:
     lock = getattr(app, "state_lock", None)
     if lock is not None:
         with lock:
@@ -43,7 +44,7 @@ def _update_console_state(app, **changes) -> None:
         _apply_console_changes(app, **changes)
 
 
-def route_console_callback(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def route_console_callback(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     """Handle console callback queries. Returns True if handled, False otherwise."""
     # 1. Open Console
     if data == "console_open":

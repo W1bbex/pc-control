@@ -10,96 +10,36 @@ import math
 import queue
 import threading
 import time
-from pathlib import Path
+from typing import Any
 
-from .config import get_env
+from .config import get_history_db_path
 from .history import TelemetryHistory
+from .monitoring_format import (
+    EMOJI_DEFAULT_APP,
+    EMOJI_OS_LINUX,
+    EMOJI_OS_WINDOWS,
+    EMOJI_SECTION_DISKS,
+    EMOJI_SECTION_HARDWARE,
+    EMOJI_SECTION_SESSION,
+    EMOJI_STATUS_ACTIVE,
+    EMOJI_STATUS_INACTIVE,
+    EMOJI_STATUS_WARNING,
+    ICONS,
+    format_active_app_label,
+    format_disk_lines,
+    format_duration,
+    format_media_line,
+    format_memory_gib,
+    format_number,
+)
 
-HISTORY_DB_PATH = Path(get_env("TELEMETRY_HISTORY_DB_PATH", "/var/lib/pc-control-bot/telemetry_history.db"))
+
+def __getattr__(name: str) -> Any:
+    if name == "HISTORY_DB_PATH":
+        return get_history_db_path()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 LOG = logging.getLogger("pc-control-bot.monitoring")
-
-def _load_icons():
-    import json
-    for p in [
-        Path(__file__).resolve().parent / "resources" / "icons.json",
-        Path(__file__).resolve().parent.parent / "resources" / "icons.json",
-    ]:
-        if p.exists():
-            try:
-                with open(p, encoding="utf-8") as f:
-                    return json.load(f)
-            except (OSError, json.JSONDecodeError, ValueError) as exc:
-                LOG.debug("Could not load emoji icons from %s: %s", p, exc)
-    return {}
-
-ICONS = _load_icons()
-
-EMOJI_HEADER_PC = ICONS.get("pc", "5330499003580721030")        # 💻 PC Control
-EMOJI_OS_WINDOWS = ICONS.get("windows", "5332280534540264957")    # 🪟 Windows OS
-EMOJI_OS_LINUX = ICONS.get("linux", "5332695978136874502")        # 🐧 Linux OS
-EMOJI_SECTION_SESSION = ICONS.get("user", "5330478284658488376")  # 👤 Сессия
-EMOJI_STATUS_ACTIVE = ICONS.get("status_active", "5345809221961167372")    # 🟢 Зеленый пульсирующий круг
-EMOJI_STATUS_INACTIVE = ICONS.get("status_inactive", "5345825096160291312")  # 🔴 Красный пульсирующий круг
-EMOJI_STATUS_WARNING = ICONS.get("status_warning") or ICONS.get("pulse_yellow", "5359432244043754958")  # 🟡 Желтый пульсирующий круг
-EMOJI_DEFAULT_APP = ICONS.get("apps", "5346196795514989290")      # 🪟 Windows Explorer / Window icon
-EMOJI_PLAYER_PLAY = ICONS.get("play", "5330015871299527534")      # ▶️ Minimalist play
-EMOJI_PLAYER_PAUSE = ICONS.get("pause", "5330570905628222348")     # ⏸️ Minimalist pause
-EMOJI_PLAYER_HEART = ICONS.get("tag_heart_liked", ICONS.get("heart", "5346267379007530615"))     # ❤️ Heart liked
-EMOJI_SECTION_HARDWARE = ICONS.get("hardware") or ICONS.get("cpu", "5348117861372044294") # 💻 Железо
-EMOJI_SECTION_DISKS = ICONS.get("folder", "5330394360997517972")    # 📁 Накопители
-
-
-def format_duration(seconds):
-    if seconds is None or isinstance(seconds, bool):
-        return "н/д"
-    try:
-        num = float(seconds)
-        if not math.isfinite(num):
-            return "н/д"
-        seconds = max(0, int(num))
-    except (TypeError, ValueError, OverflowError):
-        return "н/д"
-    days, seconds = divmod(seconds, 86400)
-    hours, seconds = divmod(seconds, 3600)
-    minutes, seconds = divmod(seconds, 60)
-    parts = []
-    if days:
-        parts.append(f"{days} дн")
-    if hours:
-        parts.append(f"{hours} ч")
-    if minutes:
-        parts.append(f"{minutes} мин")
-    if seconds or not parts:
-        parts.append(f"{seconds} сек")
-    return " ".join(parts)
-
-
-def format_number(value, suffix="", digits=0):
-    if value is None or isinstance(value, bool):
-        return "н/д"
-    try:
-        number = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return "н/д"
-    if not math.isfinite(number):
-        return "н/д"
-    return f"{number:.{digits}f}{suffix}" if digits else f"{round(number)}{suffix}"
-
-
-def _format_memory_gib(memory, field):
-    size_bytes = memory.get(f"{field}_bytes")
-    try:
-        if size_bytes is None:
-            raw_gb = memory.get(f"{field}_gb")
-            if raw_gb is None or isinstance(raw_gb, bool):
-                return "н/д"
-            size_bytes = float(raw_gb) * 1_000_000_000
-        elif isinstance(size_bytes, bool):
-            return "н/д"
-        return format_number(float(size_bytes) / 2**30, " ГиБ", 1)
-    except (TypeError, ValueError, OverflowError):
-        return "н/д"
 
 
 _HISTORY_STOP = object()
@@ -107,21 +47,21 @@ _HISTORY_FLUSH = "__flush__"
 
 
 class MonitoringManager:
-    def __init__(self, telegram_ui, mqtt_gateway, history_db_path=None):
+    def __init__(self, telegram_ui: Any, mqtt_gateway: Any, history_db_path: Any = None) -> None:
         del telegram_ui
         self.mqtt = mqtt_gateway
-        db_path = history_db_path or HISTORY_DB_PATH
+        db_path = history_db_path or globals().get("HISTORY_DB_PATH") or get_history_db_path()
         self.history = TelemetryHistory(db_path)
-        self.latest_telemetry = None
+        self.latest_telemetry: dict[str, Any] | None = None
         self.latest_received_at = 0.0
         self.latest_desktop_at = 0.0
-        self.alerts = {}
-        self._history_queue = queue.Queue(maxsize=256)
+        self.alerts: dict[str, float] = {}
+        self._history_queue: queue.Queue[Any] = queue.Queue(maxsize=256)
         self._history_stop_event = threading.Event()
         self._history_thread_lock = threading.Lock()
-        self._history_thread = None
+        self._history_thread: threading.Thread | None = None
 
-    def _ensure_history_worker(self):
+    def _ensure_history_worker(self) -> bool:
         with self._history_thread_lock:
             if self._history_stop_event.is_set():
                 return False
@@ -134,7 +74,7 @@ class MonitoringManager:
                 self._history_thread.start()
             return True
 
-    def _history_worker_loop(self):
+    def _history_worker_loop(self) -> None:
         q = self._history_queue
         while True:
             item = q.get()
@@ -151,7 +91,7 @@ class MonitoringManager:
             finally:
                 q.task_done()
 
-    def _enqueue_history_insert(self, telemetry_snapshot):
+    def _enqueue_history_insert(self, telemetry_snapshot: Any) -> None:
         q = getattr(self, "_history_queue", None)
         if q is None:
             # Compatibility path for tests instantiating MonitoringManager via __new__ with FakeHistory.
@@ -178,7 +118,7 @@ class MonitoringManager:
                 finally:
                     q.task_done()
 
-    def flush_history(self, timeout=2.0):
+    def flush_history(self, timeout: float = 2.0) -> bool:
         """Wait up to ``timeout`` seconds for queued telemetry history writes to complete."""
         q = getattr(self, "_history_queue", None)
         thread = getattr(self, "_history_thread", None)
@@ -191,7 +131,7 @@ class MonitoringManager:
             return False
         return done.wait(timeout=timeout)
 
-    def stop(self, timeout=2.0):
+    def stop(self, timeout: float = 2.0) -> None:
         """Stop the background telemetry history writer cleanly without blocking indefinitely."""
         stop_event = getattr(self, "_history_stop_event", None)
         if stop_event is not None:
@@ -220,58 +160,65 @@ class MonitoringManager:
             if thread is not threading.current_thread():
                 thread.join(timeout=timeout)
 
-    def process_telemetry(self, telemetry_data):
+    @staticmethod
+    def _parse_retained_telemetry(telemetry_data: dict[str, Any], now: float) -> tuple[dict[str, Any] | None, float | None]:
+        cleaned = {k: v for k, v in telemetry_data.items() if k != "_retained"}
+        raw_ts = cleaned.get("ts", cleaned.get("timestamp"))
+        if raw_ts is None or isinstance(raw_ts, bool):
+            return None, None
+        try:
+            parsed_ts = float(raw_ts)
+        except (TypeError, ValueError):
+            return None, None
+        if not math.isfinite(parsed_ts) or parsed_ts <= 0 or (now - parsed_ts) > 45.0 or (now - parsed_ts) < -600.0:
+            return None, None
+        return cleaned, min(now, parsed_ts)
+
+    def _merge_system_telemetry(self, telemetry_data: dict[str, Any], received_at: float) -> dict[str, Any]:
+        if self.latest_telemetry and (received_at - getattr(self, "latest_desktop_at", 0.0)) < 20.0:
+            merged = dict(self.latest_telemetry)
+            for key in ("cpu", "gpu", "memory", "disks", "sensors", "network"):
+                if telemetry_data.get(key):
+                    merged[key] = telemetry_data[key]
+            if telemetry_data.get("uptime_seconds") is not None:
+                merged["uptime_seconds"] = telemetry_data["uptime_seconds"]
+            merged["ts"] = telemetry_data.get("ts") or int(received_at)
+            return merged
+        if (
+            isinstance(self.latest_telemetry, dict)
+            and "stealth_mode" in self.latest_telemetry
+            and "stealth_mode" not in telemetry_data
+        ):
+            return {**telemetry_data, "stealth_mode": self.latest_telemetry["stealth_mode"]}
+        return telemetry_data
+
+    def process_telemetry(self, telemetry_data: Any) -> list[str]:
         if not isinstance(telemetry_data, dict):
             return []
-
         now = time.time()
         if telemetry_data.get("_retained"):
-            telemetry_data = {k: v for k, v in telemetry_data.items() if k != "_retained"}
-            raw_ts = telemetry_data.get("ts", telemetry_data.get("timestamp"))
-            if raw_ts is None or isinstance(raw_ts, bool):
+            parsed_data, parsed_ts = self._parse_retained_telemetry(telemetry_data, now)
+            if parsed_data is None or parsed_ts is None:
                 return []
-            try:
-                parsed_ts = float(raw_ts)
-            except (TypeError, ValueError):
-                return []
-            if not math.isfinite(parsed_ts) or parsed_ts <= 0 or (now - parsed_ts) > 45.0 or (now - parsed_ts) < -600.0:
-                return []
-            received_at = min(now, parsed_ts)
+            telemetry_data, received_at = parsed_data, parsed_ts
         else:
             received_at = now
 
         mode = telemetry_data.get("agent_mode", "desktop")
         self.latest_received_at = received_at
-
         if mode == "desktop":
             self.latest_desktop_at = received_at
             self.latest_telemetry = telemetry_data
         elif mode == "system":
-            # If desktop agent has sent rich telemetry recently (<20s), preserve desktop session and GUI fields
-            if self.latest_telemetry and (received_at - getattr(self, "latest_desktop_at", 0.0)) < 20.0:
-                merged = dict(self.latest_telemetry)
-                for key in ("cpu", "gpu", "memory", "disks", "sensors", "network"):
-                    if telemetry_data.get(key):
-                        merged[key] = telemetry_data[key]
-                if telemetry_data.get("uptime_seconds") is not None:
-                    merged["uptime_seconds"] = telemetry_data["uptime_seconds"]
-                merged["ts"] = telemetry_data.get("ts") or int(received_at)
-                self.latest_telemetry = merged
-            else:
-                if (
-                    isinstance(self.latest_telemetry, dict)
-                    and "stealth_mode" in self.latest_telemetry
-                    and "stealth_mode" not in telemetry_data
-                ):
-                    telemetry_data = {**telemetry_data, "stealth_mode": self.latest_telemetry["stealth_mode"]}
-                self.latest_telemetry = telemetry_data
+            self.latest_telemetry = self._merge_system_telemetry(telemetry_data, received_at)
         else:
             self.latest_telemetry = telemetry_data
 
-        self._enqueue_history_insert(dict(self.latest_telemetry) if isinstance(self.latest_telemetry, dict) else self.latest_telemetry)
+        snapshot = dict(self.latest_telemetry) if isinstance(self.latest_telemetry, dict) else self.latest_telemetry
+        self._enqueue_history_insert(snapshot)
         return self.check_alerts(self.latest_telemetry)
 
-    def check_alerts(self, telemetry):
+    def check_alerts(self, telemetry: Any) -> list[str]:
         cpu_obj = telemetry.get("cpu") if isinstance(telemetry, dict) else {}
         gpu_obj = telemetry.get("gpu") if isinstance(telemetry, dict) else {}
         cpu_temp = cpu_obj.get("temp_c") if isinstance(cpu_obj, dict) else None
@@ -294,12 +241,12 @@ class MonitoringManager:
                 self.alerts[name] = now
         return alerts_to_send
 
-    def telemetry_age(self):
+    def telemetry_age(self) -> float | None:
         if not self.latest_received_at:
             return None
         return max(0.0, time.time() - self.latest_received_at)
 
-    def _session_lines(self, telemetry):
+    def _session_lines(self, telemetry: dict[str, Any] | None) -> tuple[str, str]:
         is_shutting_down = getattr(self, "is_shutting_down", None)
         if is_shutting_down and is_shutting_down():
             return "⏳ Выключение...", "н/д"
@@ -342,7 +289,7 @@ class MonitoringManager:
         return f'<tg-emoji emoji-id="{EMOJI_STATUS_INACTIVE}">🔴</tg-emoji> Офлайн', "н/д"
 
     @staticmethod
-    def _match_os_label(value) -> str | None:
+    def _match_os_label(value: Any) -> str | None:
         if not value:
             return None
         val = str(value).lower()
@@ -352,7 +299,7 @@ class MonitoringManager:
             return "linux"
         return None
 
-    def get_os_type(self, telemetry=None) -> str:
+    def get_os_type(self, telemetry: dict[str, Any] | None = None) -> str:
         """Detect operating system ('windows' or 'linux') from telemetry or default host."""
         telem = telemetry if telemetry is not None else (self.latest_telemetry or {})
 
@@ -385,7 +332,7 @@ class MonitoringManager:
         # 5. Default fallback for PC Control host
         return "windows"
 
-    def header_os_tag(self, telemetry=None) -> str:
+    def header_os_tag(self, telemetry: dict[str, Any] | None = None) -> str:
         """Return adaptive custom emoji tag for OS in the header."""
         if self.get_os_type(telemetry) == "linux":
             eid = ICONS.get("linux") or EMOJI_OS_LINUX
@@ -393,7 +340,7 @@ class MonitoringManager:
         eid = ICONS.get("windows") or EMOJI_OS_WINDOWS
         return f'<tg-emoji emoji-id="{eid}">🪟</tg-emoji>'
 
-    def _format_offline_dashboard(self, pc_state) -> str:
+    def _format_offline_dashboard(self, pc_state: Any) -> str:
         header = "⚪" if pc_state.state == "UNREACHABLE" else f'<tg-emoji emoji-id="{EMOJI_STATUS_INACTIVE}">🔴</tg-emoji>'
         last_telem_info = ""
         if self.latest_telemetry:
@@ -419,50 +366,8 @@ class MonitoringManager:
             f"ESP {html.escape(str(pc_state.esp_status))}</i>"
         )
 
-    @staticmethod
-    def _format_active_app_label(telemetry) -> tuple[str, bool]:
-        active_app_raw = telemetry.get("active_application")
-        active_title = telemetry.get("active_window_title")
-        telegram_clients = ("telegram", "ayugram", "kotatogram", "64gram", "unigram")
-        is_telegram_app = any(client in str(active_app_raw).lower() for client in telegram_clients)
-        if not active_app_raw:
-            return "Рабочий стол", is_telegram_app
-        if is_telegram_app and active_title:
-            import re
-
-            clean = active_title.strip()
-            if "@" in clean or re.match(r"^\(\d+\)", clean):
-                clean = re.sub(r"^\(\d+\)\s*", "", clean)
-                clean = re.sub(r"\s+@\s+[^!]+!\s*\(\d+\)$", "", clean)
-                clean = re.sub(r"\s+@\s+[^!]+!$", "", clean)
-                raw_app_label = f"Telegram — {clean}" if clean else str(active_app_raw)
-            elif clean.lower() in ("telegram", "ayugram"):
-                raw_app_label = "Telegram"
-            else:
-                raw_app_label = str(active_app_raw)
-        else:
-            raw_app_label = str(active_app_raw)
-        if len(raw_app_label) > 80:
-            raw_app_label = raw_app_label[:77] + "..."
-        return html.escape(raw_app_label), is_telegram_app
-
-    @staticmethod
-    def _format_disk_lines(disks) -> list[str]:
-        disk_lines = []
-        for disk in disks[:12]:
-            if not isinstance(disk, dict):
-                continue
-            raw_drive = str(disk.get("drive") or "Диск")
-            if len(raw_drive) > 24:
-                raw_drive = raw_drive[:21] + "..."
-            disk_lines.append(
-                f" ├ [{html.escape(raw_drive)}] {format_number(disk.get('used_percent'), '%', 1)}"
-                f" · свободно {format_number(disk.get('free_gb'), ' ГБ', 1)}"
-            )
-        if disk_lines:
-            disk_lines[-1] = disk_lines[-1].replace(" ├", " └", 1)
-            return disk_lines
-        return [" └ Нет свежих данных"]
+    _format_active_app_label = staticmethod(format_active_app_label)
+    _format_disk_lines = staticmethod(format_disk_lines)
 
     def _build_telemetry_notes(self) -> str:
         telemetry_note = ""
@@ -489,49 +394,21 @@ class MonitoringManager:
             )
         return telemetry_note
 
-    @staticmethod
-    def _format_media_line(media_state) -> str:
-        if not (media_state and media_state.get("active") and media_state.get("title")):
-            return ""
-        raw_title = str(media_state.get("title") or "").strip()
-        raw_artist = str(media_state.get("artist") or "").strip()
-        raw_track = f"{raw_title} — {raw_artist}" if raw_artist else raw_title
-        if len(raw_track) > 65:
-            raw_track = raw_track[:62] + "..."
+    _format_media_line = staticmethod(format_media_line)
 
-        icons = media_state.get("ui_icons") or {}
-        play_eid = icons.get("tag_status_play") or EMOJI_PLAYER_PLAY
-        pause_eid = icons.get("tag_status_pause") or EMOJI_PLAYER_PAUSE
-        heart_eid = icons.get("tag_heart_liked") or EMOJI_PLAYER_HEART
-        if heart_eid == "5330276670303674347":
-            heart_eid = "5346267379007530615"
-        unliked_eid = icons.get("tag_heart_unliked") or ICONS.get("heart_unliked", "5346165399304055198")
-        if unliked_eid in ("5330276670303674347", "5346066056710498954", "5346025172916807121", "5348530607729190493"):
-            unliked_eid = "5346165399304055198"
-
-        status_symbol = (
-            f'<tg-emoji emoji-id="{html.escape(str(play_eid), quote=True)}">▶️</tg-emoji>'
-            if media_state.get("is_playing", False)
-            else f'<tg-emoji emoji-id="{html.escape(str(pause_eid), quote=True)}">⏸️</tg-emoji>'
-        )
-        liked_icon = (
-            f' <tg-emoji emoji-id="{html.escape(str(heart_eid), quote=True)}">❤️</tg-emoji>'
-            if media_state.get("is_liked", False)
-            else f' <tg-emoji emoji-id="{html.escape(str(unliked_eid), quote=True)}">💔</tg-emoji>'
-        )
-        return f" └ Музыка: {status_symbol} {html.escape(raw_track)}{liked_icon}\n"
-
-    def dashboard_text(self, media_state=None):
+    def dashboard_text(self, media_state: Any = None) -> str:
         """Build the full dashboard from the nested schema emitted by agent.py."""
         pc_state = self.mqtt.health.evaluate_pc_state(telemetry_age=self.telemetry_age())
         if pc_state.state in ("UNREACHABLE", "SHUTDOWN_OBSERVED"):
             return self._format_offline_dashboard(pc_state)
 
         telemetry = self.latest_telemetry or {}
-        cpu = telemetry.get("cpu") if isinstance(telemetry.get("cpu"), dict) else {}
-        gpu = telemetry.get("gpu") if isinstance(telemetry.get("gpu"), dict) else {}
-        memory = telemetry.get("memory") if isinstance(telemetry.get("memory"), dict) else {}
-        disks = telemetry.get("disks") if isinstance(telemetry.get("disks"), list) else []
+        raw_cpu, raw_gpu = telemetry.get("cpu"), telemetry.get("gpu")
+        raw_mem, raw_disks = telemetry.get("memory"), telemetry.get("disks")
+        cpu: dict[str, Any] = raw_cpu if isinstance(raw_cpu, dict) else {}
+        gpu: dict[str, Any] = raw_gpu if isinstance(raw_gpu, dict) else {}
+        memory: dict[str, Any] = raw_mem if isinstance(raw_mem, dict) else {}
+        disks: list[Any] = raw_disks if isinstance(raw_disks, list) else []
 
         status_icon, session_duration = self._session_lines(telemetry)
         active_application, is_telegram_app = self._format_active_app_label(telemetry)
@@ -555,7 +432,7 @@ class MonitoringManager:
             gpu_parts.append(format_number(gpu.get("power_w"), " Вт", 1))
         ram_text = (
             f"{format_number(memory.get('used_percent'), '%', 1)} · "
-            f"{_format_memory_gib(memory, 'used')} / {_format_memory_gib(memory, 'total')}"
+            f"{format_memory_gib(memory, 'used')} / {format_memory_gib(memory, 'total')}"
         )
 
         dur_str = f"  ({session_duration})" if session_duration and session_duration != "н/д" else ""

@@ -8,6 +8,7 @@ import threading
 import time
 import uuid
 from datetime import datetime, timedelta
+from typing import Any
 
 from vds_bot.action_helpers import (
     LED_WHITE_PRESETS,
@@ -27,8 +28,8 @@ from vds_bot.pending_activity import (
     register_pending_activity,
 )
 from vds_bot.power_flow import PowerFlowStage
-from vds_bot.telegram_ui import ICONS
 from vds_bot.tz import MOSCOW
+from vds_bot.ui_icons import ICONS
 
 LOG = logging.getLogger("pc-control-bot.routers.monitoring")
 _CHART_INIT_LOCK = threading.Lock()
@@ -43,7 +44,7 @@ _CHART_PERIODS = {
 }
 
 
-def _get_chart_render_state(app):
+def _get_chart_render_state(app: Any) -> tuple[Any, dict[int, dict[str, Any]]]:
     lock = getattr(app, "_chart_render_lock", None)
     slots = getattr(app, "_chart_render_slots", None)
     if isinstance(slots, dict) and isinstance(lock, _LOCK_TYPES):
@@ -59,7 +60,7 @@ def _get_chart_render_state(app):
         return lock, slots
 
 
-def _handle_main_menu(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_main_menu(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     with get_app_state_lock(app):
         app.shutdown.awaiting_time_chat_id = None
         app.console_state.active_chat_id = None
@@ -82,7 +83,7 @@ def _handle_main_menu(app, data: str, chat_id: int, message_id: int, callback_id
     return True
 
 
-def _handle_settings_menu(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_settings_menu(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     app.ui.answer_callback(callback_id)
     with get_app_state_lock(app):
         navigate_card(app, "settings_menu", chat_id=chat_id, message_id=message_id)
@@ -93,7 +94,7 @@ def _handle_settings_menu(app, data: str, chat_id: int, message_id: int, callbac
     return True
 
 
-def _handle_monitoring_menu(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_monitoring_menu(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     with get_app_state_lock(app):
         navigate_card(app, "monitoring_menu", chat_id=chat_id, message_id=message_id)
     app.ui.answer_callback(callback_id)
@@ -106,7 +107,7 @@ def _handle_monitoring_menu(app, data: str, chat_id: int, message_id: int, callb
     return True
 
 
-def _handle_menu_activity(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_menu_activity(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     if getattr(app.mqtt, "desktop_status", None) != "online":
         app.ui.answer_callback(callback_id, "Desktop-агент не в сети.", alert=True)
         app.ui.send_message(
@@ -154,7 +155,7 @@ def _handle_menu_activity(app, data: str, chat_id: int, message_id: int, callbac
     return True
 
 
-def _handle_screenshot(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_screenshot(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     if getattr(app.mqtt, "desktop_status", None) != "online":
         app.ui.answer_callback(callback_id, "Desktop-агент недоступен — скриншот сделать нельзя.", alert=True)
         return True
@@ -180,7 +181,7 @@ def _handle_screenshot(app, data: str, chat_id: int, message_id: int, callback_i
     return True
 
 
-def _handle_history_menu(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_history_menu(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     with get_app_state_lock(app):
         navigate_card(app, "history_menu", chat_id=chat_id, message_id=message_id)
     app.ui.answer_callback(callback_id)
@@ -190,7 +191,7 @@ def _handle_history_menu(app, data: str, chat_id: int, message_id: int, callback
     return True
 
 
-def _run_chart_worker(app, chat_id: int, chart_lock, slot: dict, worker_token: object) -> None:
+def _run_chart_worker(app: Any, chat_id: int, chart_lock: Any, slot: dict[str, Any], worker_token: object) -> None:
     try:
         while True:
             with chart_lock:
@@ -249,7 +250,7 @@ def _run_chart_worker(app, chat_id: int, chart_lock, slot: dict, worker_token: o
                 slot["worker"] = None
 
 
-def _handle_history_chart(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_history_chart(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     period = data.split(":", 1)[1]
     if period not in _CHART_PERIODS:
         app.ui.answer_callback(callback_id, "Неизвестный период", alert=True)
@@ -291,7 +292,7 @@ def _handle_history_chart(app, data: str, chat_id: int, message_id: int, callbac
     return True
 
 
-def _handle_telemetry_now(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_telemetry_now(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     if getattr(app.mqtt, "desktop_status", None) != "online":
         app.ui.answer_callback(callback_id, "Desktop-агент пока недоступен — свежую телеметрию получить нельзя.", alert=True)
         return True
@@ -314,7 +315,7 @@ def _handle_telemetry_now(app, data: str, chat_id: int, message_id: int, callbac
     return True
 
 
-def _handle_led_menu(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_led_menu(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     with get_app_state_lock(app):
         navigate_card(app, "led_menu", chat_id=chat_id, message_id=message_id)
     app.ui.answer_callback(callback_id)
@@ -331,7 +332,7 @@ def _handle_led_menu(app, data: str, chat_id: int, message_id: int, callback_id:
     return True
 
 
-def _handle_led_palette(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_led_palette(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     with get_app_state_lock(app):
         navigate_card(app, "led_palette", chat_id=chat_id, message_id=message_id)
     app.ui.answer_callback(callback_id)
@@ -356,7 +357,36 @@ def _handle_led_palette(app, data: str, chat_id: int, message_id: int, callback_
     return True
 
 
-def _handle_led_action(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_led_brightness(app: Any, level_str: str, callback_id: str) -> bool:
+    try:
+        level_int = max(0, min(255, int(level_str.strip())))
+    except (TypeError, ValueError):
+        app.ui.answer_callback(callback_id, "Некорректная яркость", alert=True)
+        return True
+    if app.mqtt.publish_esp_action("LED_BRIGHTNESS", value=str(level_int)):
+        app.user_led_brightness = level_int
+        if hasattr(app, "save_state"):
+            app.save_state()
+        app.ui.answer_callback(callback_id, f"🔆 Яркость: {led_brightness_percent(level_int)}%")
+    else:
+        app.ui.answer_callback(callback_id, "❌ Не удалось изменить яркость: сбой MQTT", alert=True)
+    return True
+
+
+def _handle_led_preset(app: Any, preset_id: str, callback_id: str) -> bool:
+    if preset_id not in LED_WHITE_PRESETS:
+        app.ui.answer_callback(callback_id, "Неизвестный пресет", alert=True)
+        return True
+    applied = apply_led_preset(app, preset_id)
+    if applied:
+        rgb, name, _cmd_id = applied
+        app.ui.answer_callback(callback_id, f"#{preset_id}: {name} ({rgb})")
+    else:
+        app.ui.answer_callback(callback_id, "❌ Не удалось применить пресет: сбой MQTT", alert=True)
+    return True
+
+
+def _handle_led_action(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     if getattr(app.mqtt, "esp_status", None) != "online":
         app.ui.answer_callback(callback_id, "❌ Модуль управления кулером (ESP8266) не в сети!", alert=True)
         return True
@@ -371,36 +401,10 @@ def _handle_led_action(app, data: str, chat_id: int, message_id: int, callback_i
         else:
             app.ui.answer_callback(callback_id, fail_toast, alert=True)
         return True
-
     if action.startswith("bright:"):
-        level_str = action.split(":", 1)[1].strip()
-        try:
-            level_int = int(level_str)
-        except (TypeError, ValueError):
-            app.ui.answer_callback(callback_id, "Некорректная яркость", alert=True)
-            return True
-        level_int = max(0, min(255, level_int))
-        if app.mqtt.publish_esp_action("LED_BRIGHTNESS", value=str(level_int)):
-            app.user_led_brightness = level_int
-            if hasattr(app, "save_state"):
-                app.save_state()
-            app.ui.answer_callback(callback_id, f"🔆 Яркость: {led_brightness_percent(level_int)}%")
-        else:
-            app.ui.answer_callback(callback_id, "❌ Не удалось изменить яркость: сбой MQTT", alert=True)
-        return True
-
+        return _handle_led_brightness(app, action.split(":", 1)[1], callback_id)
     if action.startswith("preset:"):
-        preset_id = action.split(":", 1)[1]
-        if preset_id not in LED_WHITE_PRESETS:
-            app.ui.answer_callback(callback_id, "Неизвестный пресет", alert=True)
-            return True
-        applied = apply_led_preset(app, preset_id)
-        if applied:
-            rgb, name, _cmd_id = applied
-            app.ui.answer_callback(callback_id, f"#{preset_id}: {name} ({rgb})")
-        else:
-            app.ui.answer_callback(callback_id, "❌ Не удалось применить пресет: сбой MQTT", alert=True)
-        return True
+        return _handle_led_preset(app, action.split(":", 1)[1], callback_id)
 
     app.ui.answer_callback(callback_id, "Неизвестное действие подсветки", alert=True)
     return True
@@ -419,7 +423,7 @@ _EXACT_HANDLERS = {
 }
 
 
-def route_monitoring_callback(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def route_monitoring_callback(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     """Handle monitoring, dashboard, telemetry, screenshot, sound, and LED callbacks. Returns True if handled, False otherwise."""
     handler = _EXACT_HANDLERS.get(data)
     if handler is not None:

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from .ui_icons import (
     EMOJI_BTN_APPS,
@@ -19,13 +20,13 @@ LOG = logging.getLogger("pc-control-bot.ui_markups")
 
 class UiMarkupsMixin:
     @staticmethod
-    def back_button(target="menu"):
-        btn = {"text": "Назад", "callback_data": target}
+    def back_button(target: str = "menu") -> list[dict[str, Any]]:
+        btn: dict[str, Any] = {"text": "Назад", "callback_data": target}
         if ICONS.get("back"):
             btn["icon_custom_emoji_id"] = ICONS.get("back")
         return [btn]
 
-    def main_menu_markup(self, pc_state=None, session=None, system_status=None):
+    def main_menu_markup(self, pc_state: Any = None, session: str | None = None, system_status: str | None = None) -> dict[str, Any]:
         state_val = ""
         sess_val = ""
         sys_val = ""
@@ -65,7 +66,7 @@ class UiMarkupsMixin:
 
         return {"inline_keyboard": buttons}
 
-    def settings_menu_markup(self):
+    def settings_menu_markup(self) -> dict[str, Any]:
         return {
             "inline_keyboard": [
                 [
@@ -87,7 +88,7 @@ class UiMarkupsMixin:
             ]
         }
 
-    def led_menu_markup(self):
+    def led_menu_markup(self) -> dict[str, Any]:
         return {
             "inline_keyboard": [
                 [
@@ -110,7 +111,7 @@ class UiMarkupsMixin:
             ]
         }
 
-    def led_palette_markup(self):
+    def led_palette_markup(self) -> dict[str, Any]:
         return {
             "inline_keyboard": [
                 [
@@ -137,7 +138,7 @@ class UiMarkupsMixin:
             ]
         }
 
-    def sound_menu_markup(self):
+    def sound_menu_markup(self) -> dict[str, Any]:
         return {
             "inline_keyboard": [
                 [{"text": "Вкл / Выкл звук", "style": "primary", "icon_custom_emoji_id": ICONS.get("sound"), "callback_data": "volume:toggle"}],
@@ -153,93 +154,67 @@ class UiMarkupsMixin:
             ]
         }
 
-    def power_menu_markup(self, pc_state=None, session=None, system_status=None, stealth_active: bool = False):
+    @staticmethod
+    def _icon_btn(text: str, style: str, callback_data: str, icon_key: str) -> dict[str, Any]:
+        btn: dict[str, Any] = {"text": text, "style": style, "callback_data": callback_data}
+        icon = ICONS.get(icon_key)
+        if icon:
+            btn["icon_custom_emoji_id"] = icon
+        return btn
+
+    def power_menu_markup(self, pc_state: Any = None, session: str | None = None, system_status: str | None = None, stealth_active: bool = False) -> dict[str, Any]:
         state_val = ""
         sess_val = ""
         sys_val = ""
-
         if pc_state is not None:
             raw_state = getattr(pc_state, "state", pc_state)
             state_val = getattr(raw_state, "value", str(raw_state))
             sess_val = getattr(pc_state, "session_status", "")
             sys_val = getattr(pc_state, "system_status", "")
-
-        if session is not None:
-            sess_val = session
-        if system_status is not None:
-            sys_val = system_status
+        sess_val = session if session is not None else sess_val
+        sys_val = system_status if system_status is not None else sys_val
 
         is_pc_on = (
             sess_val in ("unlocked", "locked", "login_screen")
             or state_val in ("READY", "DEGRADED", "LOCKED", "BOOTING")
             or sys_val == "online"
         )
-
         if not is_pc_on:
             rows = [[{"text": "Включить ПК", "style": "success", "callback_data": "power_on"}]]
             if state_val == "UNREACHABLE":
-                emerg_btn = {"text": "Аварийное выключение (ESP)", "style": "danger", "callback_data": "emergency_power_off"}
-                power_icon = ICONS.get("power")
-                if power_icon:
-                    emerg_btn["icon_custom_emoji_id"] = power_icon
-                rows.append([emerg_btn])
+                rows.append([self._icon_btn("Аварийное выключение (ESP)", "danger", "emergency_power_off", "power")])
             rows.append(self.back_button("menu"))
             return {"inline_keyboard": rows}
 
-        # PC is ON: 1 main power button, 1 adaptive lock button
-        if sess_val == "unlocked":
-            lock_btn = {"text": "Заблокировать Windows", "style": "danger", "callback_data": "lock_windows"}
-        else:
-            lock_btn = {"text": "Разблокировать Windows", "style": "success", "callback_data": "unlock_windows_manual"}
-        lock_icon = ICONS.get("lock")
-        if lock_icon:
-            lock_btn["icon_custom_emoji_id"] = lock_icon
-
-        shutdown_btn = {"text": "Выключить ПК", "style": "danger", "callback_data": "shutdown_pc"}
-        power_icon = ICONS.get("power")
-        if power_icon:
-            shutdown_btn["icon_custom_emoji_id"] = power_icon
-
-        screen_btn = {"text": "Выключить экран", "style": "primary", "callback_data": "toggle_screen"}
-        screen_icon = ICONS.get("screen")
-        if screen_icon:
-            screen_btn["icon_custom_emoji_id"] = screen_icon
-
-        reboot_btn = {"text": "Перезагрузить", "style": "primary", "callback_data": "reboot_pc"}
-        refresh_icon = ICONS.get("refresh")
-        if refresh_icon:
-            reboot_btn["icon_custom_emoji_id"] = refresh_icon
-
+        lock_btn = (
+            self._icon_btn("Заблокировать Windows", "danger", "lock_windows", "lock")
+            if sess_val == "unlocked"
+            else self._icon_btn("Разблокировать Windows", "success", "unlock_windows_manual", "lock")
+        )
+        stealth_btn = (
+            {"text": "Выйти из скрытности", "style": "danger", "callback_data": "stealth_off"}
+            if stealth_active
+            else {"text": "Скрытность (Blackout)", "style": "primary", "callback_data": "stealth_on"}
+        )
         rows = [
-            [shutdown_btn],
+            [self._icon_btn("Выключить ПК", "danger", "shutdown_pc", "power")],
             [lock_btn],
             [
-                screen_btn,
+                self._icon_btn("Выключить экран", "primary", "toggle_screen", "screen"),
                 {"text": "Свернуть окна", "style": "primary", "callback_data": "minimize_windows"},
             ],
-            [
-                (
-                    {"text": "Выйти из скрытности", "style": "danger", "callback_data": "stealth_off"}
-                    if stealth_active
-                    else {"text": "Скрытность (Blackout)", "style": "primary", "callback_data": "stealth_on"}
-                ),
-            ],
+            [stealth_btn],
             [
                 {"text": "Сон", "style": "primary", "callback_data": "sleep_pc"},
-                reboot_btn,
+                self._icon_btn("Перезагрузить", "primary", "reboot_pc", "refresh"),
             ],
         ]
-
         if state_val in ("BOOTING", "DEGRADED") and sys_val != "online":
-            emerg_btn = {"text": "Аварийное выключение (ESP)", "style": "danger", "callback_data": "emergency_power_off"}
-            if power_icon:
-                emerg_btn["icon_custom_emoji_id"] = power_icon
-            rows.append([emerg_btn])
-
+            rows.append([self._icon_btn("Аварийное выключение (ESP)", "danger", "emergency_power_off", "power")])
         rows.append(self.back_button("menu"))
         return {"inline_keyboard": rows}
 
-    def stealth_menu_markup(self, active: bool = False):
+    def stealth_menu_markup(self, active: bool = False) -> dict[str, Any]:
         if active:
             toggle_btn = {"text": "Выйти из скрытности", "style": "danger", "callback_data": "stealth_off"}
         else:
@@ -251,7 +226,7 @@ class UiMarkupsMixin:
             ]
         }
 
-    def shutdown_menu_markup(self, scheduled_ts=None):
+    def shutdown_menu_markup(self, scheduled_ts: float | None = None) -> dict[str, Any]:
         rows = [
             [{"text": "Выключить сейчас", "style": "danger", "callback_data": "shutdown_now"}],
             [
@@ -266,7 +241,7 @@ class UiMarkupsMixin:
         rows.append(self.back_button("power_menu"))
         return {"inline_keyboard": rows}
 
-    def reboot_unlock_confirmation_markup(self):
+    def reboot_unlock_confirmation_markup(self) -> dict[str, Any]:
         vpn_buttons = self.workspace_vpn_choice_markup(prefix="reboot_unlock")["inline_keyboard"][0]
         return {"inline_keyboard": [
             vpn_buttons,
@@ -275,7 +250,7 @@ class UiMarkupsMixin:
             self.back_button("reboot_pc"),
         ]}
 
-    def startup_options_markup(self, *, power_on):
+    def startup_options_markup(self, *, power_on: bool) -> dict[str, Any]:
         prefix = "power_start" if power_on else "unlock_start"
         rows = self.workspace_vpn_choice_markup(prefix=prefix)["inline_keyboard"]
         rows[1:1] = [
@@ -286,7 +261,7 @@ class UiMarkupsMixin:
         ]
         return {"inline_keyboard": rows}
 
-    def apps_menu_markup(self):
+    def apps_menu_markup(self) -> dict[str, Any]:
         return {
             "inline_keyboard": [
                 [
@@ -321,7 +296,7 @@ class UiMarkupsMixin:
             ]
         }
 
-    def game_choice_markup(self, prefix="flow_game"):
+    def game_choice_markup(self, prefix: str = "flow_game") -> dict[str, Any]:
         cross_icon = ICONS.get("cross")
         cancel_cb = "flow_unlock_no" if prefix == "flow_game" else "menu"
         return {
@@ -373,7 +348,7 @@ class UiMarkupsMixin:
             ]
         }
 
-    def game_vpn_choice_markup(self, game_key, prefix="flow_game_vpn"):
+    def game_vpn_choice_markup(self, game_key: str, prefix: str = "flow_game_vpn") -> dict[str, Any]:
         happ_label = "Happ (VPN)"
         incy_label = "INCY (VPN)"
         happ_icon = ICONS.get("app_happ") or ICONS.get("network")
@@ -407,7 +382,7 @@ class UiMarkupsMixin:
             ]
         }
 
-    def workspace_vpn_choice_markup(self, active_vpn="incy", prefix="workspace_vpn"):
+    def workspace_vpn_choice_markup(self, active_vpn: str = "incy", prefix: str = "workspace_vpn") -> dict[str, Any]:
         happ_label = "Happ (VPN)"
         incy_label = "INCY (VPN)"
         happ_icon = ICONS.get("app_happ") or ICONS.get("network")
@@ -434,7 +409,7 @@ class UiMarkupsMixin:
             ]
         }
 
-    def monitoring_menu_markup(self):
+    def monitoring_menu_markup(self) -> dict[str, Any]:
         return {
             "inline_keyboard": [
                 [{"text": "Обновить состояние", "style": "primary", "icon_custom_emoji_id": ICONS.get("refresh"), "callback_data": "telemetry_now"}],
@@ -445,7 +420,7 @@ class UiMarkupsMixin:
             ]
         }
 
-    def history_menu_markup(self):
+    def history_menu_markup(self) -> dict[str, Any]:
         return {
             "inline_keyboard": [
                 [
@@ -461,7 +436,7 @@ class UiMarkupsMixin:
             ]
         }
 
-    def console_menu_markup(self, target="desktop", shell="powershell"):
+    def console_menu_markup(self, target: str | None = "desktop", shell: str | None = "powershell") -> dict[str, Any]:
         shell_btn_text = "Shell: PowerShell" if (shell or "").lower() == "powershell" else "Shell: CMD"
         target_btn_text = "Цель: Desktop" if (target or "").lower() == "desktop" else "Цель: SYSTEM"
         close_btn = {"text": "Закрыть консоль", "callback_data": "console_close"}

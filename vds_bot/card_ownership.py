@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CardLease:
     """Snapshot of the active Telegram card ownership at async-dispatch time."""
 
@@ -18,7 +18,7 @@ class CardLease:
     revision: int
 
 
-@dataclass
+@dataclass(slots=True)
 class CardOwnership:
     """Single source of truth for the active Telegram card's chat, message_id, view, and revision."""
 

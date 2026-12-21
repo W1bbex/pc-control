@@ -4,6 +4,7 @@ import logging
 import math
 import threading
 import time
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -13,7 +14,7 @@ LOG = logging.getLogger("pc-control-bot.health_engine")
 PC_LIFECYCLE_COMPONENTS = ("windows_system", "windows_session", "windows_desktop", "telemetry")
 
 
-def parse_ts(ts):
+def parse_ts(ts: Any) -> float | None:
     """Safely convert an incoming timestamp to a finite float or None."""
     if ts is None or isinstance(ts, bool):
         return None
@@ -33,7 +34,7 @@ class PCState:
     UNREACHABLE = "UNREACHABLE"
 
 
-@dataclass
+@dataclass(slots=True)
 class PCStateInfo:
     state: str
     label: str
@@ -47,15 +48,16 @@ class PCStateInfo:
 
 
 class ComponentState:
-    def __init__(self, name, stale_threshold=120.0):
+    def __init__(self, name: str, stale_threshold: float = 120.0) -> None:
         self.name = name
         self.status = "unknown"
-        self.boot_id = None
+        self.boot_id: str | None = None
         self.last_ts = 0.0
         self.local_updated_at = 0.0
         self.stale_threshold = stale_threshold
+        self._last_future_skew = False
 
-    def _normalize_ts(self, ts, now: float, is_retained: bool, log) -> float | None:
+    def _normalize_ts(self, ts: Any, now: float, is_retained: bool, log: Callable[..., Any]) -> float | None:
         parsed_ts = parse_ts(ts)
         if ts is not None and parsed_ts is None:
             log(logging.WARNING, "Invalid non-numeric ts received for %s: %r", self.name, ts)
@@ -80,7 +82,7 @@ class ComponentState:
             return "stale", False
         return status, False
 
-    def update(self, status, boot_id=None, ts=None, is_retained=False, *, log=LOG.log):
+    def update(self, status: Any, boot_id: str | None = None, ts: Any = None, is_retained: bool = False, *, log: Callable[..., Any] = LOG.log) -> bool:
         now = time.time()
         status = status or "unknown"
         if boot_id is not None:
@@ -104,7 +106,7 @@ class ComponentState:
         self.local_updated_at = now
         return True
 
-    def check_stale(self):
+    def check_stale(self) -> bool:
         if self.status in ("online", "unlocked", "locked", "fresh", "login_screen"):
             if time.time() - self.local_updated_at > self.stale_threshold:
                 self.status = "stale"
@@ -115,7 +117,7 @@ class ComponentState:
 class HealthEngine:
     _log_records: list[tuple[Any, ...]] | None
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._lock = threading.RLock()
         self._log_records = None
         self.components = {
@@ -134,9 +136,9 @@ class HealthEngine:
         self.graceful_shutdown_reason = ""
 
     @contextmanager
-    def transaction(self):
+    def transaction(self) -> Iterator[None]:
         """Group health changes and emit their diagnostics after releasing the lock."""
-        records = None
+        records: list[tuple[Any, ...]] | None = None
         try:
             with self._lock:
                 if self._log_records is None:
@@ -145,22 +147,22 @@ class HealthEngine:
                     yield
                 finally:
                     if records is not None:
-                        self._log_records: list[tuple[Any, ...]] | None = None
+                        self._log_records = None
         finally:
             if records:
                 for record in records:
                     LOG.log(*record)
 
-    def _record_log(self, *record):
+    def _record_log(self, *record: Any) -> None:
         if self._log_records is not None:
             self._log_records.append(record)
 
-    def update(self, component, status, boot_id=None, ts=None, is_retained=False):
+    def update(self, component: str, status: Any, boot_id: str | None = None, ts: Any = None, is_retained: bool = False) -> bool:
         with self.transaction():
             return self._update(component, status, boot_id, ts, is_retained)
 
     @staticmethod
-    def _resolve_lifecycle_event(comp, old_boot_id, boot_id, parsed_ts, is_retained) -> tuple[float, bool]:
+    def _resolve_lifecycle_event(comp: ComponentState, old_boot_id: str | None, boot_id: str | None, parsed_ts: float | None, is_retained: bool) -> tuple[float, bool]:
         msg_ts = (
             parsed_ts
             if (parsed_ts is not None and parsed_ts > 0)
@@ -172,7 +174,7 @@ class HealthEngine:
         )
         return msg_ts, reboot_detected
 
-    def _is_pre_shutdown_heartbeat(self, component, msg_ts: float) -> bool:
+    def _is_pre_shutdown_heartbeat(self, component: str, msg_ts: float) -> bool:
         if self.graceful_shutdown_at > 0 and msg_ts <= self.graceful_shutdown_at:
             self._record_log(
                 logging.INFO,
@@ -191,7 +193,7 @@ class HealthEngine:
             return True
         return False
 
-    def _update(self, component, status, boot_id, ts, is_retained):
+    def _update(self, component: str, status: Any, boot_id: str | None, ts: Any, is_retained: bool) -> bool:
         if component not in self.components:
             return False
         comp = self.components[component]
@@ -226,29 +228,29 @@ class HealthEngine:
                 self.clear_graceful_shutdown()
         return accepted
 
-    def get_status(self, component):
+    def get_status(self, component: str) -> str:
         with self._lock:
             return self.components[component].status if component in self.components else "unknown"
 
-    def get_statuses(self):
+    def get_statuses(self) -> dict[str, str]:
         with self._lock:
             return {name: comp.status for name, comp in self.components.items()}
 
-    def set_shutdown_observed(self, ttl=3600.0, now=None):
+    def set_shutdown_observed(self, ttl: float = 3600.0, now: float | None = None) -> None:
         ts = time.time() if now is None else float(now)
         with self.transaction():
             self.shutdown_observed_at = ts
             self.shutdown_observed_until = ts + ttl
             self._record_log(logging.INFO, "Shutdown observed until %s", self.shutdown_observed_until)
 
-    def clear_shutdown_observed(self):
+    def clear_shutdown_observed(self) -> None:
         with self.transaction():
             if self.shutdown_observed_until > 0.0:
                 self.shutdown_observed_until = 0.0
                 self.shutdown_observed_at = 0.0
                 self._record_log(logging.INFO, "Clearing shutdown observed state")
 
-    def _can_apply_graceful_shutdown(self, comp, name: str, *, boot_id, parsed_ts, is_retained: bool) -> bool:
+    def _can_apply_graceful_shutdown(self, comp: ComponentState, name: str, *, boot_id: str | None, parsed_ts: float | None, is_retained: bool) -> bool:
         comp_active = comp.status in ("online", "unlocked", "locked", "fresh")
         if is_retained and comp_active:
             self._record_log(logging.INFO, "Ignoring retained graceful_shutdown for active %s", name)
@@ -261,28 +263,31 @@ class HealthEngine:
             return False
         return True
 
+    @staticmethod
+    def _normalize_graceful_shutdown_ts(ts: Any, parsed_ts: float | None, now: float) -> float:
+        if ts is None:
+            return now
+        if parsed_ts is None:
+            LOG.warning("Ignoring non-numeric graceful_shutdown ts=%r; using local time", ts)
+            return now
+        if parsed_ts <= 0:
+            LOG.debug("Pre-NTP graceful_shutdown ts=%.2f mapped to local time %.2f", parsed_ts, now)
+            return now
+        return parsed_ts
+
     def set_graceful_shutdown(
         self,
-        ts=None,
-        ttl=2592000.0,
-        reason="windows_shutdown",
+        ts: Any = None,
+        ttl: float = 2592000.0,
+        reason: str = "windows_shutdown",
         *,
-        component=None,
-        boot_id=None,
-        is_retained=False,
+        component: str | None = None,
+        boot_id: str | None = None,
+        is_retained: bool = False,
     ) -> bool:
         now = time.time()
         parsed_ts = parse_ts(ts) if ts is not None else None
-        if ts is None:
-            now_ts = now
-        elif parsed_ts is None:
-            LOG.warning("Ignoring non-numeric graceful_shutdown ts=%r; using local time", ts)
-            now_ts = now
-        elif parsed_ts <= 0:
-            LOG.debug("Pre-NTP graceful_shutdown ts=%.2f mapped to local time %.2f", parsed_ts, now)
-            now_ts = now
-        else:
-            now_ts = parsed_ts
+        now_ts = self._normalize_graceful_shutdown_ts(ts, parsed_ts, now)
 
         with self.transaction():
             check_components = [component] if component and component in self.components else ["windows_system", "windows_desktop"]
@@ -309,7 +314,7 @@ class HealthEngine:
             self._record_log(logging.INFO, "Graceful shutdown recorded at %.2f (reason=%s)", now_ts, reason)
             return True
 
-    def clear_graceful_shutdown(self):
+    def clear_graceful_shutdown(self) -> None:
         with self.transaction():
             if self.graceful_shutdown_until > 0.0:
                 self.graceful_shutdown_until = 0.0
@@ -317,7 +322,7 @@ class HealthEngine:
                 self.graceful_shutdown_reason = ""
                 self._record_log(logging.INFO, "Clearing graceful shutdown state")
 
-    def check_all_stale(self):
+    def check_all_stale(self) -> list[str]:
         with self._lock:
             changed = []
             for name, comp in self.components.items():
@@ -325,16 +330,16 @@ class HealthEngine:
                     changed.append(name)
             return changed
 
-    def set_all_unknown(self, exclude=None):
-        exclude = exclude or []
+    def set_all_unknown(self, exclude: Iterable[str] | None = None) -> None:
+        exclude_set = set(exclude or ())
         with self.transaction():
             for name, comp in self.components.items():
-                if name not in exclude:
+                if name not in exclude_set:
                     comp.status = "unknown"
             # When broker drops, shutdown_observed is also unprovable
             self.clear_shutdown_observed()
 
-    def evaluate_pc_state(self, telemetry_age=None, now=None) -> PCStateInfo:
+    def evaluate_pc_state(self, telemetry_age: float | None = None, now: float | None = None) -> PCStateInfo:
         with self.transaction():
             return self._evaluate_pc_state(telemetry_age, now)
 
@@ -416,7 +421,7 @@ class HealthEngine:
             telemetry_age, sys_status, desk_status, sess_status, esp_status,
         )
 
-    def _evaluate_pc_state(self, telemetry_age, now) -> PCStateInfo:
+    def _evaluate_pc_state(self, telemetry_age: float | None, now: float | None) -> PCStateInfo:
         now = time.time() if now is None else float(now)
         mqtt_status = self.get_status("mqtt_broker")
         sys_status = self.get_status("windows_system")

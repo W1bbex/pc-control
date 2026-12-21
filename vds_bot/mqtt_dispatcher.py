@@ -6,11 +6,11 @@ Processes incoming telemetry, screenshot frames, action ACKs, and hardware event
 
 from __future__ import annotations
 
-import json
 import logging
 import threading
 import time
 from datetime import datetime
+from typing import Any
 
 from .antigravity_ack import (
     handle_antigravity_ack,
@@ -20,9 +20,24 @@ from .antigravity_ack import (
 from .auto_led import is_pc_online_for_auto_led, sync_auto_led
 from .bot_state import get_app_state_lock
 from .card_ownership import is_card_owner, pop_card_lease, send_card_guarded
-from .config import get_env
+from .config import get_allowed_user_id
+from .mqtt_event_helpers import (
+    WORKSPACE_PROGRESS_LABELS as _WORKSPACE_PROGRESS_LABELS,
+)
+from .mqtt_event_helpers import (
+    handle_activity_response_event as _handle_activity_response_impl,
+)
+from .mqtt_event_helpers import (
+    handle_stealth_exit_event as _handle_stealth_exit_impl,
+)
+from .mqtt_event_helpers import (
+    is_legacy_telemetry_screen_active as _is_legacy_telemetry_screen_active,
+)
+from .mqtt_event_helpers import (
+    resolve_workspace_step_id,
+    unpack_screenshot_payload,
+)
 from .mqtt_notifications import (
-    format_activity_error_card,
     format_codex_diagnostic_text,
     format_console_command_timeout_text,
     format_force_off_ack_card,
@@ -31,94 +46,24 @@ from .mqtt_notifications import (
     format_shutdown_ack_accepted_text,
     format_shutdown_ack_rejected_text,
     format_shutdown_command_timeout_text,
-    format_stealth_exit_messages,
 )
-from .pending_activity import consume_pending_activity
 from .power_transitions import is_stale_graceful_shutdown, parse_graceful_shutdown_ts
 from .telegram_delivery import get_delivery
 from .tz import MOSCOW
 
 LOG = logging.getLogger("pc-control-bot.mqtt_dispatcher")
-ALLOWED_USER_ID = int(get_env("TELEGRAM_ALLOWED_USER_ID") or 0)
 
 
-def unpack_screenshot_payload(payload):
-    """
-    Unpacks binary screenshot payload sent by agent.py:
-    [4 bytes big-endian header length] + [JSON header string] + [JPEG image binary data]
-    """
-    if not isinstance(payload, bytes) or len(payload) < 4:
-        raise ValueError("Payload too short for screenshot header length")
-    header_len = int.from_bytes(payload[:4], "big")
-    if len(payload) < 4 + header_len:
-        raise ValueError("Payload truncated inside screenshot JSON header")
-    header_json = payload[4 : 4 + header_len].decode("utf-8", errors="replace")
-    header_data = json.loads(header_json)
-    if not isinstance(header_data, dict):
-        raise ValueError("Screenshot header must be a JSON object")
-    jpeg_bytes = payload[4 + header_len :]
-    return header_data, jpeg_bytes
-
-
-_STEP_KEYWORDS = (
-    (("telegram", "ayugram"), "telegram"),
-    (("music", "музыка"), "yandex_music"),
-    (("dolphin",), "dolphin"),
-    (("chrome",), "chrome"),
-    (("happ",), "happ_vpn"),
-    (("incy",), "incy_vpn"),
-    (("antigravity",), "antigravity"),
-    (("chatgpt", "gpt"), "chatgpt"),
-    (("gta5", "gta 5"), "game_gta5"),
-    (("roblox",), "game_roblox"),
-    (("gtasa", "gta sa", "san andreas"), "game_gtasa"),
-    (("minecraft", "tlauncher", "майн"), "game_minecraft"),
-    (("warcraft", "war3", "frozen throne"), "game_warcraft3"),
-)
-
-_WORKSPACE_PROGRESS_LABELS = {
-    "verified": "✅",
-    "already_running_verified": "✅",
-    "ready": "✅",
-    "vpn_connected": "✅",
-    "connecting": "⏳ Подключение VPN...",
-    "starting": "⏳ Запуск...",
-    "skipped_optional": "⚠️ Пропущено",
-    "failed": "❌",
-}
-
-
-def resolve_workspace_step_id(step_id, app_name):
-    """Resolve workspace step identifier from explicit step_id or human-readable app label."""
-    if step_id or not app_name:
-        return step_id
-    normalized = str(app_name).lower()
-    for keywords, mapped_id in _STEP_KEYWORDS:
-        if any(keyword in normalized for keyword in keywords):
-            return mapped_id
-    return step_id
-
-
-def _is_legacy_telemetry_screen_active(app, target, view_info) -> bool:
-    current_view = getattr(app, "current_menu_view", None)
-    current_nav_gen = getattr(app, "_menu_nav_gen", 0)
-    active_menu_mid = getattr(app, "active_main_menu_message_id", None)
-    _req_chat_id_tmp, req_msg_id_tmp = target if isinstance(target, tuple) else (target, None)
-    if isinstance(view_info, tuple):
-        expected_nav_gen, expected_view = view_info
-    else:
-        expected_nav_gen, expected_view = view_info, None
-    return (
-        (expected_view is None or current_view == expected_view)
-        and (expected_nav_gen is None or current_nav_gen == expected_nav_gen)
-        and (active_menu_mid is None or req_msg_id_tmp is None or active_menu_mid == req_msg_id_tmp)
-    )
+def __getattr__(name: str) -> Any:
+    if name == "ALLOWED_USER_ID":
+        return get_allowed_user_id()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class MqttDispatcher:
     """Service routing incoming MQTT events to application components."""
 
-    def __init__(self, app):
+    def __init__(self, app: Any) -> None:
         self.app = app
         self._event_handlers = {
             "system_status": self._handle_status_event,
@@ -134,18 +79,20 @@ class MqttDispatcher:
             "stealth_exit": self._handle_stealth_exit,
         }
 
-    def on_mqtt_event_with_delivery(self, event_type, data):
+    def on_mqtt_event_with_delivery(self, event_type: str, data: Any) -> None:
         with self.app.ui.delivery.event_context():
             self.on_mqtt_event(event_type, data)
 
-    def on_mqtt_event(self, event_type, data):
+    def on_mqtt_event(self, event_type: str, data: Any) -> None:
         handler = self._event_handlers.get(event_type)
         if handler is None:
             return
-        target_user = getattr(self.app, "allowed_user_id", ALLOWED_USER_ID)
+        override = globals().get("ALLOWED_USER_ID")
+        fallback_user = override if override is not None else get_allowed_user_id()
+        target_user = getattr(self.app, "allowed_user_id", fallback_user)
         handler(event_type, data, target_user)
 
-    def _sync_esp_lock_state(self, esp_status, esp_pbtn_locked) -> None:
+    def _sync_esp_lock_state(self, esp_status: Any, esp_pbtn_locked: Any) -> None:
         app = self.app
         pbtn = getattr(app, "physical_btn", None)
         if pbtn is None or esp_status != "online" or not isinstance(esp_pbtn_locked, bool):
@@ -157,7 +104,7 @@ class MqttDispatcher:
         if lock_changed and hasattr(app, "save_state"):
             app.save_state()
 
-    def _handle_status_event(self, event_type, data, target_user):
+    def _handle_status_event(self, event_type: str, data: Any, target_user: int) -> None:
         app = self.app
         session = data.get("session") or data.get("system_session")
         if session == "unlocked":
@@ -189,7 +136,7 @@ class MqttDispatcher:
             detail=f"sys={sys_status}, desk={desk_status}, sess={session}",
         )
 
-    def _handle_graceful_shutdown(self, _event_type, data, _target_user):
+    def _handle_graceful_shutdown(self, _event_type: str, data: Any, _target_user: int) -> None:
         app = self.app
         if isinstance(data, dict) and bool(data.get("_retained")):
             LOG.debug("Ignoring retained graceful_shutdown event: %s", data)
@@ -216,10 +163,10 @@ class MqttDispatcher:
 
         sync_auto_led(app, False, force_off=True, source="Auto-LED", detail="graceful_shutdown")
 
-    def _handle_physical_input(self, _event_type, data, target_user):
+    def _handle_physical_input(self, _event_type: str, data: Any, target_user: int) -> None:
         self.app.physical_btn.handle_event(data, target_user)
 
-    def _maybe_trigger_telemetry_stealth_exit(self, data, prev_telemetry, prev_received_at) -> None:
+    def _maybe_trigger_telemetry_stealth_exit(self, data: Any, prev_telemetry: Any, prev_received_at: float) -> None:
         app = self.app
         has_desktop_stealth = (
             isinstance(data, dict)
@@ -237,7 +184,7 @@ class MqttDispatcher:
             if time.time() - getattr(app, "last_stealth_exit_ts", 0.0) > 5.0:
                 self.on_stealth_exit({"reason": "telemetry_diff"})
 
-    def _handle_telemetry_event(self, _event_type, data, _target_user):
+    def _handle_telemetry_event(self, _event_type: str, data: Any, _target_user: int) -> None:
         app = self.app
         prev_telemetry = getattr(app.monitoring, "latest_telemetry", None)
         prev_received_at = getattr(app.monitoring, "latest_received_at", 0.0)
@@ -251,7 +198,7 @@ class MqttDispatcher:
     def _submit_screenshot_upload(self, target_chat_id: int, jpeg_bytes: bytes, caption: str) -> None:
         app = self.app
 
-        def _send_photo_worker(cid, img_bytes, cap):
+        def _send_photo_worker(cid: int, img_bytes: bytes, cap: str) -> None:
             try:
                 if not app.ui.send_photo(cid, img_bytes, caption=cap, filename="pc-screenshot.jpg"):
                     app.ui.send_message(cid, "❌ Telegram не принял изображение. Попробуй ещё раз.")
@@ -265,7 +212,7 @@ class MqttDispatcher:
         else:
             threading.Thread(target=_send_photo_worker, args=(target_chat_id, jpeg_bytes, caption), daemon=True).start()
 
-    def _handle_screenshot_image(self, _event_type, data, target_user):
+    def _handle_screenshot_image(self, _event_type: str, data: Any, target_user: int) -> None:
         app = self.app
         try:
             header_data, jpeg_bytes = unpack_screenshot_payload(data)
@@ -288,7 +235,7 @@ class MqttDispatcher:
             LOG.exception("Failed to unpack screenshot binary payload")
             app.ui.send_message(target_user, "❌ Ошибка парсинга скриншота от desktop-агента.")
 
-    def _notify_timed_out_ag_and_force_off(self, pending_ag, pending_fo, target_user, *, ag_lease=None):
+    def _notify_timed_out_ag_and_force_off(self, pending_ag: Any, pending_fo: Any, target_user: int, *, ag_lease: Any = None) -> None:
         app = self.app
         notify_antigravity_timeout(app, pending_ag, target_user, ag_lease=ag_lease)
         if pending_fo and isinstance(pending_fo, dict):
@@ -300,7 +247,7 @@ class MqttDispatcher:
                 message_id=pending_fo.get("message_id"),
             )
 
-    def _pop_timed_out_entries_locked(self, cmd_id):
+    def _pop_timed_out_entries_locked(self, cmd_id: Any) -> tuple[Any, Any, Any, bool, Any, Any]:
         app = self.app
         pending_screenshot = app.pending.screenshots.pop(cmd_id, None)
         app.pending.telemetry_cmd_ids.pop(cmd_id, None)
@@ -313,7 +260,7 @@ class MqttDispatcher:
         pending_console = app.console_state.pending_cmds.pop(cmd_id, None)
         return pending_screenshot, pending_ag, ag_lease, ag_timeout_allowed, pending_fo, pending_console
 
-    def _notify_subsystem_timeouts(self, cmd_id, target_user) -> None:
+    def _notify_subsystem_timeouts(self, cmd_id: Any, target_user: int) -> None:
         app = self.app
         if hasattr(app.power_flow, "handle_unlock_timeout"):
             app.power_flow.handle_unlock_timeout(cmd_id, target_user)
@@ -327,7 +274,7 @@ class MqttDispatcher:
             app.physical_btn.pending_command_id = None
             app.ui.send_message(target_user, "❌ Таймаут ожидания ответа от ESP.")
 
-    def _handle_command_timeout(self, _event_type, data, target_user):
+    def _handle_command_timeout(self, _event_type: str, data: Any, target_user: int) -> None:
         app = self.app
         cmd_id = data.get("id")
         if data.get("action") == "diagnose_codex_launch":
@@ -349,7 +296,7 @@ class MqttDispatcher:
             text = format_console_command_timeout_text(pending_console["command"], pending_console["target"])
             app.ui.send_message(pending_console["chat_id"], text)
 
-    def _handle_ack_event(self, _event_type, data, target_user):
+    def _handle_ack_event(self, _event_type: str, data: Any, target_user: int) -> None:
         app = self.app
         LOG.debug("MQTT ACK received: %s", data)
         cmd_id = data.get("id")
@@ -382,10 +329,10 @@ class MqttDispatcher:
             self._handle_telemetry_ack(cmd_id, result, ack_data, target_user)
             self._handle_antigravity_ack(cmd_id, result, ack_data)
 
-    def _handle_codex_diagnostic_ack(self, ack_data, target_user):
+    def _handle_codex_diagnostic_ack(self, ack_data: dict[str, Any], target_user: int) -> None:
         self.app.ui.send_message(target_user, format_codex_diagnostic_text(ack_data))
 
-    def _handle_console_ack(self, cmd_id, data):
+    def _handle_console_ack(self, cmd_id: Any, data: Any) -> None:
         app = self.app
         with get_app_state_lock(app):
             pending_cmd = app.console_state.pending_cmds.pop(cmd_id, None)
@@ -406,7 +353,7 @@ class MqttDispatcher:
         else:
             app.console.handle_console_ack(pending_cmd, data)
 
-    def _handle_shutdown_ack(self, cmd_id, result, target_user, ack_data=None):
+    def _handle_shutdown_ack(self, cmd_id: Any, result: Any, target_user: int, ack_data: Any = None) -> None:
         app = self.app
         pending_shutdown = app.shutdown.pending_cmd_id
         if not (cmd_id and pending_shutdown and cmd_id == pending_shutdown):
@@ -423,13 +370,13 @@ class MqttDispatcher:
             )
             app.scheduler.clear_pending_shutdown()
 
-    def _wake_vpn_waiters(self):
+    def _wake_vpn_waiters(self) -> None:
         for attr in ("vpn_ready_event", "happ_ready_event"):
             event = getattr(self.app, attr, None)
             if event:
                 event.set()
 
-    def _handle_workspace_ack(self, cmd_id, result, ack_data):
+    def _handle_workspace_ack(self, cmd_id: Any, result: Any, ack_data: dict[str, Any]) -> None:
         app = self.app
         active_ws_cmd = getattr(app, "active_workspace_cmd_id", None)
         if not (active_ws_cmd and cmd_id == active_ws_cmd):
@@ -464,7 +411,7 @@ class MqttDispatcher:
         app.workspace_execution_data = ack_data
         app.workspace_executed_event.set()
 
-    def _handle_telemetry_ack(self, cmd_id, result, ack_data, target_user):
+    def _handle_telemetry_ack(self, cmd_id: Any, result: Any, ack_data: Any, target_user: int) -> None:
         app = self.app
         with get_app_state_lock(app):
             target = app.pending.telemetry_cmd_ids.pop(cmd_id, None)
@@ -493,13 +440,13 @@ class MqttDispatcher:
                     message_id=req_msg_id,
                 )
 
-    def _store_antigravity_id_hashes(self, ack_data):
+    def _store_antigravity_id_hashes(self, ack_data: dict[str, Any]) -> None:
         store_antigravity_id_hashes(self.app, ack_data)
 
-    def _handle_antigravity_ack(self, cmd_id, result, ack_data):
+    def _handle_antigravity_ack(self, cmd_id: Any, result: Any, ack_data: Any) -> None:
         handle_antigravity_ack(self.app, cmd_id, result, ack_data)
 
-    def _handle_force_off_ack(self, cmd_id, result, target_user):
+    def _handle_force_off_ack(self, cmd_id: Any, result: Any, target_user: int) -> None:
         app = self.app
         if not cmd_id or result == "progress":
             return
@@ -518,87 +465,21 @@ class MqttDispatcher:
         text, markup = format_force_off_ack_card(result, app.ui.templates.back_button)
         app.ui.send_message(fo_chat, text, reply_markup=markup, message_id=fo_msg)
 
-    def _handle_media_status(self, _event_type, data, _target_user):
+    def _handle_media_status(self, _event_type: str, data: Any, _target_user: int) -> None:
         app = self.app
         app.player_state.latest_media = data
         app.player.handle_media_status_event(data)
         app.player.update_dashboard_on_media(data)
 
-    def _handle_activity_response(self, _event_type, data, _target_user):
+    def _handle_activity_response(self, _event_type: str, data: Any, _target_user: int) -> None:
         self.handle_activity_response_event(data)
 
-    def _handle_stealth_exit(self, _event_type, data, _target_user):
+    def _handle_stealth_exit(self, _event_type: str, data: Any, _target_user: int) -> None:
         self.on_stealth_exit(data)
 
-    def on_stealth_exit(self, data=None):
-        """
-        Handles local stealth mode exit event (triggered via hotkey Win+W+1, 5x Esc, or watchdog).
-        Updates telemetry cache, updates the stale card's button from 'Выйти' to 'Включить',
-        and sends a push notification to Telegram.
-        """
-        app = self.app
-        LOG.info("Handling stealth_exit event: %s", data)
-        app.last_stealth_exit_ts = time.time()
-        if app.monitoring.latest_telemetry:
-            app.monitoring.latest_telemetry["stealth_mode"] = False
+    def on_stealth_exit(self, data: Any = None) -> None:
+        """Handle local stealth mode exit event and notify Telegram."""
+        _handle_stealth_exit_impl(self.app, data)
 
-        card = getattr(app, "active_stealth_card", None)
-        app.active_stealth_card = None
-        reason = (data or {}).get("reason", "local_hotkey")
-        alert_header, active_card_text, standalone_text = format_stealth_exit_messages(reason)
-
-        if card and isinstance(card, (tuple, list)) and len(card) == 2:
-            chat_id, msg_id = card
-            try:
-                app.ui.send_message(
-                    chat_id,
-                    active_card_text,
-                    reply_markup=app.ui.templates.stealth_menu_markup(active=False),
-                    message_id=msg_id,
-                )
-            except Exception as err:
-                LOG.warning("Failed editing active stealth card %s: %s", msg_id, err)
-            try:
-                app.ui.send_message(app.allowed_user_id, alert_header)
-            except Exception as err:
-                LOG.warning("Failed sending stealth exit alert: %s", err)
-            return
-
-        try:
-            app.ui.send_message(app.allowed_user_id, standalone_text, reply_markup=app.ui.templates.stealth_menu_markup(active=False))
-        except Exception as err:
-            LOG.warning("Failed sending stealth exit notification: %s", err)
-
-    def handle_activity_response_event(self, data):
-        if not isinstance(data, dict):
-            return
-        app = self.app
-        req = data.get("req")
-        if not isinstance(req, dict):
-            req = {}
-        raw_req_id = req.get("id")
-        resp_req_id = str(raw_req_id).strip() if raw_req_id is not None else ""
-
-        with get_app_state_lock(app):
-            entry = consume_pending_activity(app, resp_req_id)
-            lease = pop_card_lease(app, entry.req_id) if (entry is not None and entry.req_id) else None
-            if entry is None or (lease is not None and not is_card_owner(app, lease)):
-                return
-
-        date_str = str(req.get("val") or datetime.now(MOSCOW).strftime("%Y-%m-%d"))
-        app_lock = get_app_state_lock(app)
-        error = data.get("error")
-        if error:
-            text, markup = format_activity_error_card(date_str, error, app.ui.templates.back_button)
-        else:
-            text = app.ui.templates.activity_card_text(data.get("result", []), date_str)
-            markup = {"inline_keyboard": [app.ui.templates.back_button("menu")]}
-        send_card_guarded(
-            app,
-            entry.chat_id,
-            text,
-            lease=lease,
-            lock=app_lock,
-            reply_markup=markup,
-            message_id=entry.msg_id,
-        )
+    def handle_activity_response_event(self, data: Any) -> None:
+        _handle_activity_response_impl(self.app, data)

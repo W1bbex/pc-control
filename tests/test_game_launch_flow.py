@@ -5,7 +5,7 @@ import pytest
 from agent import PCControlAgent
 from vds_bot.bot import ALLOWED_USER_ID, PcControlBotApp
 from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
-from vds_bot.telegram_ui import TelegramBotApi
+from vds_bot.telegram_client import TelegramBotApi
 from vds_bot.workspace_runner import get_game_steps
 
 pytestmark = pytest.mark.windows

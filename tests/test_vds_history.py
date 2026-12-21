@@ -9,12 +9,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from vds_bot.history import TelemetryHistory
-from vds_bot.monitoring import (
-    MonitoringManager,
-    _format_memory_gib,
+from vds_bot.monitoring import MonitoringManager
+from vds_bot.monitoring_format import (
     format_duration,
     format_number,
 )
+from vds_bot.monitoring_format import format_memory_gib as _format_memory_gib
 
 
 def test_history_insert_sanitizes_non_finite_metrics_and_invalid_idle_seconds(tmp_path):

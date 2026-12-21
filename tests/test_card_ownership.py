@@ -205,7 +205,7 @@ def test_delivery_queue_guard_drops_stale_mqtt_card_edits_at_send_time():
     from vds_bot.card_ownership import navigate_card
     from vds_bot.routers.antigravity_router import route_antigravity_callback
     from vds_bot.routers.monitoring_router import route_monitoring_callback
-    from vds_bot.telegram_ui import TelegramBotApi
+    from vds_bot.telegram_client import TelegramBotApi
 
     ui = TelegramBotApi("test-token")
     ui.call_raw = MagicMock(return_value={"ok": True, "result": {"message_id": 50}})

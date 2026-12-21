@@ -10,8 +10,6 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 
-LOG = logging.getLogger("pc-control-bot.routers.command")
-
 from vds_bot.action_helpers import (
     apply_led_power,
     apply_led_preset,
@@ -25,8 +23,10 @@ from vds_bot.pending_activity import (
 )
 from vds_bot.tz import MOSCOW
 
+LOG = logging.getLogger("pc-control-bot.routers.command")
 
-def _handle_player_command(app, chat_id: int, incoming_msg_id=None) -> None:
+
+def _handle_player_command(app: Any, chat_id: int, incoming_msg_id: Any = None) -> None:
     if incoming_msg_id:
         try:
             app.ui.delete_message(chat_id, incoming_msg_id)
@@ -37,7 +37,7 @@ def _handle_player_command(app, chat_id: int, incoming_msg_id=None) -> None:
     app.mqtt.send_media_command("refresh")
 
 
-def _get_allowed_user_id(app) -> int:
+def _get_allowed_user_id(app: Any) -> int:
     val = getattr(app, "allowed_user_id", None)
     if val is not None:
         return int(val)
@@ -48,7 +48,7 @@ def _matches_cmd(cmd_head: str, aliases: tuple[str, ...], slash_name: str) -> bo
     return cmd_head in aliases or cmd_head.startswith(f"/{slash_name}@")
 
 
-def _handle_group_message(app, chat_id: int, from_id, text: str, message_id) -> None:
+def _handle_group_message(app: Any, chat_id: int, from_id: Any, text: str, message_id: Any) -> None:
     allowed_id = _get_allowed_user_id(app)
     if from_id != allowed_id:
         return
@@ -57,7 +57,7 @@ def _handle_group_message(app, chat_id: int, from_id, text: str, message_id) -> 
         _handle_player_command(app, chat_id, message_id)
 
 
-def _handle_main_menu(app, chat_id: int) -> None:
+def _handle_main_menu(app: Any, chat_id: int) -> None:
     with get_app_state_lock(app):
         app.shutdown.awaiting_time_chat_id = None
         app.console_state.active_chat_id = None
@@ -72,7 +72,7 @@ def _handle_main_menu(app, chat_id: int) -> None:
         app.save_state()
 
 
-def _handle_console_open(app, chat_id: int) -> None:
+def _handle_console_open(app: Any, chat_id: int) -> None:
     with get_app_state_lock(app):
         app.shutdown.awaiting_time_chat_id = None
         app.console_state.active_chat_id = chat_id
@@ -82,7 +82,7 @@ def _handle_console_open(app, chat_id: int) -> None:
     app.ui.send_message(chat_id, text_card, reply_markup=markup)
 
 
-def _handle_console_exit(app, chat_id: int) -> bool:
+def _handle_console_exit(app: Any, chat_id: int) -> bool:
     with get_app_state_lock(app):
         is_console_chat = app.console_state.active_chat_id == chat_id
         if is_console_chat:
@@ -98,7 +98,7 @@ def _handle_console_exit(app, chat_id: int) -> bool:
     return True
 
 
-def _handle_shell_command(app, chat_id: int, text: str, shell: str, usage_hint: str) -> None:
+def _handle_shell_command(app: Any, chat_id: int, text: str, shell: str, usage_hint: str) -> None:
     app.shutdown.awaiting_time_chat_id = None
     parts = text.split(None, 1)
     if len(parts) > 1 and parts[1].strip():
@@ -107,7 +107,7 @@ def _handle_shell_command(app, chat_id: int, text: str, shell: str, usage_hint: 
         app.ui.send_message(chat_id, usage_hint)
 
 
-def _handle_esc_command(app, chat_id: int, cmd_parts: list[str]) -> None:
+def _handle_esc_command(app: Any, chat_id: int, cmd_parts: list[str]) -> None:
     app.shutdown.awaiting_time_chat_id = None
     count = 1
     if len(cmd_parts) > 1:
@@ -126,7 +126,7 @@ def _handle_esc_command(app, chat_id: int, cmd_parts: list[str]) -> None:
     app.ui.send_message(chat_id, f"Отправлено нажатие <b>ESC</b> ({count}x) на ПК.")
 
 
-def _handle_stealth_command(app, chat_id: int, cmd_parts: list[str]) -> None:
+def _handle_stealth_command(app: Any, chat_id: int, cmd_parts: list[str]) -> None:
     app.shutdown.awaiting_time_chat_id = None
     subcmd = cmd_parts[1] if len(cmd_parts) > 1 else ""
     if subcmd in ("on", "1", "вкл", "включить"):
@@ -150,7 +150,7 @@ def _parse_schedule_time(time_text: str) -> datetime | None:
     return target + timedelta(days=1) if target <= now else target
 
 
-def _handle_shutdown_commands(app, chat_id: int, text: str, lower_text: str) -> bool:
+def _handle_shutdown_commands(app: Any, chat_id: int, text: str, lower_text: str) -> bool:
     time_text = text.strip()
     if app.shutdown.awaiting_time_chat_id == chat_id:
         lower_txt = time_text.lower()
@@ -188,7 +188,7 @@ def _handle_shutdown_commands(app, chat_id: int, text: str, lower_text: str) -> 
     return True
 
 
-def _handle_activity_command(app, chat_id: int) -> None:
+def _handle_activity_command(app: Any, chat_id: int) -> None:
     app.shutdown.awaiting_time_chat_id = None
     if getattr(app.mqtt, "desktop_status", None) != "online":
         app.ui.send_message(
@@ -223,7 +223,7 @@ def _handle_activity_command(app, chat_id: int) -> None:
         )
 
 
-def _handle_led_preset_command(app, chat_id: int, lower_text: str) -> None:
+def _handle_led_preset_command(app: Any, chat_id: int, lower_text: str) -> None:
     app.shutdown.awaiting_time_chat_id = None
     if getattr(app.mqtt, "esp_status", None) != "online":
         app.ui.send_message(chat_id, "❌ Модуль управления кулером (ESP8266) не в сети!")
@@ -238,7 +238,7 @@ def _handle_led_preset_command(app, chat_id: int, lower_text: str) -> None:
         app.ui.send_message(chat_id, "Не удалось применить оттенок подсветки. Проверь название или соединение MQTT.")
 
 
-def _handle_led_power_command(app, chat_id: int, enabled: bool) -> None:
+def _handle_led_power_command(app: Any, chat_id: int, enabled: bool) -> None:
     app.shutdown.awaiting_time_chat_id = None
     if getattr(app.mqtt, "esp_status", None) != "online":
         app.ui.send_message(chat_id, "❌ Модуль управления кулером (ESP8266) не в сети!")
@@ -264,7 +264,7 @@ _EXACT_COMMANDS: dict[str, Callable[[Any, int], None]] = {
 }
 
 
-def _dispatch_head_commands(app, chat_id: int, text: str, cmd_head: str, cmd_parts: list[str], message_id) -> bool:
+def _dispatch_head_commands(app: Any, chat_id: int, text: str, cmd_head: str, cmd_parts: list[str], message_id: Any) -> bool:
     if _matches_cmd(cmd_head, ("/cmd",), "cmd"):
         _handle_shell_command(app, chat_id, text, "cmd", "ℹ️ Использование: <code>/cmd &lt;команда&gt;</code>\nНапример: <code>/cmd dir C:\\</code>")
         return True
@@ -280,7 +280,7 @@ def _dispatch_head_commands(app, chat_id: int, text: str, cmd_head: str, cmd_par
     return False
 
 
-def _dispatch_secondary_commands(app, chat_id: int, lower_text: str, cmd_head: str, message_id) -> bool:
+def _dispatch_secondary_commands(app: Any, chat_id: int, lower_text: str, cmd_head: str, message_id: Any) -> bool:
     if _matches_cmd(cmd_head, ("/player", "плеер"), "player"):
         app.shutdown.awaiting_time_chat_id = None
         _handle_player_command(app, chat_id, message_id)
@@ -294,7 +294,7 @@ def _dispatch_secondary_commands(app, chat_id: int, lower_text: str, cmd_head: s
     return False
 
 
-def _route_private_message(app, chat_id: int, text: str, message_id) -> None:
+def _route_private_message(app: Any, chat_id: int, text: str, message_id: Any) -> None:
     from .antigravity_router import route_antigravity_command
 
     if route_antigravity_command(app, chat_id, text):
@@ -323,7 +323,7 @@ def _route_private_message(app, chat_id: int, text: str, message_id) -> None:
         app.console.execute_console_command(chat_id, text, target=app.console_state.target, shell=app.console_state.shell)
 
 
-def route_message(app, message: dict) -> None:
+def route_message(app: Any, message: dict[str, Any]) -> None:
     """Handle incoming Telegram text message or slash command."""
     chat = message.get("chat")
     if not isinstance(chat, dict):

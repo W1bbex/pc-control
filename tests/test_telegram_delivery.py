@@ -8,8 +8,8 @@ from scripts.deploy_vds import compute_manifest
 from vds_bot.bot import PcControlBotApp
 from vds_bot.mqtt_gateway import MqttGateway
 from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
+from vds_bot.telegram_client import TelegramBotApi
 from vds_bot.telegram_delivery import TelegramDelivery, send_message_with_callback
-from vds_bot.telegram_ui import TelegramBotApi
 
 
 def test_slow_telegram_does_not_delay_next_mqtt_ack():
@@ -344,7 +344,7 @@ def test_telegram_ui_prunes_dead_thread_sessions_and_masks_tokens():
 
 def test_telegram_ui_answer_callback_truncates_long_toast():
     """Verify TelegramBotApi.answer_callback truncates toast text exceeding 200 characters."""
-    from vds_bot.telegram_ui import TelegramBotApi
+    from vds_bot.telegram_client import TelegramBotApi
 
     bot_api = TelegramBotApi("fake_token")
     bot_api.call = MagicMock()
@@ -461,5 +461,80 @@ def test_telegram_ui_business_delete_uses_delete_business_messages():
             "deleteBusinessMessages",
             {"business_connection_id": "bc-xyz", "message_ids": [55]},
         )]
+    finally:
+        ui.close_sessions()
+
+
+def test_telegram_ui_media_document_caption_and_error_paths():
+    """Verify multipart, photo, document, caption edit, media edit, delete, and callback truncation."""
+    ui = TelegramBotApi("123:SECRET_TOKEN")
+    try:
+        # Empty delete arguments short-circuit
+        assert ui._delete_message(0, 10) is None
+        assert ui._delete_message(10, 0) is None
+
+        # Regular delete calls deleteMessage
+        calls = []
+        ui.call = lambda method, payload=None, timeout=25: calls.append((method, payload)) or {"ok": True}
+        ui._delete_message(123, 55)
+        assert calls[-1] == ("deleteMessage", {"chat_id": 123, "message_id": 55})
+
+        # _post_multipart: invalid JSON response
+        bad_json_resp = MagicMock(status_code=502)
+        bad_json_resp.json.side_effect = ValueError("not json")
+        ui._session_override = MagicMock()
+        ui._session_override.post.return_value = bad_json_resp
+        assert ui._post_multipart("sendPhoto", {"chat_id": 1}) is None
+
+        # _post_multipart: network exception
+        ui._session_override.post.side_effect = requests.RequestException("boom 123:SECRET_TOKEN")
+        assert ui._post_multipart("sendPhoto", {"chat_id": 1}, warn_on_error=True) is None
+
+        # _post_multipart: message is not modified -> success dict
+        not_mod_resp = MagicMock(status_code=400)
+        not_mod_resp.json.return_value = {"ok": False, "description": "Bad Request: message is not modified"}
+        ui._session_override.post.side_effect = None
+        ui._session_override.post.return_value = not_mod_resp
+        assert ui._post_multipart("editMessageMedia", {"chat_id": 1}, message_id=77) == {
+            "message_id": 77,
+            "not_modified": True,
+        }
+
+        # _post_multipart: ok response
+        ok_resp = MagicMock(status_code=200)
+        ok_resp.json.return_value = {"ok": True, "result": {"message_id": 88}}
+        ui._session_override.post.return_value = ok_resp
+        assert ui._send_photo(
+            1, "https://example.com/a.jpg", caption="cap",
+            reply_markup={"inline_keyboard": []}, business_connection_id="bc1",
+        ) == {"message_id": 88}
+        assert ui._send_photo(1, b"pngbytes", filename="cover.png") == {"message_id": 88}
+        assert ui._send_document(
+            1, "hello", filename="log.txt", caption="out",
+            reply_markup={"inline_keyboard": []}, business_connection_id="bc1",
+        ) == {"message_id": 88}
+        assert ui._edit_message_media(
+            1, 88, "https://example.com/b.jpg", caption="cap2",
+            reply_markup={"inline_keyboard": []}, business_connection_id="bc1",
+        ) == {"message_id": 88}
+        assert ui._edit_message_media(1, 88, b"img", filename="c.png") == {"message_id": 88}
+
+        # _edit_message_caption: ok, not modified, error
+        ui.call_raw = lambda *_a, **_kw: {"ok": True, "result": {"message_id": 88}}
+        assert ui._edit_message_caption(1, 88, "new", reply_markup={"inline_keyboard": []}, business_connection_id="bc1") == {"message_id": 88}
+        ui.call_raw = lambda *_a, **_kw: {"ok": False, "description": "message is not modified"}
+        assert ui._edit_message_caption(1, 88, "new") == {"message_id": 88, "not_modified": True}
+        ui.call_raw = lambda *_a, **_kw: {"ok": False, "description": "forbidden 123:SECRET_TOKEN"}
+        assert ui._edit_message_caption(1, 88, "new") is None
+
+        # answer_callback: empty id ignored, long text truncated to 200 chars
+        cb_calls = []
+        ui.call = lambda method, payload=None, timeout=25: cb_calls.append((method, payload))
+        ui.answer_callback("", text="ignored")
+        assert cb_calls == []
+        ui.answer_callback("cb-1", text="x" * 250, alert=True)
+        assert cb_calls[0][0] == "answerCallbackQuery"
+        assert len(cb_calls[0][1]["text"]) == 200
+        assert cb_calls[0][1]["show_alert"] is True
     finally:
         ui.close_sessions()

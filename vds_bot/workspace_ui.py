@@ -4,11 +4,12 @@
 from __future__ import annotations
 
 import html
+from typing import Any
 
 from .ui_icons import ICONS
 
 
-def format_workspace_step_line(step, status_str):
+def format_workspace_step_line(step: dict[str, Any], status_str: Any) -> str:
     app_emoji_id = step.get("emoji_id")
     fallback = step.get("fallback_emoji", "📱")
     if app_emoji_id:
@@ -38,14 +39,14 @@ def format_workspace_step_line(step, status_str):
     return f"{app_icon_tag}{safe_label} — {status_display}"
 
 
-def _nav_row():
+def _nav_row() -> list[dict[str, Any]]:
     return [
         {"text": "Скриншот", "style": "primary", "icon_custom_emoji_id": ICONS.get("screenshot"), "callback_data": "screenshot"},
         {"text": "Главное меню", "style": "primary", "icon_custom_emoji_id": ICONS.get("back"), "callback_data": "menu"},
     ]
 
 
-def build_setup_checklist_text(title, steps, app_statuses):
+def build_setup_checklist_text(title: Any, steps: list[dict[str, Any]], app_statuses: dict[str, Any] | None) -> str:
     lines = [
         format_workspace_step_line(step, (app_statuses or {}).get(step["id"], "⏳ В очереди"))
         for step in steps
@@ -54,7 +55,7 @@ def build_setup_checklist_text(title, steps, app_statuses):
     return f"<b>{safe_title}</b>\n\n" + "\n".join(lines)
 
 
-def build_setup_cancel_markup():
+def build_setup_cancel_markup() -> dict[str, Any]:
     cancel_btn = {"text": "Отменить запуск", "style": "danger", "callback_data": "flow_workspace_cancel"}
     cross_icon = ICONS.get("cross")
     if cross_icon:
@@ -62,7 +63,7 @@ def build_setup_cancel_markup():
     return {"inline_keyboard": [[cancel_btn]]}
 
 
-def build_setup_locked_card():
+def build_setup_locked_card() -> tuple[str, dict[str, Any]]:
     button = {"text": "Разблокировать Windows", "style": "primary", "callback_data": "unlock_windows_manual"}
     if ICONS.get("lock"):
         button["icon_custom_emoji_id"] = ICONS["lock"]
@@ -70,7 +71,7 @@ def build_setup_locked_card():
     return text, {"inline_keyboard": [[button]]}
 
 
-def build_setup_retry_markup(retry_label, retry_callback, include_screenshot=False, cancel_menu=False):
+def build_setup_retry_markup(retry_label: str, retry_callback: str, include_screenshot: bool = False, cancel_menu: bool = False) -> dict[str, Any]:
     rows = [
         [{"text": retry_label, "style": "primary", "icon_custom_emoji_id": ICONS.get("refresh"), "callback_data": retry_callback}],
     ]
@@ -83,7 +84,7 @@ def build_setup_retry_markup(retry_label, retry_callback, include_screenshot=Fal
     return {"inline_keyboard": rows}
 
 
-def build_minimize_failed_markup():
+def build_minimize_failed_markup() -> dict[str, Any]:
     return {
         "inline_keyboard": [
             [{"text": "Свернуть окна", "style": "primary", "icon_custom_emoji_id": ICONS.get("screen"), "callback_data": "minimize_windows"}],
@@ -92,7 +93,7 @@ def build_minimize_failed_markup():
     }
 
 
-def build_setup_success_markup(include_esc=False):
+def build_setup_success_markup(include_esc: bool = False) -> dict[str, Any]:
     rows = []
     if include_esc:
         rows.append([

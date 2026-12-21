@@ -19,7 +19,7 @@ _ORIG_ALLOWED_USER_ID = os.environ.get("TELEGRAM_ALLOWED_USER_ID")
 os.environ.setdefault("TELEGRAM_ALLOWED_USER_ID", "123456789")
 try:
     from vds_bot.bot import ALLOWED_USER_ID, PcControlBotApp
-    from vds_bot.telegram_ui import TelegramBotApi
+    from vds_bot.telegram_client import TelegramBotApi
 finally:
     if _ORIG_ALLOWED_USER_ID is None:
         os.environ.pop("TELEGRAM_ALLOWED_USER_ID", None)
@@ -559,7 +559,7 @@ def test_power_scheduler_escapes_console_timeout_html():
     PowerScheduler(app).scheduler_tick()
 
     app.ui.send_message.assert_called_once()
-    args, kwargs = app.ui.send_message.call_args
+    args, _kwargs = app.ui.send_message.call_args
     sent_text = args[1]
     assert "&lt;test&gt;" in sent_text
     assert "&amp;" in sent_text

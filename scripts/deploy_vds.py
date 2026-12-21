@@ -232,7 +232,7 @@ def run_preflight(remote_release_dir):
         f"import sys; sys.path.insert(0, {remote_release_dir!r}); "
         f"from core.command_auth import sign_command_payload; from core.premium_checker import PremiumChecker; "
         f"from vds_bot import action_helpers, bot, bot_state, health_engine, history, monitoring, "
-        f"mqtt_gateway, physical_button, physical_ui, power_flow, power_state, power_transitions, power_ui, power_unlock, telegram_ui, telegram_delivery, telegram_poller; "
+        f"mqtt_gateway, physical_button, physical_ui, power_flow, power_state, power_transitions, power_ui, power_unlock, telegram_client, telegram_delivery, telegram_poller; "
         f"from vds_bot.routers import antigravity_router, command_router, console_router, monitoring_router, "
         f"physical_router, player_router, power_router, workspace_router; "
         f"print('ALL_MODULES_IMPORTED_OK')\""

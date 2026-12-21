@@ -13,7 +13,7 @@ import html
 from collections.abc import Callable
 from typing import Any
 
-from .telegram_ui import ICONS
+from .ui_icons import ICONS
 
 
 def build_flow_btn(text: str, style: str, callback_data: str, icon: str | None = None) -> dict[str, Any]:
@@ -112,7 +112,7 @@ def get_unlock_failed_markup(reason: str) -> tuple[str, dict[str, Any]]:
     return text, markup
 
 
-def back_markup(back_button_fn, target: str = "menu") -> dict[str, Any]:
+def back_markup(back_button_fn: Callable[[str], Any], target: str = "menu") -> dict[str, Any]:
     return {"inline_keyboard": [back_button_fn(target)]}
 
 
@@ -138,14 +138,14 @@ def get_esp_send_failed_text() -> str:
     )
 
 
-def get_reboot_done_card(session: Any, back_button_fn) -> tuple[str, dict[str, Any]]:
+def get_reboot_done_card(session: Any, back_button_fn: Callable[[str], Any]) -> tuple[str, dict[str, Any]]:
     text = f"<b>ПК успешно перезагружен!</b>\n\nСостояние: {html.escape(str(session))}"
     lock_btn = build_flow_btn("Разблокировать Windows", "success", "unlock_windows_manual", ICONS.get("lock"))
     markup = {"inline_keyboard": [[lock_btn], back_button_fn("menu")]}
     return text, markup
 
 
-def get_reboot_failed_card(reason: str, back_button_fn) -> tuple[str, dict[str, Any]]:
+def get_reboot_failed_card(reason: str, back_button_fn: Callable[[str], Any]) -> tuple[str, dict[str, Any]]:
     safe_reason = html.escape(str(reason)[:300])
     text = (
         "<b>❌ Перезагрузка отклонена.</b>\n\n"
@@ -154,7 +154,7 @@ def get_reboot_failed_card(reason: str, back_button_fn) -> tuple[str, dict[str, 
     return text, back_markup(back_button_fn, "power_menu")
 
 
-def get_unlock_skipped_card(powering_on: bool, back_button_fn) -> tuple[str, dict[str, Any]]:
+def get_unlock_skipped_card(powering_on: bool, back_button_fn: Callable[[str], Any]) -> tuple[str, dict[str, Any]]:
     if powering_on:
         text = "<b>ПК запускается</b>\n\nРазблокировка Windows пропущена."
     else:
@@ -162,17 +162,17 @@ def get_unlock_skipped_card(powering_on: bool, back_button_fn) -> tuple[str, dic
     return text, back_markup(back_button_fn, "menu")
 
 
-def get_unlock_cancelled_card(back_button_fn) -> tuple[str, dict[str, Any]]:
+def get_unlock_cancelled_card(back_button_fn: Callable[[str], Any]) -> tuple[str, dict[str, Any]]:
     return "<b>Разблокировка отменена.</b>", back_markup(back_button_fn, "menu")
 
 
-def get_workspace_skipped_card(back_button_fn) -> tuple[str, dict[str, Any]]:
+def get_workspace_skipped_card(back_button_fn: Callable[[str], Any]) -> tuple[str, dict[str, Any]]:
     text = "<b>Windows готова к работе</b>\n\nЗапуск рабочего сетапа пропущен."
     return text, back_markup(back_button_fn, "menu")
 
 
 def get_setup_cancelled_card(
-    is_game: bool, back_button_fn, *, delivered: bool = True
+    is_game: bool, back_button_fn: Callable[[str], Any], *, delivered: bool = True
 ) -> tuple[str, dict[str, Any]]:
     if not delivered:
         text = (
@@ -184,7 +184,7 @@ def get_setup_cancelled_card(
     return text, back_markup(back_button_fn, "menu")
 
 
-def get_flow_timeout_card(is_reboot: bool, back_button_fn) -> tuple[str, dict[str, Any]]:
+def get_flow_timeout_card(is_reboot: bool, back_button_fn: Callable[[str], Any]) -> tuple[str, dict[str, Any]]:
     if is_reboot:
         text = "<b>Время ожидания перезагрузки истекло.</b>\n\nПК не вернулся в сеть в течение 5 минут."
     else:
@@ -205,7 +205,7 @@ def get_shutdown_schedule_confirm_card(target_text: str, candidate_ts: float) ->
     return f"<b>Подтверди выключение</b>\n\nПК будет выключен <b>{html.escape(target_text)}</b>.", markup
 
 
-def get_shutdown_timeout_card(acknowledged: bool, back_button_fn) -> tuple[str, dict[str, Any]]:
+def get_shutdown_timeout_card(acknowledged: bool, back_button_fn: Callable[[str], Any]) -> tuple[str, dict[str, Any]]:
     emerg_btn = build_flow_btn("Аварийное выключение (ESP)", "danger", "emergency_power_off", ICONS.get("power"))
     markup = {"inline_keyboard": [[emerg_btn], back_button_fn("power_menu")]}
     if acknowledged:
@@ -218,7 +218,7 @@ def get_shutdown_timeout_card(acknowledged: bool, back_button_fn) -> tuple[str, 
     return text, markup
 
 
-def get_ag_timeout_card(action_kind: str, has_message_id: bool, back_button_fn) -> tuple[str, dict[str, Any]]:
+def get_ag_timeout_card(action_kind: str, has_message_id: bool, back_button_fn: Callable[[str], Any]) -> tuple[str, dict[str, Any]]:
     action_name = {
         "list": "запрос списка профилей",
         "switch": "переключение профиля",
@@ -231,7 +231,7 @@ def get_ag_timeout_card(action_kind: str, has_message_id: bool, back_button_fn) 
     return text, back_markup(back_button_fn, back_target)
 
 
-def get_activity_timeout_card(back_button_fn) -> tuple[str, dict[str, Any]]:
+def get_activity_timeout_card(back_button_fn: Callable[[str], Any]) -> tuple[str, dict[str, Any]]:
     text = "⏱ <b>Desktop-агент не прислал статистику активности вовремя.</b>"
     return text, back_markup(back_button_fn, "menu")
 
@@ -334,7 +334,7 @@ def _icon_btn(text: str, style: str, callback_data: str, icon_id: str | None) ->
     return btn
 
 
-def reboot_menu_markup(back_button_fn: Callable[[str], list]) -> dict[str, Any]:
+def reboot_menu_markup(back_button_fn: Callable[[str], list[dict[str, Any]]]) -> dict[str, Any]:
     refresh = ICONS.get("refresh")
     return {
         "inline_keyboard": [
@@ -351,7 +351,7 @@ def launch_card_markup(
     target_label: str | None = None,
     show_emergency: bool = False,
 ) -> dict[str, Any]:
-    rows: list = []
+    rows: list[list[dict[str, Any]]] = []
     if target_mode is None and stage == "POWERING_ON":
         rows.append([_icon_btn("Разблок + Сетап", "success", "flow_unlock_and_workspace", ICONS.get("apps"))])
         rows.append([

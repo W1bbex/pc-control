@@ -121,12 +121,14 @@ def test_dashboard_renders_media_playback_when_active():
     assert f'├ Открыт: <tg-emoji emoji-id="{monitoring_mod.EMOJI_DEFAULT_APP}">🪟</tg-emoji> Visual Studio Code' in text
     assert "ZAN PREPORAN" in text
     assert "home4circus" in text
-    assert f'<tg-emoji emoji-id="{monitoring_mod.EMOJI_PLAYER_PLAY}">▶️</tg-emoji>' in text
-    assert f'<tg-emoji emoji-id="{monitoring_mod.EMOJI_PLAYER_HEART}">❤️</tg-emoji>' in text
+    from vds_bot import monitoring_format
+
+    assert f'<tg-emoji emoji-id="{monitoring_format.EMOJI_PLAYER_PLAY}">▶️</tg-emoji>' in text
+    assert f'<tg-emoji emoji-id="{monitoring_format.EMOJI_PLAYER_HEART}">❤️</tg-emoji>' in text
     assert (
-        f' └ Музыка: <tg-emoji emoji-id="{monitoring_mod.EMOJI_PLAYER_PLAY}">▶️</tg-emoji> '
+        f' └ Музыка: <tg-emoji emoji-id="{monitoring_format.EMOJI_PLAYER_PLAY}">▶️</tg-emoji> '
         f'ZAN PREPORAN — home4circus '
-        f'<tg-emoji emoji-id="{monitoring_mod.EMOJI_PLAYER_HEART}">❤️</tg-emoji>'
+        f'<tg-emoji emoji-id="{monitoring_format.EMOJI_PLAYER_HEART}">❤️</tg-emoji>'
     ) in text
 
 

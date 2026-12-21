@@ -578,7 +578,7 @@ def test_mqtt_gateway_publish_esp_action_allows_zero_value():
     gw.publish_esp_action("SET_BRIGHTNESS", 0)
 
     gw.publish.assert_called_once()
-    topic, payload = gw.publish.call_args[0]
+    _topic, payload = gw.publish.call_args[0]
     parts = payload.split("|")
     assert parts[0] == "SET_BRIGHTNESS"
     assert parts[-1] == "0"
@@ -654,7 +654,7 @@ def test_mqtt_gateway_qos1_no_conn_queued_preserves_pending_command():
     fake_client.publish.return_value = MagicMock(rc=mqtt_client.MQTT_ERR_NO_CONN, mid=77)
     gw.client = fake_client
 
-    with patch("vds_bot.mqtt_gateway.sign_command_payload", side_effect=lambda payload, topic=None: payload):
+    with patch("vds_bot.mqtt_protocol.sign_command_payload", side_effect=lambda payload, topic=None: payload):
         cmd_id = gw.publish_system_action("shutdown", command_id="sys-queued-1")
 
     assert cmd_id is None

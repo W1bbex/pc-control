@@ -1,7 +1,7 @@
 from unittest.mock import MagicMock
 
 from vds_bot.routers.workspace_router import route_workspace_callback
-from vds_bot.telegram_ui import TelegramBotApi
+from vds_bot.telegram_client import TelegramBotApi
 
 
 def test_codex_button_dispatches_existing_chatgpt_target():

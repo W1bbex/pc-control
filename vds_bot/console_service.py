@@ -9,19 +9,20 @@ from __future__ import annotations
 import html
 import logging
 import time
+from typing import Any
 
 from .bot_state import get_app_state_lock
 
 LOG = logging.getLogger("pc-control-bot.console")
 
 
-def _send_or_edit(ui, chat_id, text, message_id=None) -> None:
+def _send_or_edit(ui: Any, chat_id: int, text: str, message_id: int | None = None) -> None:
     res = ui.send_message(chat_id, text, message_id=message_id) if message_id else None
     if not res:
         ui.send_message(chat_id, text)
 
 
-def _build_console_header(cmd_text: str, target: str, shell: str, exit_code, elapsed: float) -> str:
+def _build_console_header(cmd_text: str, target: str, shell: str, exit_code: Any, elapsed: float) -> str:
     status_badge = "✅" if exit_code == 0 else f"❌ ({exit_code})"
     shell_badge = "PowerShell" if shell == "powershell" else "CMD"
     target_badge = "Desktop" if target == "desktop" else "SYSTEM"
@@ -33,7 +34,7 @@ def _build_console_header(cmd_text: str, target: str, shell: str, exit_code, ela
     )
 
 
-def _combine_console_output(ack_data: dict) -> str:
+def _combine_console_output(ack_data: dict[str, Any]) -> str:
     stdout = (ack_data.get("stdout") or "").strip()
     stderr = (ack_data.get("stderr") or "").strip()
     parts = [p for p in (stdout, f"--- STDERR ---\n{stderr}" if stdout and stderr else stderr) if p]
@@ -53,10 +54,10 @@ def _truncate_escaped_preview(full_output: str, header_len: int) -> str:
 class ConsoleService:
     """Service providing remote terminal execution and command acknowledgements."""
 
-    def __init__(self, app):
+    def __init__(self, app: Any) -> None:
         self.app = app
 
-    def _validate_console_request(self, chat_id, cmd_text, target, shell):
+    def _validate_console_request(self, chat_id: int, cmd_text: str | None, target: str | None, shell: str | None) -> tuple[str, str, str] | None:
         app = self.app
         if not cmd_text or not cmd_text.strip():
             app.ui.send_message(chat_id, "⚠️ Команда не может быть пустой.")
@@ -77,16 +78,16 @@ class ConsoleService:
             return None
         return cmd_text.strip(), resolved_target, resolved_shell
 
-    def _publish_console_action(self, target: str, action: str, args: dict, timeout_s: int, command_id: str | None = None):
+    def _publish_console_action(self, target: str, action: str, args: dict[str, Any], timeout_s: int, command_id: str | None = None) -> Any:
         mqtt = self.app.mqtt
-        kwargs = {"args": args, "timeout": timeout_s}
+        kwargs: dict[str, Any] = {"args": args, "timeout": timeout_s}
         if command_id is not None:
             kwargs["command_id"] = command_id
         if target == "system":
             return mqtt.publish_system_action(action, **kwargs)
         return mqtt.publish_desktop_action(action, **kwargs)
 
-    def execute_console_command(self, chat_id, cmd_text, target=None, shell=None):
+    def execute_console_command(self, chat_id: int, cmd_text: str | None, target: str | None = None, shell: str | None = None) -> None:
         validated = self._validate_console_request(chat_id, cmd_text, target, shell)
         if validated is None:
             return
@@ -138,7 +139,7 @@ class ConsoleService:
         if early_ack_data is not None:
             self.handle_console_ack(pending_info, early_ack_data)
 
-    def handle_console_ack(self, pending_cmd, data):
+    def handle_console_ack(self, pending_cmd: dict[str, Any], data: dict[str, Any]) -> None:
         app = self.app
         chat_id = pending_cmd["chat_id"]
         status_msg_id = pending_cmd.get("message_id")

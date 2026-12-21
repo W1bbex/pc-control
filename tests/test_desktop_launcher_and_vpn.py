@@ -17,7 +17,7 @@ from vds_bot.routers.antigravity_router import (
     route_antigravity_callback,
     route_antigravity_command,
 )
-from vds_bot.telegram_ui import TelegramBotApi
+from vds_bot.telegram_client import TelegramBotApi
 
 pytestmark = pytest.mark.windows
 

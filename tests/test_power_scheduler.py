@@ -5,7 +5,6 @@ import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-import vds_bot.bot as bot_mod
 from vds_bot.bot import PcControlBotApp
 from vds_bot.health_engine import HealthEngine, PCState
 from vds_bot.mqtt_gateway import TOPIC_ESP_COMMAND, TOPIC_SYSTEM_COMMAND, MqttGateway
@@ -289,7 +288,7 @@ def test_esp_reconnect_resyncs_cooler_led_on():
 
 
 def test_led_action_rejects_when_esp_offline(monkeypatch):
-    monkeypatch.setattr(bot_mod, "ALLOWED_USER_ID", 12345)
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USER_ID", str(12345))
     mqtt = MagicMock()
     mqtt.esp_status = "offline"
     app = PcControlBotApp.create_for_tests(ui=MagicMock(), mqtt=mqtt)
@@ -630,8 +629,8 @@ def test_scheduler_tick_notifies_user_when_stale_schedule_discarded():
 
 def test_dashboard_auto_refresh_aborts_if_screen_changes_before_delivery():
     """Verify a queued dashboard auto-refresh does not overwrite another menu inside TelegramDelivery."""
+    from vds_bot.telegram_client import TelegramBotApi
     from vds_bot.telegram_delivery import TelegramDelivery
-    from vds_bot.telegram_ui import TelegramBotApi
 
     ui = TelegramBotApi("dummy_token")
     ui.delivery = TelegramDelivery(workers=1)

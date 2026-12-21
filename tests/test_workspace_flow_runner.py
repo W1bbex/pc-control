@@ -6,8 +6,6 @@ import time
 
 import pytest
 
-import vds_bot.bot as bot_mod
-import vds_bot.power_flow as power_flow_mod
 from vds_bot.bot import PcControlBotApp
 from vds_bot.health_engine import HealthEngine
 from vds_bot.history import TelemetryHistory
@@ -15,7 +13,7 @@ from vds_bot.monitoring import MonitoringManager
 from vds_bot.mqtt_dispatcher import unpack_screenshot_payload
 from vds_bot.physical_button import PhysicalButtonManager
 from vds_bot.power_flow import PowerFlowManager, PowerFlowStage
-from vds_bot.telegram_ui import TelegramBotApi
+from vds_bot.telegram_client import TelegramBotApi
 
 
 class MockTelegramUi:
@@ -115,8 +113,8 @@ class MockMqttGateway:
 
 
 def test_workspace_setup_driven_by_progress_acks_and_minimize_all(tmp_path, monkeypatch):
-    monkeypatch.setattr(bot_mod, "ALLOWED_USER_ID", 12345)
-    monkeypatch.setattr(power_flow_mod, "FLOW_STATE_PATH", tmp_path / "flow_state.json")
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USER_ID", str(12345))
+    monkeypatch.setenv("FLOW_STATE_PATH", str(tmp_path / "flow_state.json"))
 
     ui = MockTelegramUi()
     mqtt = MockMqttGateway()
@@ -206,8 +204,8 @@ def test_workspace_setup_driven_by_progress_acks_and_minimize_all(tmp_path, monk
 
 
 def test_workspace_setup_cancellation_aborts_before_minimize_all(tmp_path, monkeypatch):
-    monkeypatch.setattr(bot_mod, "ALLOWED_USER_ID", 12345)
-    monkeypatch.setattr(power_flow_mod, "FLOW_STATE_PATH", tmp_path / "flow_state.json")
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USER_ID", str(12345))
+    monkeypatch.setenv("FLOW_STATE_PATH", str(tmp_path / "flow_state.json"))
 
     ui = MockTelegramUi()
     mqtt = MockMqttGateway()
@@ -255,7 +253,7 @@ def test_workspace_setup_cancellation_aborts_before_minimize_all(tmp_path, monke
 
 
 def test_bot_restart_during_unlock_updates_card_with_retry(tmp_path, monkeypatch):
-    monkeypatch.setattr(power_flow_mod, "FLOW_STATE_PATH", tmp_path / "flow_state.json")
+    monkeypatch.setenv("FLOW_STATE_PATH", str(tmp_path / "flow_state.json"))
 
     ui = MockTelegramUi()
     mqtt = MockMqttGateway()
@@ -306,8 +304,8 @@ def test_unpack_and_dispatch_binary_screenshot_payload():
 
 
 def test_workspace_minimize_all_failure_renders_retry_button(tmp_path, monkeypatch):
-    monkeypatch.setattr(bot_mod, "ALLOWED_USER_ID", 12345)
-    monkeypatch.setattr(power_flow_mod, "FLOW_STATE_PATH", tmp_path / "flow_state.json")
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USER_ID", str(12345))
+    monkeypatch.setenv("FLOW_STATE_PATH", str(tmp_path / "flow_state.json"))
 
     ui = MockTelegramUi()
     mqtt = MockMqttGateway()
@@ -356,7 +354,7 @@ def test_agent_get_idle_seconds_returns_int_or_none():
 
 
 def test_menu_navigation_edits_existing_message_and_ignores_not_modified(tmp_path, monkeypatch):
-    monkeypatch.setattr(bot_mod, "ALLOWED_USER_ID", 12345)
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USER_ID", str(12345))
 
     ui = MockTelegramUi()
     mqtt = MockMqttGateway()
@@ -402,8 +400,8 @@ def test_menu_navigation_edits_existing_message_and_ignores_not_modified(tmp_pat
 
 
 def test_telemetry_refresh_ack_edits_original_card(tmp_path, monkeypatch):
-    monkeypatch.setattr(bot_mod, "ALLOWED_USER_ID", 12345)
-    monkeypatch.setattr(power_flow_mod, "FLOW_STATE_PATH", tmp_path / "flow_state.json")
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USER_ID", str(12345))
+    monkeypatch.setenv("FLOW_STATE_PATH", str(tmp_path / "flow_state.json"))
 
     ui = MockTelegramUi()
     mqtt = MockMqttGateway()
@@ -452,8 +450,8 @@ def test_telemetry_history_operations_close_sqlite(tmp_path):
 
 
 def test_manual_unlock_alerts_when_pc_offline(tmp_path, monkeypatch):
-    monkeypatch.setattr(bot_mod, "ALLOWED_USER_ID", 12345)
-    monkeypatch.setattr(power_flow_mod, "FLOW_STATE_PATH", tmp_path / "flow_state.json")
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USER_ID", str(12345))
+    monkeypatch.setenv("FLOW_STATE_PATH", str(tmp_path / "flow_state.json"))
 
     ui = MockTelegramUi()
     mqtt = MockMqttGateway()
@@ -485,8 +483,8 @@ def test_manual_unlock_alerts_when_pc_offline(tmp_path, monkeypatch):
 
 
 def test_manual_unlock_online_locked_pc_updates_card_and_dispatches_unlock(tmp_path, monkeypatch):
-    monkeypatch.setattr(bot_mod, "ALLOWED_USER_ID", 12345)
-    monkeypatch.setattr(power_flow_mod, "FLOW_STATE_PATH", tmp_path / "flow_state.json")
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USER_ID", str(12345))
+    monkeypatch.setenv("FLOW_STATE_PATH", str(tmp_path / "flow_state.json"))
 
     ui = MockTelegramUi()
     mqtt = MockMqttGateway()

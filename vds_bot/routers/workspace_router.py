@@ -5,11 +5,12 @@ from __future__ import annotations
 
 import html
 import logging
+from typing import Any
 
 from vds_bot.bot_state import get_app_state_lock
 from vds_bot.card_ownership import navigate_card
 
-from ..workspace_runner import GAME_INFO
+from ..workspace_steps import GAME_INFO
 
 LOG = logging.getLogger("pc-control-bot.routers.workspace")
 
@@ -18,11 +19,11 @@ def _vpn_label(vpn: str) -> str:
     return "INCY" if vpn == "incy" else "Happ"
 
 
-def _set_selecting_mode(app, value: bool) -> None:
+def _set_selecting_mode(app: Any, value: bool) -> None:
     app.power_flow.selecting_mode = value
 
 
-def _start_direct_setup(app, chat_id: int, message_id: int, callback_id: str, *, prefix: str) -> str | None:
+def _start_direct_setup(app: Any, chat_id: int, message_id: int, callback_id: str, *, prefix: str) -> str | None:
     from vds_bot.power_flow import PowerFlowStage
 
     sys_status = getattr(app.mqtt, "system_status", None)
@@ -41,7 +42,7 @@ def _start_direct_setup(app, chat_id: int, message_id: int, callback_id: str, *,
 
 
 def _prompt_locked_screen(
-    app,
+    app: Any,
     chat_id: int,
     message_id: int,
     *,
@@ -49,7 +50,7 @@ def _prompt_locked_screen(
     icon_key: str,
     confirm_callback: str,
 ) -> None:
-    from vds_bot.telegram_ui import ICONS
+    from vds_bot.ui_icons import ICONS
 
     markup = {
         "inline_keyboard": [
@@ -74,7 +75,7 @@ def _prompt_locked_screen(
     app.ui.send_message(chat_id, "<b>Windows не разблокирована.</b>\n\nРазблокировать сейчас?", reply_markup=markup, message_id=message_id)
 
 
-def _handle_apps_menu(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_apps_menu(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     with get_app_state_lock(app):
         navigate_card(app, "apps_menu", chat_id=chat_id, message_id=message_id)
     app.ui.answer_callback(callback_id)
@@ -82,7 +83,7 @@ def _handle_apps_menu(app, data: str, chat_id: int, message_id: int, callback_id
     return True
 
 
-def _handle_press_esc(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_press_esc(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     cmd_id = app.mqtt.publish_desktop_action("press_esc", {"count": 1})
     if cmd_id:
         app.ui.answer_callback(callback_id, "Команда ESC отправлена.")
@@ -91,12 +92,12 @@ def _handle_press_esc(app, data: str, chat_id: int, message_id: int, callback_id
     return True
 
 
-def _handle_noop(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_noop(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     app.ui.answer_callback(callback_id)
     return True
 
 
-def _handle_power_game_menu(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_power_game_menu(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     with get_app_state_lock(app):
         navigate_card(app, "game_menu", chat_id=chat_id, message_id=message_id)
     app.ui.answer_callback(callback_id)
@@ -109,7 +110,7 @@ def _handle_power_game_menu(app, data: str, chat_id: int, message_id: int, callb
     return True
 
 
-def _handle_power_game_select(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_power_game_select(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     game = data.split(":", 1)[1]
     if game not in GAME_INFO:
         return False
@@ -124,7 +125,7 @@ def _handle_power_game_select(app, data: str, chat_id: int, message_id: int, cal
     return True
 
 
-def _handle_flow_unlock_and_workspace(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_flow_unlock_and_workspace(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     app.ui.answer_callback(callback_id)
     _set_selecting_mode(app, True)
     text = "<b>🌐 Выберите VPN для рабочего сетапа:</b>\n\nСетап и VPN запустятся автоматически сразу после разблокировки ПК."
@@ -133,7 +134,7 @@ def _handle_flow_unlock_and_workspace(app, data: str, chat_id: int, message_id: 
     return True
 
 
-def _handle_flow_workspace_vpn(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_flow_workspace_vpn(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     selected_vpn = data.split(":", 1)[1] if ":" in data else "incy"
     app.chosen_vpn = selected_vpn
     app.save_state()
@@ -143,29 +144,29 @@ def _handle_flow_workspace_vpn(app, data: str, chat_id: int, message_id: int, ca
     return True
 
 
-def _handle_flow_unlock_decision(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_flow_unlock_decision(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     app.ui.answer_callback(callback_id)
     _set_selecting_mode(app, False)
     app.power_flow.handle_unlock_decision(data, chat_id, message_id=message_id)
     return True
 
 
-def _handle_flow_unlock_retry(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_flow_unlock_retry(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     app.ui.answer_callback(callback_id, "Повторяю разблокировку...")
     _set_selecting_mode(app, False)
     app.power_flow.handle_unlock_retry(chat_id)
     return True
 
 
-def _handle_flow_unlock_cancel(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_flow_unlock_cancel(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     app.ui.answer_callback(callback_id)
     _set_selecting_mode(app, False)
     app.power_flow.handle_unlock_cancel(chat_id)
     return True
 
 
-def _handle_flow_unlock_and_game(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
-    from vds_bot.telegram_ui import ICONS
+def _handle_flow_unlock_and_game(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+    from vds_bot.ui_icons import ICONS
 
     with get_app_state_lock(app):
         navigate_card(app, "game_menu", chat_id=chat_id, message_id=message_id)
@@ -178,8 +179,8 @@ def _handle_flow_unlock_and_game(app, data: str, chat_id: int, message_id: int, 
     return True
 
 
-def _handle_flow_game_select(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
-    from vds_bot.telegram_ui import ICONS
+def _handle_flow_game_select(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+    from vds_bot.ui_icons import ICONS
 
     with get_app_state_lock(app):
         navigate_card(app, "game_menu", chat_id=chat_id, message_id=message_id)
@@ -194,7 +195,7 @@ def _handle_flow_game_select(app, data: str, chat_id: int, message_id: int, call
     return True
 
 
-def _handle_flow_game_vpn(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_flow_game_vpn(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     parts = data.split(":")
     game_key = parts[1] if len(parts) > 1 else "gta5"
     selected_vpn = parts[2] if len(parts) > 2 else "incy"
@@ -205,9 +206,9 @@ def _handle_flow_game_vpn(app, data: str, chat_id: int, message_id: int, callbac
     return True
 
 
-def _handle_game_start_direct(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_game_start_direct(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     from vds_bot.health_engine import PCState
-    from vds_bot.telegram_ui import ICONS
+    from vds_bot.ui_icons import ICONS
 
     with get_app_state_lock(app):
         navigate_card(app, "game_menu", chat_id=chat_id, message_id=message_id)
@@ -243,7 +244,7 @@ def _handle_game_start_direct(app, data: str, chat_id: int, message_id: int, cal
     return True
 
 
-def _handle_direct_game_select(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_direct_game_select(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     game_key = data.split(":", 1)[1]
     game_name = GAME_INFO.get(game_key, {}).get("name", game_key)
     app.ui.answer_callback(callback_id, f"Выбрана {game_name}")
@@ -252,7 +253,7 @@ def _handle_direct_game_select(app, data: str, chat_id: int, message_id: int, ca
     return True
 
 
-def _handle_direct_game_vpn(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_direct_game_vpn(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     parts = data.split(":")
     game_key = parts[1] if len(parts) > 1 else "gta5"
     selected_vpn = parts[2] if len(parts) > 2 else "incy"
@@ -271,13 +272,13 @@ def _handle_direct_game_vpn(app, data: str, chat_id: int, message_id: int, callb
     return True
 
 
-def _handle_flow_workspace_no(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_flow_workspace_no(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     app.ui.answer_callback(callback_id)
     app.power_flow.handle_workspace_decision(data, chat_id, app.workspace.start_async_workspace_setup, message_id=message_id)
     return True
 
 
-def _handle_workspace_vpn(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_workspace_vpn(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     selected_vpn = data.split(":", 1)[1]
     ws_id = _start_direct_setup(app, chat_id, message_id, callback_id, prefix="ws")
     if not ws_id:
@@ -294,7 +295,7 @@ def _handle_workspace_vpn(app, data: str, chat_id: int, message_id: int, callbac
     return True
 
 
-def _handle_workspace_start_direct(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_workspace_start_direct(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     from vds_bot.health_engine import PCState
 
     with get_app_state_lock(app):
@@ -333,15 +334,15 @@ def _handle_workspace_start_direct(app, data: str, chat_id: int, message_id: int
     return True
 
 
-def _handle_flow_workspace_cancel(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_flow_workspace_cancel(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     app.ui.answer_callback(callback_id, "Отменяю...")
     app.workspace_cancel_event.set()
     app.power_flow.cancel_workspace(chat_id)
     return True
 
 
-def _handle_codex_diagnostics(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
-    from vds_bot.telegram_ui import ICONS
+def _handle_codex_diagnostics(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+    from vds_bot.ui_icons import ICONS
 
     app.ui.answer_callback(callback_id)
     icon = ICONS.get("app_chatgpt") or ICONS.get("apps")
@@ -362,7 +363,7 @@ def _handle_codex_diagnostics(app, data: str, chat_id: int, message_id: int, cal
     return True
 
 
-def _handle_codex_test(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_codex_test(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     if getattr(app.mqtt, "desktop_status", None) != "online":
         app.ui.answer_callback(callback_id, "ПК заблокирован или выключен.", alert=True)
         return True
@@ -372,8 +373,8 @@ def _handle_codex_test(app, data: str, chat_id: int, message_id: int, callback_i
     return True
 
 
-def _handle_happ_menu(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
-    from vds_bot.telegram_ui import ICONS
+def _handle_happ_menu(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+    from vds_bot.ui_icons import ICONS
 
     if getattr(app.mqtt, "desktop_status", None) != "online":
         app.ui.answer_callback(callback_id, "ПК заблокирован или выключен.", alert=True)
@@ -390,7 +391,7 @@ def _handle_happ_menu(app, data: str, chat_id: int, message_id: int, callback_id
     return True
 
 
-def _handle_happ_launch(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_happ_launch(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     if getattr(app.mqtt, "desktop_status", None) != "online":
         app.ui.answer_callback(callback_id, "ПК заблокирован или выключен.", alert=True)
         return True
@@ -409,7 +410,7 @@ def _handle_happ_launch(app, data: str, chat_id: int, message_id: int, callback_
     return True
 
 
-def _handle_single_app_launch(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def _handle_single_app_launch(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     app_name = data.split(":", 1)[1]
     if getattr(app.mqtt, "desktop_status", None) != "online":
         app.ui.answer_callback(
@@ -463,7 +464,7 @@ _PREFIX_HANDLERS = (
 )
 
 
-def route_workspace_callback(app, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
+def route_workspace_callback(app: Any, data: str, chat_id: int, message_id: int, callback_id: str) -> bool:
     """Handle workspace, game, and app callback queries. Returns True if handled, False otherwise."""
     handler = _EXACT_HANDLERS.get(data)
     if handler is not None:
