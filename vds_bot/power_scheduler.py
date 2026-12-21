@@ -146,7 +146,7 @@ class PowerScheduler:
     def show_shutdown_schedule_confirmation(self, chat_id: int, target: datetime, message_id: int | None = None) -> None:
         app = self.app
         app.shutdown.candidate_ts = target.timestamp()
-        target_text = target.astimezone(MOSCOW).strftime("%d.%m.%Y в %H:%M МСК")
+        target_text = f"{(dt := target.astimezone(MOSCOW)):%d.%m.%Y} в {dt:%H:%M} МСК"
         text, markup = get_shutdown_schedule_confirm_card(target_text, app.shutdown.candidate_ts)
         app.ui.send_message(chat_id, text, reply_markup=markup, message_id=message_id)
 
@@ -190,7 +190,7 @@ class PowerScheduler:
             )
             return False
 
-        target_text = datetime.fromtimestamp(target_ts, MOSCOW).strftime("%d.%m.%Y в %H:%M МСК")
+        target_text = f"{(dt := datetime.fromtimestamp(target_ts, MOSCOW)):%d.%m.%Y} в {dt:%H:%M} МСК"
         app.ui.send_message(
             chat_id,
             get_shutdown_schedule_set_text(target_text),
