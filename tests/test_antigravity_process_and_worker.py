@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import psutil
@@ -91,13 +92,13 @@ def test_process_launch_ide_and_stop_target_paths(tmp_path: Path, monkeypatch: p
         with pytest.raises(RuntimeError, match="Failed to launch"):
             process.launch_ide()
 
-    monkeypatch.setattr(process.os, "name", "posix")
+    monkeypatch.setattr(process, "os", SimpleNamespace(name="posix"))
     assert process.find_running_processes("ide") == []
     assert process.stop_target_processes("ide") is True
 
     proc_obj = MagicMock()
     proc_obj.info = {"pid": 10, "name": "Antigravity IDE.exe"}
-    monkeypatch.setattr(process.os, "name", "nt")
+    monkeypatch.setattr(process, "os", SimpleNamespace(name="nt"))
     with (
         patch("core.antigravity.process.psutil.process_iter", return_value=[proc_obj]),
         patch("core.antigravity.process.psutil.wait_procs", side_effect=[([], [proc_obj]), ([], [])]),
@@ -116,7 +117,7 @@ def test_process_error_paths_and_blocking_targets(tmp_path: Path, monkeypatch: p
     bad_proc.info = {"pid": 99, "name": "Antigravity IDE.exe"}
     bad_proc.terminate.side_effect = psutil.AccessDenied(99)
     bad_proc.kill.side_effect = psutil.NoSuchProcess(99)
-    monkeypatch.setattr(process.os, "name", "nt")
+    monkeypatch.setattr(process, "os", SimpleNamespace(name="nt"))
     with (
         patch("core.antigravity.process.psutil.process_iter", return_value=[bad_proc]),
         patch("core.antigravity.process.psutil.wait_procs", side_effect=[([], [bad_proc]), psutil.Error("wait")]),
