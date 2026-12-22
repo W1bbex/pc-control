@@ -18,10 +18,7 @@ _extract_icon: Callable[..., Any] | None = None
 try:
     from .icon_extractor import extract_app_icon_png as _extract_icon
 except (ImportError, AttributeError, OSError):
-    try:
-        from icon_extractor import extract_app_icon_png as _extract_icon  # type: ignore[no-redef]
-    except (ImportError, AttributeError, OSError):
-        _extract_icon = None
+    _extract_icon = None
 extract_app_icon_png: Callable[..., Any] | None = _extract_icon
 
 LOG = logging.getLogger("app_emoji_manager")
@@ -331,7 +328,8 @@ def read_cached_emoji_id(emoji_manager: Any, exe_key: str) -> str | None:
     if emoji_manager is None or not exe_key:
         return None
     if hasattr(type(emoji_manager), "get_cached_emoji_id"):
-        return emoji_manager.get_cached_emoji_id(exe_key)
+        val = emoji_manager.get_cached_emoji_id(exe_key)
+        return val if isinstance(val, str) else None
     entry = getattr(emoji_manager, "cache", {}).get(exe_key.lower())
     return entry.get("emoji_id") if isinstance(entry, dict) else None
 

@@ -52,10 +52,10 @@ async def _seek_session(session: Any, raw_delta: Any) -> bool:
     end_pos = timeline.end_time.total_seconds() if timeline and timeline.end_time is not None else 300.0
     target_pos = max(0.0, min(end_pos, current_pos + delta))
     try:
-        return await session.try_change_playback_position_async(timedelta(seconds=target_pos))
+        return bool(await session.try_change_playback_position_async(timedelta(seconds=target_pos)))
     except TypeError:
         ticks = int(target_pos * 10_000_000)
-        return await session.try_change_playback_position_async(ticks)
+        return bool(await session.try_change_playback_position_async(ticks))
 
 
 async def execute_session_command(action: str, session: Any, **kwargs: Any) -> bool:
@@ -64,7 +64,7 @@ async def execute_session_command(action: str, session: Any, **kwargs: Any) -> b
 
     method_name = _SESSION_METHOD_MAP.get(action)
     if method_name is not None:
-        return await getattr(session, method_name)()
+        return bool(await getattr(session, method_name)())
 
     if action == "seek":
         return await _seek_session(session, kwargs.get("delta", 10.0))

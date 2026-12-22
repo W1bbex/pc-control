@@ -86,7 +86,7 @@ def get_native_tokens_path(home: Path | None = None) -> Path:
     return Path.home() / ".open-ag-local" / "native_tokens.json"
 
 
-def load_native_store(home: Path | None = None) -> dict:
+def load_native_store(home: Path | None = None) -> dict[str, Any]:
     path = get_native_tokens_path(home)
     if not path.is_file():
         return {"last_writer_id": "", "native_accounts": {}}
@@ -104,14 +104,14 @@ def load_native_store(home: Path | None = None) -> dict:
     }
 
 
-def save_native_store(data: dict, home: Path | None = None) -> None:
+def save_native_store(data: dict[str, Any], home: Path | None = None) -> None:
     write_file_atomically(
         get_native_tokens_path(home),
         json.dumps(data, indent=2),
     )
 
 
-def get_native_account_token(email: str, *, home: Path | None = None) -> dict | None:
+def get_native_account_token(email: str, *, home: Path | None = None) -> dict[str, Any] | None:
     """Return cached native Antigravity 2.0 OAuth token dict for email if present."""
     clean = (email or "").strip().lower()
     if not clean:

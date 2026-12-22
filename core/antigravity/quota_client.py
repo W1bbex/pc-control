@@ -92,7 +92,7 @@ __all__ = [
 ]
 
 
-def _tier_text_fields(tier_obj: dict) -> tuple[str, str, str, str]:
+def _tier_text_fields(tier_obj: dict[str, Any]) -> tuple[str, str, str, str]:
     return (
         str(tier_obj.get("name") or "").strip().lower(),
         str(tier_obj.get("id") or "").strip().lower(),
@@ -101,7 +101,7 @@ def _tier_text_fields(tier_obj: dict) -> tuple[str, str, str, str]:
     )
 
 
-def _classify_tier_entry(key: str, tier_obj: dict, has_paid_tier: bool) -> str:
+def _classify_tier_entry(key: str, tier_obj: dict[str, Any], has_paid_tier: bool) -> str:
     name, tier_id, desc, upgrade_text = _tier_text_fields(tier_obj)
     combined = f"{name} {tier_id} {desc}".strip()
     if not combined:
@@ -119,7 +119,7 @@ def _classify_tier_entry(key: str, tier_obj: dict, has_paid_tier: bool) -> str:
     return name or tier_id
 
 
-def _extract_tier(load_data: dict) -> str:
+def _extract_tier(load_data: dict[str, Any]) -> str:
     """Detect subscription tier including Trial vs Paid Pro from loadCodeAssist."""
     has_paid_tier = isinstance(load_data.get("paidTier"), dict)
     for key in ("paidTier", "currentTier"):
@@ -167,8 +167,8 @@ def fetch_project_context(
     return project_id, tier
 
 
-def _parse_models_response(data: dict) -> dict[str, dict]:
-    out: dict[str, dict] = {}
+def _parse_models_response(data: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
     raw_models = data.get("models")
     if not isinstance(raw_models, dict):
         return out
@@ -191,7 +191,7 @@ def _parse_models_response(data: dict) -> dict[str, dict]:
     return out
 
 
-def _parse_quota_summary(data: dict) -> tuple[QuotaBucket, ...]:
+def _parse_quota_summary(data: dict[str, Any]) -> tuple[QuotaBucket, ...]:
     buckets: list[QuotaBucket] = []
     for grp in data.get("groups") or ():
         if not isinstance(grp, dict):
@@ -219,11 +219,11 @@ def _parse_quota_summary(data: dict) -> tuple[QuotaBucket, ...]:
 def _fetch_models_from_endpoint(
     url: str,
     access_token: str,
-    payload_body: dict,
+    payload_body: dict[str, Any],
     *,
     timeout: float,
     opener: Callable[..., Any],
-) -> tuple[dict[str, dict] | None, bool, Exception | None]:
+) -> tuple[dict[str, dict[str, Any]] | None, bool, Exception | None]:
     current_body = dict(payload_body)
     last_error: Exception | None = None
     for _attempt in range(2):
@@ -250,11 +250,11 @@ def _fetch_models_from_endpoint(
 
 def _fetch_models_map(
     access_token: str,
-    payload_body: dict,
+    payload_body: dict[str, Any],
     *,
     timeout: float,
     opener: Callable[..., Any],
-) -> tuple[dict[str, dict] | None, bool, Exception | None]:
+) -> tuple[dict[str, dict[str, Any]] | None, bool, Exception | None]:
     last_error: Exception | None = None
     for url in FETCH_MODELS_URLS:
         models_map, is_forbidden, err = _fetch_models_from_endpoint(
@@ -270,7 +270,7 @@ def _fetch_models_map(
 def _fetch_buckets_from_endpoint(
     url: str,
     access_token: str,
-    payload_body: dict,
+    payload_body: dict[str, Any],
     *,
     timeout: float,
     opener: Callable[..., Any],
@@ -300,7 +300,7 @@ def _fetch_buckets_from_endpoint(
 
 def _fetch_quota_buckets(
     access_token: str,
-    payload_body: dict,
+    payload_body: dict[str, Any],
     *,
     timeout: float,
     opener: Callable[..., Any],
@@ -357,7 +357,7 @@ def fetch_account_quota(
     account: AccountRecord,
     *,
     timeout: float = 15.0,
-    refresher: Callable = refresh_access_token,
+    refresher: Callable[..., Any] = refresh_access_token,
     opener: Callable[..., Any] = urllib.request.urlopen,
 ) -> tuple[AccountRecord, QuotaSummary]:
     """Fetch live model quotas and 5h/weekly summary buckets for one account."""
@@ -407,7 +407,7 @@ def refresh_all_quotas(
     *,
     max_workers: int = 5,
     timeout: float = 15.0,
-    refresher: Callable = refresh_access_token,
+    refresher: Callable[..., Any] = refresh_access_token,
     opener: Callable[..., Any] = urllib.request.urlopen,
     persist_cache: bool = True,
 ) -> tuple[list[AccountRecord], dict[str, str]]:
@@ -445,9 +445,9 @@ def send_warmup_ping(
     model: str | None = None,
     prompt_word: str | None = None,
     timeout: float = 25.0,
-    refresher: Callable = refresh_access_token,
+    refresher: Callable[..., Any] = refresh_access_token,
     opener: Callable[..., Any] = urllib.request.urlopen,
-) -> dict:
+) -> dict[str, Any]:
     """Send a minimal v1internal generation request to trigger the account's quota timer."""
     return _send_warmup_ping_impl(
         account, model=model, prompt_word=prompt_word, timeout=timeout,

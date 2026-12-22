@@ -26,7 +26,9 @@ from core.runtime_config import (
     ensure_env_loaded as ensure_env_loaded,
 )
 from core.runtime_config import (
-    get_cached_boot_time,
+    get_cached_boot_time as get_cached_boot_time,
+)
+from core.runtime_config import (
     resolve_state_path,
 )
 
@@ -48,7 +50,8 @@ def _load_canonical_icons() -> dict[str, Any]:
     if candidate.exists():
         try:
             with open(candidate, encoding="utf-8") as f:
-                return json.load(f)
+                data = json.load(f)
+                return data if isinstance(data, dict) else {}
         except (OSError, json.JSONDecodeError) as exc:
             logging.getLogger("pc-control-agent.constants").warning(
                 "Failed to load canonical icons from %s: %s", candidate, exc

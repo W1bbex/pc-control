@@ -5,8 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Collection
 from typing import Any
-
-import requests
+from urllib.parse import quote
 
 LOG = logging.getLogger("media_manager")
 
@@ -28,12 +27,12 @@ def _build_search_queries(title: str, artist: str) -> tuple[str, str, list[str]]
     return clean_title, clean_artist, queries
 
 
-def _fetch_search_tracks(queries: list[str], *, request: Callable[..., Any], get_headers: Callable[[], dict[str, str]]) -> list[dict]:
+def _fetch_search_tracks(queries: list[str], *, request: Callable[..., Any], get_headers: Callable[[], dict[str, str]]) -> list[dict[str, Any]]:
     for query in queries:
         try:
             resp = request(
                 "GET",
-                f"https://api.music.yandex.net/search?text={requests.utils.quote(query)}&type=all&page=0",
+                f"https://api.music.yandex.net/search?text={quote(query)}&type=all&page=0",
                 headers=get_headers(),
                 timeout=3,
             )
@@ -54,7 +53,7 @@ def _fetch_search_tracks(queries: list[str], *, request: Callable[..., Any], get
     return []
 
 
-def _extract_track_ids(track: dict) -> tuple[str | None, str | None]:
+def _extract_track_ids(track: dict[str, Any]) -> tuple[str | None, str | None]:
     raw_tid = track.get("id")
     raw_real_id = track.get("realId")
     tid = str(raw_tid) if raw_tid is not None else None
@@ -62,12 +61,12 @@ def _extract_track_ids(track: dict) -> tuple[str | None, str | None]:
     return tid, real_id
 
 
-def _is_track_liked(track: dict, liked_ids: Collection[str]) -> bool:
+def _is_track_liked(track: dict[str, Any], liked_ids: Collection[str]) -> bool:
     tid, real_id = _extract_track_ids(track)
     return bool((tid and tid in liked_ids) or (real_id and real_id in liked_ids))
 
 
-def _track_matches(track: dict, clean_title: str, clean_artist: str) -> tuple[bool, bool]:
+def _track_matches(track: dict[str, Any], clean_title: str, clean_artist: str) -> tuple[bool, bool]:
     t_title = (track.get("title") or "").lower()
     t_artists = [(a.get("name") or "").lower() for a in (track.get("artists") or []) if isinstance(a, dict)]
     title_low = clean_title.lower()
@@ -77,7 +76,7 @@ def _track_matches(track: dict, clean_title: str, clean_artist: str) -> tuple[bo
     return t_matched, a_matched
 
 
-def _select_best_track(tracks: list[dict], clean_title: str, clean_artist: str, duration: float, liked_ids: Collection[str]) -> tuple[dict | None, float, bool, bool]:
+def _select_best_track(tracks: list[dict[str, Any]], clean_title: str, clean_artist: str, duration: float, liked_ids: Collection[str]) -> tuple[dict[str, Any] | None, float, bool, bool]:
     best_track = None
     best_score = 9999.0
     best_diff = 9999.0
@@ -122,7 +121,7 @@ def _is_good_catalog_match(
     return bool((title_matched or not clean_title) and not duration)
 
 
-def _format_resolved_track(best_track: dict, title: str, artist: str, liked_ids: Collection[str], best_diff: float) -> tuple[str, str, str | None, bool, str | None]:
+def _format_resolved_track(best_track: dict[str, Any], title: str, artist: str, liked_ids: Collection[str], best_diff: float) -> tuple[str, str, str | None, bool, str | None]:
     real_title = best_track.get("title") or title
     version = best_track.get("version")
     if version and version not in real_title:

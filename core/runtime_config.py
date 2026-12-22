@@ -201,7 +201,7 @@ def get_real_boot_time() -> float:
     except Exception as exc:
         LOG.debug("EventLog boot time lookup failed, falling back to psutil: %s", exc)
     try:
-        return psutil.boot_time()
+        return float(psutil.boot_time())
     except Exception:
         return time.time()
 

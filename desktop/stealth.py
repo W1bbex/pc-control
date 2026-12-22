@@ -42,11 +42,11 @@ class StealthMixin:
 
     def _get_stealth_lock(self) -> threading.RLock:
         lock = getattr(self, "_stealth_lock", None)
-        if lock is not None:
+        if isinstance(lock, type(threading.RLock())):
             return lock
         with _STEALTH_LOCK_INIT_GUARD:
             lock = getattr(self, "_stealth_lock", None)
-            if lock is None:
+            if not isinstance(lock, type(threading.RLock())):
                 lock = threading.RLock()
                 self._stealth_lock = lock
             return lock

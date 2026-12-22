@@ -30,7 +30,7 @@ from system.constants import BASE_DIR, DATA_DIR, LOG, get_cached_boot_time
 from system.session_manager import active_console_session
 
 
-def _safe_sensor_val(sensor: dict) -> float:
+def _safe_sensor_val(sensor: dict[str, Any]) -> float:
     val = sensor.get("value")
     if val is None or isinstance(val, bool):
         return 0.0
@@ -41,8 +41,8 @@ def _safe_sensor_val(sensor: dict) -> float:
         return 0.0
 
 
-def _collect_fixed_disks() -> list[dict]:
-    disks: list[dict] = []
+def _collect_fixed_disks() -> list[dict[str, Any]]:
+    disks: list[dict[str, Any]] = []
     seen_devices: set[str] = set()
     get_drive_type = ctypes.windll.kernel32.GetDriveTypeW if sys.platform == "win32" else None
     if get_drive_type is not None:
@@ -72,7 +72,7 @@ def _collect_fixed_disks() -> list[dict]:
     return disks
 
 
-def _filter_sensors_and_cpu_temp(sensors: list[dict]) -> tuple[list[dict], float | None]:
+def _filter_sensors_and_cpu_temp(sensors: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], float | None]:
     useful_sensors = [
         sensor
         for sensor in sensors

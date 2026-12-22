@@ -46,7 +46,7 @@ def _drain_pipe_bounded(pipe: Any, max_bytes: int) -> tuple[bytes, int]:
     return bytes(kept), dropped
 
 
-def get_top_processes(limit: int = 10, sample_delay: float = 0.7) -> list[dict]:
+def get_top_processes(limit: int = 10, sample_delay: float = 0.7) -> list[dict[str, Any]]:
     """Return top processes sorted by CPU percentage and memory usage."""
     tracked = {}
     for process in psutil.process_iter(["pid", "name"]):
@@ -226,7 +226,7 @@ def run_shell_command(
     return code, stdout, stderr
 
 
-def _kill_desktop_agent_processes() -> dict:
+def _kill_desktop_agent_processes() -> dict[str, Any]:
     killed = []
     self_pid = os.getpid()
     for process in psutil.process_iter(["pid", "name", "cmdline"]):
@@ -250,7 +250,7 @@ def kill_process_by_name(
     process_name: str,
     protected_processes: Collection[str],
     allow_desktop_agent_alias: bool = False,
-) -> dict:
+) -> dict[str, Any]:
     """Terminate matching Windows processes unless they belong to protected processes."""
     if not process_name:
         raise ValueError("Process name is required")
@@ -275,7 +275,7 @@ def kill_process_by_name(
     return {"name": process_name, "terminated_pids": killed}
 
 
-def kill_process_by_pid(pid: int | str, protected_processes: Collection[str]) -> dict:
+def kill_process_by_pid(pid: int | str, protected_processes: Collection[str]) -> dict[str, Any]:
     """Terminate a single Windows process by PID unless it is self or protected."""
     process = psutil.Process(int(pid))
     name = (process.name() or "").lower()
@@ -286,7 +286,7 @@ def kill_process_by_pid(pid: int | str, protected_processes: Collection[str]) ->
     return {"name": original_name, "terminated_pid": int(pid)}
 
 
-def restart_windows_service(service_key: str, services_config: dict | None) -> dict:
+def restart_windows_service(service_key: str, services_config: dict[str, str] | None) -> dict[str, str]:
     """Stop, wait for STOPPED state, and start a configured Windows service."""
     service_name = (services_config or {}).get(service_key)
     if not service_name:

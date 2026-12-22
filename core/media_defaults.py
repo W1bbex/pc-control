@@ -31,7 +31,7 @@ _DEFAULT_UI_ICONS: dict[str, tuple[str, str]] = {
 }
 
 
-def load_config_data(config_path: Path) -> dict:
+def load_config_data(config_path: Path) -> dict[str, Any]:
     """Load config.json safely as a dict, returning {} on missing or unreadable file."""
     if not config_path.exists():
         return {}
@@ -44,7 +44,7 @@ def load_config_data(config_path: Path) -> dict:
         return {}
 
 
-def load_canonical_icons() -> dict:
+def load_canonical_icons() -> dict[str, Any]:
     """Load resources/icons.json relative to the repository root."""
     for candidate in (
         Path(__file__).resolve().parent.parent / "resources" / "icons.json",

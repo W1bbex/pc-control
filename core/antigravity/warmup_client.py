@@ -28,12 +28,12 @@ CONTENT_USER_AGENT = "antigravity/hub/2.17.0 (aidev_client; os_type=windows; arc
 def post_json(
     url: str,
     access_token: str,
-    body: dict,
+    body: dict[str, Any],
     user_agent: str,
     timeout: float = 15.0,
     opener: Any = urllib.request.urlopen,
     stream: bool = False,
-) -> tuple[int, dict | str]:
+) -> tuple[int, dict[str, Any] | str]:
     """Send authenticated JSON POST request and return (status_code, parsed_body_or_error)."""
     raw_body = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(
@@ -59,8 +59,8 @@ def post_json(
         return exc.code, detail
 
 
-def build_warmup_request_body(chosen_model: str, word: str, project_id: str | None) -> dict:
-    body: dict = {
+def build_warmup_request_body(chosen_model: str, word: str, project_id: str | None) -> dict[str, Any]:
+    body: dict[str, Any] = {
         "requestId": f"agent/{int(time.time() * 1000)}/{uuid.uuid4().hex[:8]}",
         "model": chosen_model,
         "userAgent": "antigravity",
@@ -85,10 +85,10 @@ def try_warmup_endpoint(
     url: str,
     is_stream: bool,
     current: AccountRecord,
-    body: dict,
+    body: dict[str, Any],
     *,
     timeout: float,
-    refresher: Callable,
+    refresher: Callable[..., Any],
     opener: Any,
 ) -> tuple[AccountRecord, int | None, str]:
     try:
@@ -114,10 +114,10 @@ def send_warmup_ping(
     model: str | None = None,
     prompt_word: str | None = None,
     timeout: float = 25.0,
-    refresher: Callable = refresh_access_token,
+    refresher: Callable[..., Any] = refresh_access_token,
     opener: Any = urllib.request.urlopen,
-    fetch_project_context_fn: Callable | None = None,
-) -> dict:
+    fetch_project_context_fn: Callable[..., Any] | None = None,
+) -> dict[str, Any]:
     """Send a minimal v1internal generation request to trigger the account's quota timer."""
     current = account
     if is_token_expired(current.token) and current.token.refresh_token:

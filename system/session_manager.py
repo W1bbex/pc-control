@@ -69,14 +69,14 @@ def release_single_instance(mutex: Any) -> None:
 
 @dataclass(slots=True)
 class _ConsoleSessionCache:
-    payload: dict | None = None
+    payload: dict[str, Any] | None = None
     updated_at: float = 0.0
     lock: threading.Lock = field(default_factory=threading.Lock)
 
 
 @dataclass(slots=True)
 class _BootInfoCache:
-    info: dict | None = None
+    info: dict[str, Any] | None = None
     updated_at: float = 0.0
     refresh_in_flight: bool = False
     lock: threading.Lock = field(default_factory=threading.Lock)
@@ -260,7 +260,7 @@ def _query_wts_session_flags(wtsapi32: Any, session_id: int) -> int | None:
         if returned.value >= ctypes.sizeof(WTSINFOEXW):
             info = ctypes.cast(buf, ctypes.POINTER(WTSINFOEXW)).contents
             if info.Level == 1:
-                return info.Data.SessionFlags
+                return int(info.Data.SessionFlags)
     finally:
         wtsapi32.WTSFreeMemory(buf)
     return None

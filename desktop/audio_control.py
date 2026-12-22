@@ -22,7 +22,8 @@ def _with_audio_endpoint(action: Any, *, op_label: str) -> dict[str, Any] | None
         from pycaw.pycaw import AudioUtilities
 
         endpoint = AudioUtilities.GetSpeakers().EndpointVolume
-        return action(endpoint)
+        result = action(endpoint)
+        return result if isinstance(result, dict) else None
     except Exception as exc:
         LOG.debug("Failed to %s system volume: %s", op_label, exc)
         return None

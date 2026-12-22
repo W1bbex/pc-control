@@ -6,6 +6,7 @@ import math
 import random
 import time
 from datetime import datetime
+from typing import Any
 
 from core.antigravity.models import AccountRecord, QuotaBucket, QuotaSummary
 
@@ -216,7 +217,7 @@ def make_bucket_view(
     bucket: QuotaBucket | None,
     now: float,
     anchor_time: float | None = None,
-) -> dict | None:
+) -> dict[str, Any] | None:
     if bucket is None:
         return None
     state = classify_bucket_timer_state(bucket, now=now, anchor_time=anchor_time)
@@ -240,7 +241,7 @@ def make_bucket_view(
     }
 
 
-def _extract_model_fraction(chosen: dict) -> float | None:
+def _extract_model_fraction(chosen: dict[str, Any]) -> float | None:
     raw_frac = chosen.get("remaining_fraction")
     if isinstance(raw_frac, (int, float)) and not isinstance(raw_frac, bool):
         return max(0.0, min(1.0, float(raw_frac)))
@@ -310,7 +311,7 @@ def _classify_quota_buckets(
     )
 
 
-def summarize_account_quotas(account: AccountRecord, now: float | None = None) -> dict:
+def summarize_account_quotas(account: AccountRecord, now: float | None = None) -> dict[str, Any]:
     """Return compact 5h / weekly / 3p quota view for UI rendering."""
     current_now = time.time() if now is None else float(now)
     quota = account.quota

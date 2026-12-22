@@ -4,6 +4,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable
+from typing import Any
 
 from core.antigravity.models import AccountRecord
 from core.antigravity.native_store import keep_active_vault_token_fresh
@@ -28,9 +29,9 @@ class BackgroundQuotaWorker:
         initial_accounts: list[AccountRecord],
         settings: AppSettings,
         *,
-        refresh_fn: Callable = refresh_all_quotas,
-        ping_fn: Callable = send_warmup_ping,
-        load_fn: Callable | None = None,
+        refresh_fn: Callable[..., Any] = refresh_all_quotas,
+        ping_fn: Callable[..., Any] = send_warmup_ping,
+        load_fn: Callable[..., Any] | None = None,
         poll_tick_sec: float = 15.0,
         post_ping_delay_sec: float = 1.5,
     ) -> None:
@@ -114,7 +115,7 @@ class BackgroundQuotaWorker:
         with self._lock:
             return self._version
 
-    def get_snapshot(self) -> dict:
+    def get_snapshot(self) -> dict[str, Any]:
         with self._lock:
             return {
                 "accounts": list(self._accounts),
@@ -141,7 +142,7 @@ class BackgroundQuotaWorker:
         *,
         skip_restricted: bool | None = None,
         scope: str | None = None,
-    ) -> dict:
+    ) -> dict[str, Any]:
         with self._sync_lock:
             with self._lock:
                 accounts = list(self._accounts)
@@ -278,7 +279,7 @@ class BackgroundQuotaWorker:
     def _record_warmup_results(
         self,
         updated_accounts: list[AccountRecord],
-        pinged: list[dict],
+        pinged: list[dict[str, Any]],
         settings: AppSettings,
     ) -> None:
         with self._lock:
@@ -304,7 +305,7 @@ class BackgroundQuotaWorker:
         skip_restricted: bool,
         scope: str,
         use_dedup: bool,
-    ) -> dict:
+    ) -> dict[str, Any]:
         if not accounts:
             return {"pinged": [], "errors": {}, "skipped_msg": "No usable accounts found."}
 
@@ -325,7 +326,7 @@ class BackgroundQuotaWorker:
         if not candidates:
             return {"pinged": [], "errors": {}, "skipped_msg": skipped_msg}
 
-        pinged: list[dict] = []
+        pinged: list[dict[str, Any]] = []
         errors: dict[str, str] = {}
         updated_accounts = list(accounts)
         by_email = {a.email.lower(): idx for idx, a in enumerate(updated_accounts)}

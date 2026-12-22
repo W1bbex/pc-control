@@ -108,7 +108,7 @@ def handle_shutdown_window_message(
         agent.stop_event.set()
         return 0
     if default_handler is not None:
-        return default_handler(hwnd, msg, wparam, lparam)
+        return int(default_handler(hwnd, msg, wparam, lparam))
     return 0
 
 
@@ -122,7 +122,7 @@ def start_shutdown_watcher(
             import win32gui
 
             def wndproc(hwnd: Any, msg: int, wparam: Any, lparam: Any) -> int:
-                return handler_fn(hwnd, msg, wparam, lparam, default_handler=win32gui.DefWindowProc)
+                return int(handler_fn(hwnd, msg, wparam, lparam, default_handler=win32gui.DefWindowProc))
 
             wc = win32gui.WNDCLASS()
             wc.lpfnWndProc = wndproc

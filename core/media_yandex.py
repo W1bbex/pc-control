@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 import requests
 
@@ -117,6 +117,13 @@ def resolve_with_cache(
     return result
 
 
+def _dispatch_session_call(session: requests.Session, method: str, url: str, **kwargs: Any) -> requests.Response:
+    func = getattr(session, method.lower(), None)
+    if callable(func) and func is not session.request:
+        return cast(requests.Response, func(url, **kwargs))
+    return session.request(method, url, **kwargs)
+
+
 def request_with_session_retry(
     owner: Any,
     method: str,
@@ -130,10 +137,9 @@ def request_with_session_retry(
     with owner._session_lock:
         if owner._stopped:
             raise RuntimeError("MediaManager is stopped")
-        session = owner._http_session
-        func = getattr(session, method.lower(), session.request)
+        session: requests.Session = owner._http_session
     try:
-        return func(url, **kwargs)
+        return _dispatch_session_call(session, method, url, **kwargs)
     except OSError as e:
         LOG.warning(
             "Yandex Music request failed with OSError (%s: %s). Recreating session with refreshed LAN binding...",
@@ -151,9 +157,8 @@ def request_with_session_retry(
                 recreated = session_factory()
                 mount_adapter(recreated)
                 owner._http_session = recreated
-            new_session = owner._http_session
-            func = getattr(new_session, method.lower(), new_session.request)
-        return func(url, **kwargs)
+            new_session: requests.Session = owner._http_session
+        return _dispatch_session_call(new_session, method, url, **kwargs)
 
 
 def sync_likes_if_needed(owner: Any, *, force: bool = False) -> None:

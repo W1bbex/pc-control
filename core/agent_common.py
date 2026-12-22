@@ -16,6 +16,7 @@ from typing import Any
 
 import certifi
 import paho.mqtt.client as mqtt
+from paho.mqtt.enums import CallbackAPIVersion
 
 from core.command_auth import verify_command_signature
 from core.process_utils import run_shell_command
@@ -38,7 +39,7 @@ def stop_mqtt_client_safely(client: Any) -> None:
 
 
 def build_paho_mqtt_client(
-    mqtt_cfg: dict,
+    mqtt_cfg: dict[str, Any],
     *,
     client_id: str,
     will_topic: str,
@@ -56,7 +57,7 @@ def build_paho_mqtt_client(
     client_class = fallback_client_cls if (fallback_ip and fallback_client_cls is not None) else default_client_cls
     fallback_options = {"fallback_ip": fallback_ip} if fallback_ip else {}
     client = client_class(
-        mqtt.CallbackAPIVersion.VERSION2,
+        CallbackAPIVersion.VERSION2,
         client_id=client_id,
         clean_session=True,
         protocol=mqtt.MQTTv311,
@@ -119,7 +120,7 @@ def _parse_command_envelope(
     max_id_len: int,
     log: logging.Logger,
     label: str,
-) -> tuple[str, str, dict, int] | None:
+) -> tuple[str, str, dict[str, Any], int] | None:
     if not isinstance(command, dict):
         log.warning("Ignoring non-object %s payload", label)
         return None
@@ -160,7 +161,7 @@ def parse_and_validate_command(
     log: logging.Logger = LOG,
     label: str = "command",
     return_expires: bool = False,
-) -> tuple[str, str, dict] | tuple[str, str, dict, int] | None:
+) -> tuple[str, str, dict[str, Any]] | tuple[str, str, dict[str, Any], int] | None:
     """Validate envelope, expiry, args schema, and idempotency for incoming MQTT commands.
 
     Returns ``(command_id, action, args)`` (or 4-tuple with ``expires`` when
@@ -225,7 +226,7 @@ def submit_command_with_deadline(
     execute_fn: Callable[..., Any],
     command_id: str,
     action: str,
-    args: dict,
+    args: dict[str, Any],
     expires: int | float,
     *,
     acknowledge: Callable[..., Any],
@@ -259,7 +260,7 @@ def submit_command_with_deadline(
         raise
 
 
-def execute_shell_action(action: str, args: dict, default_cwd: str) -> tuple[str, dict]:
+def execute_shell_action(action: str, args: dict[str, Any], default_cwd: str) -> tuple[str, dict[str, Any]]:
     """Run remote cmd/powershell command and return ACK (status, payload)."""
     cmd_text = args.get("command") or args.get("cmd") or ""
     use_ps = action == "powershell" or args.get("shell") == "powershell"
@@ -401,7 +402,7 @@ def _execute_windows_shutdown_command(
 def execute_common_agent_action(
     command_id: str,
     action: str,
-    args: dict,
+    args: dict[str, Any],
     *,
     acknowledge: Callable[..., Any],
     pre_suspend_cb: Callable[..., Any],

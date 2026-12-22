@@ -384,7 +384,7 @@ class LauncherMixin:
             return False
         try:
             if codex_verified:
-                return self.minimize_workspace_windows(cancel_event)
+                return bool(self.minimize_workspace_windows(cancel_event))
             self.minimize_all_windows()
             return True
         except Exception:

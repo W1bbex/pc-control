@@ -71,8 +71,8 @@ class AntigravityService:
         quota_cache_path: Path | None = None,
         home: Path | None = None,
         appdata: Path | None = None,
-        refresh_fn: Callable = refresh_all_quotas,
-        ping_fn: Callable = send_warmup_ping,
+        refresh_fn: Callable[..., Any] = refresh_all_quotas,
+        ping_fn: Callable[..., Any] = send_warmup_ping,
         read_cred: Callable[[], str | None] = read_active_windows_credential,
         write_cred: Callable[[str], None] = write_windows_credential,
         read_snapshot: Callable[[str], Any] = read_windows_credential_snapshot,
@@ -144,7 +144,7 @@ class AntigravityService:
         )
 
     @staticmethod
-    def _serialize_bucket(bucket: dict | None) -> dict | None:
+    def _serialize_bucket(bucket: dict[str, Any] | None) -> dict[str, Any] | None:
         if bucket is None:
             return None
         return {

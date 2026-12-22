@@ -22,7 +22,7 @@ def get_cpu_name() -> str:
                 winreg.HKEY_LOCAL_MACHINE,
                 r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
             ) as key:
-                return winreg.QueryValueEx(key, "ProcessorNameString")[0].strip()
+                return str(winreg.QueryValueEx(key, "ProcessorNameString")[0]).strip()
         except OSError:
             # Registry key may be absent or unreadable; fall back to platform.processor().
             pass
@@ -34,7 +34,7 @@ def get_local_ip() -> str:
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             sock.connect(("1.1.1.1", 53))
-            return sock.getsockname()[0]
+            return str(sock.getsockname()[0])
     except OSError:
         return "unknown"
 
@@ -66,7 +66,7 @@ def _log_missing_nvidia_smi(logger: Any, missing_flag_holder: Any, err: Exceptio
         logger.debug("NVIDIA GPU query not available: %s", err)
 
 
-def _parse_nvidia_smi_row(stdout: str) -> dict | None:
+def _parse_nvidia_smi_row(stdout: str) -> dict[str, str | float | None] | None:
     lines = [line for line in stdout.splitlines() if line.strip()]
     if not lines:
         return None
@@ -91,7 +91,7 @@ def query_nvidia_gpu(
     *,
     warn_on_error: bool = False,
     missing_flag_holder: Any = None,
-) -> dict | None:
+) -> dict[str, str | float | None] | None:
     """Query primary NVIDIA GPU telemetry via nvidia-smi CSV output."""
     command = [
         "nvidia-smi",

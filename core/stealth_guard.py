@@ -133,7 +133,7 @@ class StealthOverlay:
     def _mouse_callback(self, nCode: int, wParam: int, lParam: int) -> int:
         if nCode >= 0:
             return 1
-        return user32.CallNextHookEx(None, nCode, wParam, lParam)
+        return int(user32.CallNextHookEx(None, nCode, wParam, lParam))
 
     def _are_modifiers_matching(self) -> bool:
         get_key = getattr(user32, "GetAsyncKeyState", None) if user32 else None
@@ -164,7 +164,7 @@ class StealthOverlay:
 
     def _keyboard_callback(self, nCode: int, wParam: int, lParam: int) -> int:
         if nCode < 0:
-            return user32.CallNextHookEx(None, nCode, wParam, lParam)
+            return int(user32.CallNextHookEx(None, nCode, wParam, lParam))
 
         kb = ctypes.cast(lParam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
         vk = kb.vkCode
@@ -363,7 +363,7 @@ class StealthOverlay:
 class StealthManager:
     """Manages the background stealth overlay process and lifecycle."""
 
-    def __init__(self, config: dict | None = None):
+    def __init__(self, config: dict[str, Any] | None = None):
         self.config = config if isinstance(config, dict) else {}
         stealth_cfg = self.config.get("stealth_mode")
         if not isinstance(stealth_cfg, dict):
@@ -374,7 +374,7 @@ class StealthManager:
         self.mute_audio = stealth_cfg.get("mute_audio", True)
         self.turn_off_displays = stealth_cfg.get("turn_off_displays", True)
 
-        self._process: subprocess.Popen | None = None
+        self._process: subprocess.Popen[bytes] | None = None
         self._lock = threading.RLock()
 
     def is_active(self) -> bool:
@@ -456,7 +456,7 @@ class StealthManager:
             offline_timeout_minutes=offline_timeout_minutes,
         )
 
-    def get_status(self) -> dict:
+    def get_status(self) -> dict[str, Any]:
         with self._lock:
             active = self.is_active()
             pid = self._process.pid if active and self._process else None

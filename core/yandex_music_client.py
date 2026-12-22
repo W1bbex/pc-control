@@ -28,7 +28,7 @@ def _get_best_phys_ip() -> str | None:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             sock.connect(("77.88.8.8", 53))
             ip = sock.getsockname()[0]
-            if ip and not ip.startswith(("127.", "198.18.", "169.254.")):
+            if isinstance(ip, str) and ip and not ip.startswith(("127.", "198.18.", "169.254.")):
                 return ip
     except OSError as exc:
         LOG.debug("UDP route probe skipped: %s", exc)

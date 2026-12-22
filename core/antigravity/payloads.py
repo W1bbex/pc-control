@@ -28,7 +28,7 @@ def format_expiry_iso(expiry_timestamp: int) -> str:
     return dt.strftime("%Y-%m-%dT%H:%M:%S.000000Z")
 
 
-def _build_oauth_token_dict(token: TokenData) -> dict:
+def _build_oauth_token_dict(token: TokenData) -> dict[str, Any]:
     return {
         "access_token": token.access_token,
         "token_type": "Bearer",
@@ -57,7 +57,7 @@ def build_windows_agent_credential_payload(account: AccountRecord) -> str:
     inner["expires_in"] = 3599
     if token.project_id:
         inner["project_id"] = token.project_id
-    payload: dict = {
+    payload: dict[str, Any] = {
         "token": inner,
         "auth_method": "consumer",
         "id_token_email": account.email,
@@ -74,7 +74,7 @@ def build_unified_credential_payload(
 ) -> str:
     """Build Antigravity 2.0 unified Windows Vault credential envelope."""
     inner = _build_oauth_token_dict(account.token)
-    payload: dict = {
+    payload: dict[str, Any] = {
         "token": inner,
         "auth_method": "consumer",
         "unified": True,
@@ -91,7 +91,7 @@ def build_google_oauth_creds_json(token: TokenData) -> str:
         if token.expiry_timestamp > 10_000_000_000
         else token.expiry_timestamp * 1000
     )
-    data: dict = {
+    data: dict[str, Any] = {
         "access_token": token.access_token,
         "refresh_token": token.refresh_token,
         "token_type": "Bearer",
@@ -103,7 +103,7 @@ def build_google_oauth_creds_json(token: TokenData) -> str:
     return json.dumps(data, indent=2)
 
 
-def build_next_google_accounts(current: dict | None, email: str) -> dict:
+def build_next_google_accounts(current: dict[str, Any] | None, email: str) -> dict[str, Any]:
     """Update google_accounts.json structure preserving prior active email in old."""
     if current is None:
         active = None

@@ -4,6 +4,7 @@ import json
 import sqlite3
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from core.antigravity.models import (
     AccountRecord,
@@ -24,7 +25,7 @@ def get_default_accounts_db_path() -> Path:
     return Path.home() / ".antigravity-agent" / "cloud_accounts.db"
 
 
-def _extract_expiry_timestamp(payload: dict) -> int | None:
+def _extract_expiry_timestamp(payload: dict[str, Any]) -> int | None:
     for key in ("expiry_timestamp", "expiry_date"):
         raw = payload.get(key)
         if raw is not None and not isinstance(raw, bool):
@@ -58,7 +59,7 @@ def _extract_service_machine_id(raw_device_profile: str | None) -> str | None:
     return None
 
 
-def _normalize_quota_tier(tier: str, models: dict | None) -> str:
+def _normalize_quota_tier(tier: str, models: dict[str, Any] | None) -> str:
     if tier.lower() != "pro" or not models:
         return tier
     has_full_pro_models = any(

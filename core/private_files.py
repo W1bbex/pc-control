@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 from pathlib import Path
+from typing import Any
 
 
 def restrict_file_access(path: Path) -> None:
@@ -34,7 +35,7 @@ def restrict_file_access(path: Path) -> None:
     )
 
 
-def write_private_json(destination: Path, data: dict) -> None:
+def write_private_json(destination: Path, data: dict[str, Any]) -> None:
     destination = Path(destination)
     destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     descriptor, filename = tempfile.mkstemp(prefix=f".{destination.name}.", suffix=".tmp", dir=destination.parent)

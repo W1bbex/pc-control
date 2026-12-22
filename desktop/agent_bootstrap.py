@@ -16,7 +16,7 @@ from core.runtime_config import get_env, load_json_config_file
 from desktop.constants import CONFIG_PATH, LOG_DIR, ensure_env_loaded
 
 
-def ensure_dict_section(cfg: dict, key: str) -> dict:
+def ensure_dict_section(cfg: dict[str, Any], key: str) -> dict[str, Any]:
     section = cfg.get(key)
     if not isinstance(section, dict):
         section = {}
@@ -24,7 +24,7 @@ def ensure_dict_section(cfg: dict, key: str) -> dict:
     return section
 
 
-def load_agent_config(path: Path = CONFIG_PATH) -> dict:
+def load_agent_config(path: Path = CONFIG_PATH) -> dict[str, Any]:
     """Load desktop agent JSON config and apply tier-1 environment overrides."""
     ensure_env_loaded()
     if not path.exists():
@@ -119,7 +119,7 @@ def release_single_instance(mutex: Any, log: logging.Logger) -> None:
         log.debug("Single-instance mutex cleanup skipped: %s", exc)
 
 
-def validate_runtime_config(config: dict, log: logging.Logger) -> tuple[str, int]:
+def validate_runtime_config(config: dict[str, Any], log: logging.Logger) -> tuple[str, int]:
     """Fail-fast validation of HMAC secret, MQTT host/port, and Telegram credentials."""
     try:
         validate_hmac_configuration()

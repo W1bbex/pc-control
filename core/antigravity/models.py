@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, replace
-from typing import Literal
+from typing import Any, Literal
 
 SwitchTarget = Literal["ide", "classic", "agy", "all"]
 
@@ -32,7 +32,7 @@ class QuotaSummary:
     subscription_tier: str = ""
     is_forbidden: bool = False
     buckets: tuple[QuotaBucket, ...] = ()
-    models: dict[str, dict] | None = None
+    models: dict[str, dict[str, Any]] | None = None
     fetched_at: int | None = None
 
 

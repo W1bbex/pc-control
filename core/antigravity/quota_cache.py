@@ -8,6 +8,7 @@ import os
 import tempfile
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 from core.antigravity.models import AccountRecord, QuotaBucket, QuotaSummary
 from core.runtime_config import get_env
@@ -22,7 +23,7 @@ def get_quota_cache_path() -> Path:
     return Path.home() / ".open-ag-local" / "quota_cache.json"
 
 
-def _serialize_quota_entry(quota: QuotaSummary) -> dict:
+def _serialize_quota_entry(quota: QuotaSummary) -> dict[str, Any]:
     return {
         "subscription_tier": quota.subscription_tier,
         "is_forbidden": quota.is_forbidden,
@@ -64,7 +65,7 @@ def save_quota_cache(accounts: list[AccountRecord], cache_path: Path | None = No
         raise
 
 
-def _parse_cached_summary(entry: dict) -> QuotaSummary:
+def _parse_cached_summary(entry: dict[str, Any]) -> QuotaSummary:
     buckets = tuple(
         QuotaBucket(
             bucket_id=str(b.get("bucket_id") or ""),

@@ -20,7 +20,7 @@ from core.atomic_files import write_json_atomic
 LOG = logging.getLogger("pc-control-agent")
 
 
-def _signal_incy_procs(procs: list, method: str) -> None:
+def _signal_incy_procs(procs: list[psutil.Process], method: str) -> None:
     for p in procs:
         try:
             getattr(p, method)()
@@ -59,7 +59,7 @@ def stop_incy_processes() -> bool:
     return True
 
 
-def load_incy_preferences(pref_path: Path) -> dict:
+def load_incy_preferences(pref_path: Path) -> dict[str, Any]:
     """Load INCY preferences.json, raising ValueError if corrupt or non-dict."""
     if not pref_path.exists():
         return {}
@@ -75,7 +75,7 @@ def load_incy_preferences(pref_path: Path) -> dict:
     return data
 
 
-def write_incy_preferences_atomic(pref_path: Path, prefs: dict) -> None:
+def write_incy_preferences_atomic(pref_path: Path, prefs: dict[str, Any]) -> None:
     """Persist INCY preferences.json atomically."""
     write_json_atomic(pref_path, prefs, indent=2)
 
@@ -179,7 +179,7 @@ def check_incy_vpn_active(probe_fn: Callable[..., bool] = run_network_probe) -> 
         return False
 
 
-def get_incy_servers() -> list[dict]:
+def get_incy_servers() -> list[dict[str, Any]]:
     """Read non-Russian servers from %LOCALAPPDATA%\\incy\\incy.db sorted by latency."""
     db_path = Path(os.path.expandvars(r"%LOCALAPPDATA%\incy\incy.db"))
     if not db_path.exists():
@@ -211,7 +211,7 @@ def get_incy_servers() -> list[dict]:
                 LOG.debug("Error closing SQLite connection: %s", exc)
 
 
-def select_target_incy_server(servers: list[dict], current_id: str | None, target_server_id: str | None) -> dict:
+def select_target_incy_server(servers: list[dict[str, Any]], current_id: str | None, target_server_id: str | None) -> dict[str, Any]:
     """Pick the requested server ID or rotate to the next server in latency order."""
     if target_server_id:
         for server in servers:
