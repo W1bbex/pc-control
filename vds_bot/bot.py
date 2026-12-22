@@ -91,17 +91,24 @@ def _effective_settings() -> VdsBotSettings:
     g = globals()
     state_path = g["STATE_PATH"] if g.get("STATE_PATH") is not None else loaded.state_path
     lock_path = g["LOCK_PATH"] if g.get("LOCK_PATH") is not None else get_lock_path(state_path)
+    mqtt_port = g["MQTT_PORT"] if g.get("MQTT_PORT") is not None else loaded.mqtt_port
+    mqtt_use_tls = g["MQTT_USE_TLS"] if g.get("MQTT_USE_TLS") is not None else (
+        mqtt_port == 8883 if g.get("MQTT_PORT") is not None else loaded.mqtt_use_tls
+    )
+    mqtt_ca_certs = g["MQTT_CA_CERTS"] if g.get("MQTT_CA_CERTS") is not None else loaded.mqtt_ca_certs
     return VdsBotSettings(
         telegram_token=g["TELEGRAM_TOKEN"] if g.get("TELEGRAM_TOKEN") is not None else loaded.telegram_token,
         allowed_user_id=g["ALLOWED_USER_ID"] if g.get("ALLOWED_USER_ID") is not None else loaded.allowed_user_id,
         mqtt_username=g["MQTT_USERNAME"] if g.get("MQTT_USERNAME") is not None else loaded.mqtt_username,
         mqtt_password=g["MQTT_PASSWORD"] if g.get("MQTT_PASSWORD") is not None else loaded.mqtt_password,
         mqtt_host=g["MQTT_HOST"] if g.get("MQTT_HOST") is not None else loaded.mqtt_host,
-        mqtt_port=g["MQTT_PORT"] if g.get("MQTT_PORT") is not None else loaded.mqtt_port,
+        mqtt_port=mqtt_port,
         state_path=state_path,
         lock_path=lock_path,
         flow_state_path=loaded.flow_state_path,
         history_db_path=loaded.history_db_path,
+        mqtt_use_tls=mqtt_use_tls,
+        mqtt_ca_certs=mqtt_ca_certs,
     )
 
 
@@ -197,6 +204,8 @@ class PcControlBotApp:
             password=settings.mqtt_password,
             host=settings.mqtt_host,
             port=settings.mqtt_port,
+            use_tls=settings.mqtt_use_tls,
+            ca_certs=settings.mqtt_ca_certs or None,
             on_event_callback=self.mqtt_dispatcher.on_mqtt_event_with_delivery,
         )
         self.power_flow = PowerFlowManager(

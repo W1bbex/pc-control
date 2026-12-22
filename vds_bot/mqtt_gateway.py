@@ -11,6 +11,7 @@ from collections import deque
 from typing import Any
 
 import paho.mqtt.client as mqtt
+from paho.mqtt.enums import CallbackAPIVersion
 
 from . import mqtt_protocol
 from .health_engine import HealthEngine, parse_ts
@@ -47,12 +48,17 @@ TOPIC_ACTIVITY_RESPONSE = "pc/main/windows/activity/response"
 
 
 class MqttGateway:
-    def __init__(self, username: str, password: str, host: str = "127.0.0.1", port: int = 1883, on_event_callback: Any = None) -> None:
+    def __init__(
+        self, username: str, password: str, host: str = "127.0.0.1", port: int = 1883,
+        on_event_callback: Any = None, *, use_tls: bool | None = None, ca_certs: str | None = None,
+    ) -> None:
         self.username = username
         self.password = password
         self.host = host
         self.port = port
         self.on_event_callback = on_event_callback
+        self.use_tls = (port == 8883) if use_tls is None else bool(use_tls)
+        self.ca_certs = (ca_certs or "").strip()
 
         self.mqtt_online = False
         self.health = HealthEngine()
@@ -72,12 +78,13 @@ class MqttGateway:
         self._dispatch_thread = threading.Thread(target=self._dispatch_loop, daemon=True, name="mqtt-event-dispatcher")
 
         self.client = mqtt.Client(
-            callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
-            client_id=f"pc-control-bot-{secrets.token_hex(4)}",
-            clean_session=True,
+            callback_api_version=CallbackAPIVersion.VERSION2,
+            client_id=f"pc-control-bot-{secrets.token_hex(4)}", clean_session=True,
         )
         self.client.reconnect_delay_set(min_delay=1, max_delay=120)
         self.client.username_pw_set(self.username, self.password)
+        if self.use_tls:
+            self.client.tls_set(ca_certs=self.ca_certs or None)
         self.client.on_connect = self._on_connect
         self.client.on_subscribe = self._on_subscribe
         self.client.on_disconnect = self._on_disconnect
@@ -432,11 +439,7 @@ class MqttGateway:
                 and msg_info.mid in self.client._out_messages
             ):
                 self.last_publish_outcome = "queued_uncertain"
-                LOG.warning(
-                    "Publish to %s queued in Paho outbox while disconnected (mid=%s)",
-                    topic,
-                    msg_info.mid,
-                )
+                LOG.warning("Publish to %s queued in Paho outbox while disconnected (mid=%s)", topic, msg_info.mid)
             return False
         except Exception:
             LOG.exception("Publish to %s failed", topic)

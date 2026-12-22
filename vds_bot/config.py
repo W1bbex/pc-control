@@ -43,6 +43,16 @@ def get_history_db_path() -> Path:
     return Path(get_env("TELEMETRY_HISTORY_DB_PATH", DEFAULT_HISTORY_DB_PATH))
 
 
+def _parse_bool_env(name: str, default: bool) -> bool:
+    """Parse an optional boolean environment variable with a strict allowlist."""
+    raw = get_env(name, "").strip().lower()
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    return default
+
+
 @dataclass(frozen=True, slots=True)
 class VdsBotSettings:
     """Snapshot of runtime settings loaded lazily from environment."""
@@ -57,20 +67,25 @@ class VdsBotSettings:
     lock_path: Path
     flow_state_path: Path
     history_db_path: Path
+    mqtt_use_tls: bool = False
+    mqtt_ca_certs: str = ""
 
 
 def load_settings() -> VdsBotSettings:
     """Load VDS bot settings from the current process environment."""
     state_path = get_state_path()
+    mqtt_port = int(get_env("MQTT_PORT") or 1883)
     return VdsBotSettings(
         telegram_token=get_env("TELEGRAM_BOT_TOKEN", ""),
         allowed_user_id=get_allowed_user_id(),
         mqtt_username=get_env("MQTT_USERNAME", "telegram_bot"),
         mqtt_password=get_env("MQTT_PASSWORD", ""),
         mqtt_host=get_env("MQTT_HOST", "127.0.0.1"),
-        mqtt_port=int(get_env("MQTT_PORT") or 1883),
+        mqtt_port=mqtt_port,
         state_path=state_path,
         lock_path=get_lock_path(state_path),
         flow_state_path=get_flow_state_path(),
         history_db_path=get_history_db_path(),
+        mqtt_use_tls=_parse_bool_env("MQTT_USE_TLS", mqtt_port == 8883),
+        mqtt_ca_certs=get_env("MQTT_CA_CERTS", "").strip(),
     )

@@ -688,3 +688,50 @@ def test_mqtt_gateway_suback_controls_mqtt_online():
     gw._on_subscribe(gw.client, None, 43, [1, 1])
     assert gw.mqtt_online is True
     assert gw.health.get_status("mqtt_broker") == "online"
+
+
+def test_mqtt_gateway_tls_configuration(monkeypatch):
+    """Verify TLS is enabled for port 8883 or explicit use_tls=True and skipped for default 127.0.0.1:1883."""
+    from vds_bot.config import load_settings
+    from vds_bot.mqtt_gateway import MqttGateway
+
+    created_clients: list[MagicMock] = []
+
+    def fake_client(*_args, **_kwargs):
+        c = MagicMock()
+        created_clients.append(c)
+        return c
+
+    with patch("vds_bot.mqtt_gateway.mqtt.Client", side_effect=fake_client):
+        gw_default = MqttGateway("u", "p")
+        assert gw_default.use_tls is False
+        created_clients[-1].tls_set.assert_not_called()
+
+        gw_8883 = MqttGateway("u", "p", host="broker.example", port=8883)
+        assert gw_8883.use_tls is True
+        created_clients[-1].tls_set.assert_called_once_with(ca_certs=None)
+
+        gw_explicit = MqttGateway("u", "p", host="127.0.0.1", port=1883, use_tls=True, ca_certs="/etc/ssl/ca.pem")
+        assert gw_explicit.use_tls is True
+        created_clients[-1].tls_set.assert_called_once_with(ca_certs="/etc/ssl/ca.pem")
+
+        gw_disabled = MqttGateway("u", "p", host="broker.example", port=8883, use_tls=False)
+        assert gw_disabled.use_tls is False
+        created_clients[-1].tls_set.assert_not_called()
+
+    monkeypatch.delenv("MQTT_USE_TLS", raising=False)
+    monkeypatch.delenv("MQTT_CA_CERTS", raising=False)
+    monkeypatch.setenv("MQTT_PORT", "1883")
+    s_plain = load_settings()
+    assert s_plain.mqtt_use_tls is False
+    assert s_plain.mqtt_ca_certs == ""
+
+    monkeypatch.setenv("MQTT_PORT", "8883")
+    s_tls = load_settings()
+    assert s_tls.mqtt_use_tls is True
+
+    monkeypatch.setenv("MQTT_USE_TLS", "false")
+    monkeypatch.setenv("MQTT_CA_CERTS", "/tmp/ca.crt")
+    s_override = load_settings()
+    assert s_override.mqtt_use_tls is False
+    assert s_override.mqtt_ca_certs == "/tmp/ca.crt"
