@@ -135,7 +135,7 @@ jobs:
             vds_bot/requirements.txt
       - name: Install VDS bot dependencies
         run: |
-          python -m pip install -r vds_bot/requirements.txt "pytest>=9.0,<10" "pytest-cov>=5.0,<8" "ruff>=0.15,<0.18" "mypy>=1.15,<3"
+          python -m pip install -r vds_bot/requirements.txt "pytest>=9.0,<10" "pytest-cov>=5.0,<8" "ruff>=0.15,<0.18" "mypy>=1.15,<3" "types-psutil>=5.9.0"
           python -m pip check
       - name: Check VDS bot code
         run: python -m ruff check .

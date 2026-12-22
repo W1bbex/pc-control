@@ -6,3 +6,4 @@ anyio>=4.0.0
 matplotlib>=3.7.0
 ruff>=0.15,<0.18
 mypy>=1.15,<3
+types-psutil>=5.9.0
