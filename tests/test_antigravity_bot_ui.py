@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -104,11 +103,6 @@ def test_tg_bot_ui_compliance_zero_raw_emojis_in_text_or_buttons():
         for row in kb["inline_keyboard"]:
             for btn in row:
                 assert not RAW_EMOJI_RE.search(btn["text"]), f"Raw emoji in button label: {btn['text']!r}"
-
-    # Verify router source contains zero raw emoji literals (exempt fallback table lives only in antigravity_ui)
-    root = Path(__file__).resolve().parents[1]
-    src = (root / "vds_bot/routers/antigravity_router.py").read_text(encoding="utf-8")
-    assert not RAW_EMOJI_RE.search(src), "Raw emoji literal found in antigravity_router.py"
 
 
 def test_overview_idle_masking_and_account_detail_flow():

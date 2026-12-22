@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -328,3 +329,14 @@ def test_future_annotations_present() -> None:
         if not has_future:
             violations.append(rel)
     assert not violations, f"Missing 'from __future__ import annotations': {violations}"
+
+
+def test_antigravity_router_has_no_raw_emoji_literals() -> None:
+    raw_emoji_re = re.compile(r"[\U0001f000-\U0001faff\u2600-\u27bf\u2300-\u23ff\u2b50]")
+    router_path = ROOT / "vds_bot" / "routers" / "antigravity_router.py"
+    tree = ast.parse(router_path.read_text(encoding="utf-8"), filename=str(router_path))
+    violations: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and raw_emoji_re.search(node.value):
+            violations.append(f"antigravity_router.py:{node.lineno} contains raw emoji literal {node.value!r}")
+    assert not violations, f"Raw emoji literals in antigravity_router.py: {violations}"
