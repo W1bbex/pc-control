@@ -116,7 +116,7 @@ def _format_overview_account_block(
     return f"{icon} <b>{html.escape(label, quote=False)}</b>{tier_part}{active_part}{email_part}\n   {quota_str}"
 
 
-def antigravity_card_text(data: dict, notice: str = "") -> str:
+def antigravity_card_text(data: dict[str, Any], notice: str = "") -> str:
     """Build compact HTML overview card with active clients, live quotas, and accounts list."""
     payload = data if isinstance(data, dict) else {}
     raw_accounts = payload.get("accounts")
@@ -238,7 +238,7 @@ def _icon_button(text: str, callback_data: str, icon_key: str, *, style: str | N
     return btn
 
 
-def antigravity_card_markup(data: dict) -> dict:
+def antigravity_card_markup(data: dict[str, Any]) -> dict[str, Any]:
     """Build inline keyboard for the unified Antigravity hub card."""
     payload = data if isinstance(data, dict) else {}
     raw_accounts = payload.get("accounts")
@@ -279,7 +279,7 @@ def antigravity_card_markup(data: dict) -> dict:
     return {"inline_keyboard": rows}
 
 
-def antigravity_account_text(data: dict, account_ref: str, notice: str = "") -> str:
+def antigravity_account_text(data: dict[str, Any], account_ref: str, notice: str = "") -> str:
     """Build detail card text for a single selected Antigravity account."""
     payload = data if isinstance(data, dict) else {}
     acc = resolve_acc_from_data(payload, account_ref)
@@ -331,7 +331,7 @@ def antigravity_account_text(data: dict, account_ref: str, notice: str = "") -> 
     return "\n".join(lines)[:4000]
 
 
-def antigravity_account_markup(data: dict, account_ref: str) -> dict:
+def antigravity_account_markup(data: dict[str, Any], account_ref: str) -> dict[str, Any]:
     """Build inline keyboard for selecting switch target or pinging a single account."""
     payload = data if isinstance(data, dict) else {}
     acc = resolve_acc_from_data(payload, account_ref)
@@ -379,7 +379,7 @@ def antigravity_account_markup(data: dict, account_ref: str) -> dict:
     return {"inline_keyboard": [[hero_btn], row_clients, row_extra, [back_btn]]}
 
 
-def antigravity_settings_text(data: dict, notice: str = "") -> str:
+def antigravity_settings_text(data: dict[str, Any], notice: str = "") -> str:
     """Build settings summary text for Antigravity subsystem."""
     payload = data if isinstance(data, dict) else {}
     cfg = settings_from_data(payload)
@@ -423,7 +423,7 @@ def antigravity_settings_text(data: dict, notice: str = "") -> str:
     return "\n".join(lines)[:4000]
 
 
-def antigravity_settings_markup(data: dict) -> dict:
+def antigravity_settings_markup(data: dict[str, Any]) -> dict[str, Any]:
     """Build inline keyboard for toggling persistent Antigravity settings."""
     payload = data if isinstance(data, dict) else {}
     cfg = settings_from_data(payload)

@@ -18,7 +18,7 @@ from vds_bot.tz import MOSCOW
 LOG = logging.getLogger("pc-control-bot.routers.power")
 
 
-def send_confirm_card(app: Any, chat_id: int, message_id: int, text: str, confirm_btn: dict, cancel_target: str) -> None:
+def send_confirm_card(app: Any, chat_id: int, message_id: int, text: str, confirm_btn: dict[str, Any], cancel_target: str) -> None:
     markup = {
         "inline_keyboard": [
             [

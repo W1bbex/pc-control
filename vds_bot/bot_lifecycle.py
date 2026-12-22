@@ -233,7 +233,7 @@ def handle_physical_unlock_and_workspace_trigger(app: Any, chat_id: int) -> None
         app._send_unlock_gesture_update(chat_id, msg_text)
 
 
-def handle_business_message(app: Any, message: dict) -> None:
+def handle_business_message(app: Any, message: dict[str, Any]) -> None:
     """Handle Telegram Business commands such as /player."""
     text = (message.get("text") or "").strip()
     chat_id = (message.get("chat") or {}).get("id") if isinstance(message, dict) else None
@@ -265,7 +265,7 @@ def handle_business_message(app: Any, message: dict) -> None:
     app.mqtt.send_media_command("refresh")
 
 
-def handle_business_connection(app: Any, connection: dict) -> None:
+def handle_business_connection(app: Any, connection: dict[str, Any]) -> None:
     """Log Telegram Business connection changes and warn when can_reply is disabled."""
     conn_id = connection.get("id")
     user_id = connection.get("user", {}).get("id")

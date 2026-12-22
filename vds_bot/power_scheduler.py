@@ -204,7 +204,7 @@ class PowerScheduler:
             return True
         app = self.app
         exp_ts, exp_seq = expected_schedule
-        return app.shutdown.scheduled_ts == exp_ts and app.shutdown.seq == exp_seq
+        return bool(app.shutdown.scheduled_ts == exp_ts and app.shutdown.seq == exp_seq)
 
     def _resolve_shutdown_target(self, chat_id: int, message_id: int | None, back_markup: dict[str, Any], now: float) -> str | None:
         app = self.app

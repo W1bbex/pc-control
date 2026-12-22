@@ -80,7 +80,7 @@ def encode_account_ref(acc_id: str) -> str:
     return "#" + hash_account_id(raw)
 
 
-def resolve_acc_from_data(data: dict, account_ref: str) -> dict | None:
+def resolve_acc_from_data(data: dict[str, Any], account_ref: str) -> dict[str, Any] | None:
     accounts = data.get("accounts") if isinstance(data, dict) else None
     if not isinstance(accounts, list):
         return None
@@ -101,7 +101,7 @@ def resolve_acc_from_data(data: dict, account_ref: str) -> dict | None:
     return None
 
 
-def format_account_label(acc: dict, accounts: list, email_mode: str = "full") -> str:
+def format_account_label(acc: dict[str, Any], accounts: list[dict[str, Any]], email_mode: str = "full") -> str:
     """Return readable display label, disambiguating duplicate names without leaking masked emails."""
     raw_email = str(acc.get("email") or "").strip()
     raw_name = str(acc.get("name") or "").strip()
@@ -219,7 +219,7 @@ def notice_block(notice: str) -> str:
     return f"{tg_icon('check')} <i>{html.escape(clean, quote=False)}</i>\n\n"
 
 
-def settings_from_data(data: dict) -> dict[str, Any]:
+def settings_from_data(data: dict[str, Any]) -> dict[str, Any]:
     raw = data.get("settings") if isinstance(data, dict) else None
     cfg = raw if isinstance(raw, dict) else {}
     return {

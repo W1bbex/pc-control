@@ -13,13 +13,15 @@ from .power_state import (
     FLOW_STATE_FIELD_NAMES,
     FLOW_STATE_PATH,
     OperationToken,
-    PowerFlowStage,
     PowerFlowState,
     build_flow_snapshot,
     clear_persisted_flow_state,
     load_persisted_flow_state_result,
     plan_startup_recovery,
     save_persisted_flow_state,
+)
+from .power_state import (
+    PowerFlowStage as PowerFlowStage,
 )
 from .power_transitions import checked_stage
 from .power_ui import (

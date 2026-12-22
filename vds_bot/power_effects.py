@@ -262,7 +262,7 @@ def start_reboot_flow(
     if send_card:
         text, markup = get_rebooting_card(unlock, workspace_vpn_label)
         send_flow_card(flow, flow_id, chat_id, text, markup)
-    return flow_id
+    return flow_id if isinstance(flow_id, str) else None
 
 
 def send_rebooting_card(flow: Any, flow_id: str | None = None) -> bool:

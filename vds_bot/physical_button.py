@@ -18,11 +18,13 @@ from .physical_events import (
 )
 from .physical_morse import (
     PHYSICAL_RECORD_TIMEOUT_SECONDS,
-    PHYSICAL_TEST_TIMEOUT_SECONDS,
     MorseGestureTracker,
     evaluate_morse_unlock_eligibility,
     is_timed_mode_expired,
     store_recorded_draft_token,
+)
+from .physical_morse import (
+    PHYSICAL_TEST_TIMEOUT_SECONDS as PHYSICAL_TEST_TIMEOUT_SECONDS,
 )
 from .physical_ui import (
     render_password_record_markup,

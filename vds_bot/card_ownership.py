@@ -182,7 +182,8 @@ def pop_card_lease(app: Any, key: str | None) -> CardLease | None:
         return None
     leases = getattr(app, "pending_card_leases", None)
     if isinstance(leases, dict):
-        return leases.pop(key, None)
+        lease = leases.pop(key, None)
+        return lease if isinstance(lease, CardLease) else None
     return None
 
 

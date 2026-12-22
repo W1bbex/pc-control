@@ -373,9 +373,9 @@ class TelemetryHistory:
                 figure.patch.set_facecolor("#111827")
                 figure.suptitle(f"PC CONTROL — {title}", fontsize=17, fontweight="bold")
                 self._plot_telemetry_axes(axes, times, rows, row_by_time)
-                locator = mdates.AutoDateLocator(minticks=4, maxticks=10)
+                locator = mdates.AutoDateLocator(minticks=4, maxticks=10)  # type: ignore[no-untyped-call]
                 axes[3].xaxis.set_major_locator(locator)
-                axes[3].xaxis.set_major_formatter(mdates.ConciseDateFormatter(locator, tz=MOSCOW))
+                axes[3].xaxis.set_major_formatter(mdates.ConciseDateFormatter(locator, tz=MOSCOW))  # type: ignore[no-untyped-call]
                 output = io.BytesIO()
                 figure.savefig(output, format="png", dpi=130, facecolor=figure.get_facecolor())
                 output.seek(0)

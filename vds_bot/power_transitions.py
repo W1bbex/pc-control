@@ -123,7 +123,7 @@ def can_start_power_on(
     return True, expired_waiting_reset
 
 
-def decide_reboot_ack(result: Any, data: dict) -> tuple[Literal["clear_cmd", "ignore", "fail"], str | None]:
+def decide_reboot_ack(result: Any, data: dict[str, Any]) -> tuple[Literal["clear_cmd", "ignore", "fail"], str | None]:
     """Classify reboot ACK result into a pure FSM decision and optional failure reason."""
     if result == "executed":
         return "clear_cmd", None

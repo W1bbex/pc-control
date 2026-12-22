@@ -7,6 +7,7 @@ import json
 import logging
 import math
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -269,7 +270,7 @@ def load_app_state(app: Any, state_path: Path, lock: threading.RLock) -> None:
             LOG.exception("Could not load state.json")
             return
 
-        restorers = (
+        restorers: tuple[tuple[str, Callable[[], Any]], ...] = (
             ("telegram_offset", lambda: setattr(app, "offset", int(data.get("telegram_offset", 0) or 0))),
             ("physical_btn", lambda: _restore_physical_state(app, data)),
             ("shutdown", lambda: _restore_shutdown_state(app, data)),

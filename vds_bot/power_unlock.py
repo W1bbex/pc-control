@@ -54,7 +54,8 @@ def invoke_unlock_launch_cb(
 
 
 def claim_unlock_attempt(flow: Any, now: float) -> tuple[bool, str | None]:
-    return flow.claim_unlock_attempt_state(now)
+    res = flow.claim_unlock_attempt_state(now)
+    return bool(res[0]), (str(res[1]) if res[1] is not None else None)
 
 
 def dispatch_unlock(flow: Any, now: float) -> None:
@@ -247,7 +248,7 @@ def configure_unlocking_flow_locked(
         flow.chat_id = chat_id
     if message_id is not None:
         flow.message_id = message_id
-    return already_unlocking
+    return bool(already_unlocking)
 
 
 def claim_unlock_attempt_state(flow: Any, now: float) -> tuple[bool, str | None]:
@@ -334,7 +335,7 @@ def apply_unlock_decision_state(flow: Any, choice: str, chat_id: int, now: float
         elif choice == "flow_unlock_yes":
             flow.auto_launch_workspace = False
             flow.auto_launch_game = False
-        return already_unlocking
+        return bool(already_unlocking)
 
 
 def prepare_unlock_success_state(

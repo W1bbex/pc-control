@@ -38,7 +38,7 @@ def _start_direct_setup(app: Any, chat_id: int, message_id: int, callback_id: st
     if not ws_id:
         app.ui.answer_callback(callback_id, "ℹ️ Сценарий уже запускается.", alert=True)
         return None
-    return ws_id
+    return str(ws_id)
 
 
 def _prompt_locked_screen(

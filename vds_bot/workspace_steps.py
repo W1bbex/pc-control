@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from .ui_icons import ICONS
 
 
-def _vpn_step(vpn: str) -> dict:
+def _vpn_step(vpn: str) -> dict[str, Any]:
     if str(vpn).lower() == "happ":
         return {
             "id": "happ_vpn",
@@ -24,7 +26,7 @@ def _vpn_step(vpn: str) -> dict:
     }
 
 
-def get_workspace_steps(vpn: str = "incy") -> list[dict]:
+def get_workspace_steps(vpn: str = "incy") -> list[dict[str, Any]]:
     """Return ordered checklist steps for the default workspace setup flow."""
     return [
         {
@@ -66,7 +68,7 @@ def get_workspace_steps(vpn: str = "incy") -> list[dict]:
     ]
 
 
-GAME_INFO: dict[str, dict] = {
+GAME_INFO: dict[str, dict[str, Any]] = {
     "minecraft": {
         "id": "game_minecraft",
         "name": "Minecraft",
@@ -105,7 +107,7 @@ GAME_INFO: dict[str, dict] = {
 }
 
 
-def get_game_steps(game_key: str = "gta5", vpn: str = "incy") -> list[dict]:
+def get_game_steps(game_key: str = "gta5", vpn: str = "incy") -> list[dict[str, Any]]:
     """Return ordered checklist steps for a game launch flow."""
     g_info = GAME_INFO.get(game_key, GAME_INFO["gta5"])
     return [
@@ -130,7 +132,7 @@ def get_game_steps(game_key: str = "gta5", vpn: str = "incy") -> list[dict]:
 WORKSPACE_STEPS = get_workspace_steps("happ")
 
 
-def find_unverified_steps(steps: list[dict], statuses: dict) -> list[str]:
+def find_unverified_steps(steps: list[dict[str, Any]], statuses: dict[str, Any]) -> list[str]:
     """Return labels of required setup steps that were not confirmed with a checkmark."""
     return [
         s["label"]
@@ -139,7 +141,7 @@ def find_unverified_steps(steps: list[dict], statuses: dict) -> list[str]:
     ]
 
 
-def find_skipped_optional_steps(steps: list[dict], statuses: dict) -> list[str]:
+def find_skipped_optional_steps(steps: list[dict[str, Any]], statuses: dict[str, Any]) -> list[str]:
     """Return labels of optional setup steps that did not complete with a checkmark."""
     return [
         s["label"]
