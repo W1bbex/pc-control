@@ -335,3 +335,18 @@ def test_keep_active_vault_token_fresh_guards_and_refresh(tmp_path: Path) -> Non
     updated_store = native_store.load_native_store(tmp_path)
     assert updated_store["last_writer_id"] == saved_payload["writer_id"]
     assert native_store.get_unified_session_marker_path(tmp_path).is_file()
+
+    # CAS: if Vault writer_id changed during refresh, refresh must NOT overwrite the newer switch
+    store_before = dict(updated_store)
+    cur_wid = store_before["last_writer_id"]
+    reads = [_payload(writer_id=cur_wid, expiry=exp_iso), _payload(writer_id="w-concurrent-switch", expiry=exp_iso)]
+    written.clear()
+    assert native_store.keep_active_vault_token_fresh(
+        [acc],
+        home=tmp_path,
+        now=now,
+        refresher=lambda t: TokenData("at-stale", t.refresh_token, int(now) + 3600),
+        read_unified_cred=lambda: reads.pop(0),
+        write_unified_cred=written.append,
+    ) is False
+    assert written == []

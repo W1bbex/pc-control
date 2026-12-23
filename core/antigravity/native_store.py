@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
@@ -27,6 +28,8 @@ from core.antigravity.win_cred import (
 )
 from core.atomic_files import write_bytes_atomic
 from core.runtime_config import get_env
+
+_NATIVE_STORE_LOCK = threading.RLock()
 
 
 def write_file_atomically(path: Path, data: str | bytes) -> None:
@@ -86,13 +89,21 @@ def get_native_tokens_path(home: Path | None = None) -> Path:
     return Path.home() / ".open-ag-local" / "native_tokens.json"
 
 
-def load_native_store(home: Path | None = None) -> dict[str, Any]:
+def _load_native_store_internal(home: Path | None = None, *, raise_on_io_error: bool = False) -> dict[str, Any]:
     path = get_native_tokens_path(home)
     if not path.is_file():
         return {"last_writer_id": "", "native_accounts": {}}
     try:
-        parsed = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
+        raw_text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {"last_writer_id": "", "native_accounts": {}}
+    except OSError:
+        if raise_on_io_error:
+            raise
+        return {"last_writer_id": "", "native_accounts": {}}
+    try:
+        parsed = json.loads(raw_text)
+    except (json.JSONDecodeError, ValueError):
         return {"last_writer_id": "", "native_accounts": {}}
     if not isinstance(parsed, dict):
         return {"last_writer_id": "", "native_accounts": {}}
@@ -102,6 +113,11 @@ def load_native_store(home: Path | None = None) -> dict[str, Any]:
         "last_writer_id": last_id if isinstance(last_id, str) else "",
         "native_accounts": native_map if isinstance(native_map, dict) else {},
     }
+
+
+def load_native_store(home: Path | None = None) -> dict[str, Any]:
+    with _NATIVE_STORE_LOCK:
+        return _load_native_store_internal(home, raise_on_io_error=False)
 
 
 def save_native_store(data: dict[str, Any], home: Path | None = None) -> None:
@@ -160,25 +176,26 @@ def capture_native_unified_credential(
         return False
     email_low, writer_id, tok, rt = parsed
 
-    store = load_native_store(home)
-    if writer_id == store.get("last_writer_id"):
-        return False
-    if accounts and any(acc.email.lower() == email_low and acc.token.refresh_token == rt for acc in accounts):
-        return False
+    with _NATIVE_STORE_LOCK:
+        store = _load_native_store_internal(home, raise_on_io_error=True)
+        if writer_id == store.get("last_writer_id"):
+            return False
+        if accounts and any(acc.email.lower() == email_low and acc.token.refresh_token == rt for acc in accounts):
+            return False
 
-    native_map = dict(store.get("native_accounts") or {})
-    prev = native_map.get(email_low)
-    prev_tok = prev.get("token") if isinstance(prev, dict) else None
-    if prev_tok == tok:
-        return False
+        native_map = dict(store.get("native_accounts") or {})
+        prev = native_map.get(email_low)
+        prev_tok = prev.get("token") if isinstance(prev, dict) else None
+        if prev_tok == tok:
+            return False
 
-    native_map[email_low] = {
-        "token": dict(tok),
-        "saved_at": int(time.time()),
-    }
-    store["native_accounts"] = native_map
-    save_native_store(store, home=home)
-    return True
+        native_map[email_low] = {
+            "token": dict(tok),
+            "saved_at": int(time.time()),
+        }
+        store["native_accounts"] = native_map
+        save_native_store(store, home=home)
+        return True
 
 
 def write_vault_credentials(
@@ -214,9 +231,10 @@ def write_vault_credentials(
 
     def _record_unified_write() -> None:
         if can_persist_store:
-            store = load_native_store(home)
-            store["last_writer_id"] = writer_id
-            save_native_store(store, home=home)
+            with _NATIVE_STORE_LOCK:
+                store = _load_native_store_internal(home, raise_on_io_error=True)
+                store["last_writer_id"] = writer_id
+                save_native_store(store, home=home)
         touch_unified_session_marker(home)
 
     if write_unified_cred is not None:
@@ -237,6 +255,23 @@ def write_vault_credentials(
         write_windows_credential(legacy_payload)
 
 
+def _parse_unified_vault_entry(raw: str | None) -> tuple[str, str, dict[str, Any]] | None:
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    if not isinstance(parsed, dict) or parsed.get("unified") is not True:
+        return None
+    email = str(parsed.get("id_token_email") or "").strip()
+    writer_id = str(parsed.get("writer_id") or "").strip()
+    tok = parsed.get("token")
+    if not email or not writer_id or not isinstance(tok, dict):
+        return None
+    return email, writer_id, tok
+
+
 def keep_active_vault_token_fresh(
     accounts: Sequence[AccountRecord],
     *,
@@ -248,20 +283,10 @@ def keep_active_vault_token_fresh(
     write_unified_cred: Callable[[str], None] = write_unified_windows_credential,
 ) -> bool:
     """Preemptively refresh Vault access_token for our written unified sessions before LS tries."""
-    raw = read_unified_cred()
-    if not raw:
+    entry = _parse_unified_vault_entry(read_unified_cred())
+    if entry is None:
         return False
-    try:
-        parsed = json.loads(raw)
-    except (json.JSONDecodeError, TypeError):
-        return False
-    if not isinstance(parsed, dict) or parsed.get("unified") is not True:
-        return False
-    email = str(parsed.get("id_token_email") or "").strip()
-    writer_id = str(parsed.get("writer_id") or "").strip()
-    tok = parsed.get("token")
-    if not email or not writer_id or not isinstance(tok, dict):
-        return False
+    email, writer_id, tok = entry
 
     store = load_native_store(home)
     if writer_id != store.get("last_writer_id"):
@@ -288,8 +313,16 @@ def keep_active_vault_token_fresh(
     updated_acc = replace(matched, token=refreshed)
     new_writer_id = secrets.token_urlsafe(32)
     payload = build_unified_credential_payload(updated_acc, writer_id=new_writer_id)
-    write_unified_cred(payload)
-    store["last_writer_id"] = new_writer_id
-    save_native_store(store, home=home)
-    touch_unified_session_marker(home)
+    with _NATIVE_STORE_LOCK:
+        # Re-read Vault and store under lock so a concurrent account switch is never overwritten.
+        latest = _parse_unified_vault_entry(read_unified_cred())
+        if latest is None or latest[1] != writer_id:
+            return False
+        latest_store = _load_native_store_internal(home, raise_on_io_error=True)
+        if latest_store.get("last_writer_id") != writer_id:
+            return False
+        write_unified_cred(payload)
+        latest_store["last_writer_id"] = new_writer_id
+        save_native_store(latest_store, home=home)
+        touch_unified_session_marker(home)
     return True
