@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import json
 import logging
-import os
+import math
 import threading
 import time
 from pathlib import Path
 from typing import Any
+
+from core.atomic_files import write_json_atomic
 
 LOG = logging.getLogger("pc-control-bot.premium_checker")
 
@@ -63,15 +65,21 @@ class PremiumChecker:
                 removed = True
         return removed
 
+    @staticmethod
+    def _is_entry_fresh(entry: dict[str, Any] | None, now: float) -> bool:
+        if not isinstance(entry, dict):
+            return False
+        exp = entry.get("expires_at")
+        return (
+            isinstance(exp, (int, float))
+            and not isinstance(exp, bool)
+            and math.isfinite(exp)
+            and exp > now
+        )
+
     def _save_cache(self) -> None:
         try:
-            self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp_path = self.cache_path.with_suffix(f".tmp.{os.getpid()}")
-            tmp_path.write_text(
-                json.dumps(self._memory_cache, indent=2, ensure_ascii=False),
-                encoding="utf-8",
-            )
-            os.replace(tmp_path, self.cache_path)
+            write_json_atomic(self.cache_path, self._memory_cache, indent=2, ensure_ascii=False)
         except Exception as e:
             LOG.warning("Failed to save premium cache to %s: %s", self.cache_path, e)
 
@@ -107,7 +115,7 @@ class PremiumChecker:
             entry = self._memory_cache.get(uid)
             if not entry:
                 return False
-            if entry.get("expires_at", 0) > time.time():
+            if self._is_entry_fresh(entry, time.time()):
                 return bool(entry.get("is_premium", False))
             if allow_stale:
                 return bool(entry.get("is_premium", False))
@@ -132,8 +140,8 @@ class PremiumChecker:
 
         with self._lock:
             entry = self._memory_cache.get(uid)
-            if entry and entry.get("expires_at", 0) > time.time():
-                return bool(entry.get("is_premium", False))
+            if self._is_entry_fresh(entry, time.time()):
+                return bool(entry["is_premium"]) if entry is not None else False
 
         # Need to query API if bot_api provided
         if bot_api:

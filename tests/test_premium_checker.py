@@ -102,3 +102,17 @@ def test_premium_checker_exported_and_attached_to_bot_app():
 
     app.handle_callback({"id": "cb1", "from": {"id": 12345, "is_premium": True}, "data": "noop"})
     mock_checker.record_user.assert_called_with({"id": 12345, "is_premium": True})
+
+
+def test_premium_checker_handles_null_and_nonfinite_expires_at(tmp_path):
+    cache_path = tmp_path / "premium_cache.json"
+    cache_path.write_text(
+        '{"1": {"is_premium": true, "expires_at": null}, "2": {"is_premium": true, "expires_at": true}}',
+        encoding="utf-8",
+    )
+    checker = PremiumChecker(cache_path=cache_path, ttl_seconds=60)
+    assert checker.get_cached_status(1, allow_stale=False) is False
+    assert checker.get_cached_status(2, allow_stale=False) is False
+    assert checker.is_user_premium(1, bot_api=None) is True  # stale fallback still works
+    checker.update_from_user_obj(3, {"id": 3, "is_premium": True})
+    assert list(tmp_path.glob("*.tmp.*")) == []
