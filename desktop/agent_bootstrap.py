@@ -131,7 +131,10 @@ def validate_runtime_config(config: dict[str, Any], log: logging.Logger) -> tupl
         log.error("Missing required 'mqtt.host' configuration")
         sys.exit(1)
     try:
-        mqtt_port = int(mqtt_cfg.get("port", 8883))
+        raw_port = mqtt_cfg.get("port", 8883)
+        if isinstance(raw_port, bool):
+            raise ValueError("bool port is invalid")
+        mqtt_port = int(raw_port)
         if not (1 <= mqtt_port <= 65535):
             raise ValueError("port out of range")
         mqtt_cfg["port"] = mqtt_port
@@ -139,10 +142,13 @@ def validate_runtime_config(config: dict[str, Any], log: logging.Logger) -> tupl
         log.error("Invalid 'mqtt.port' configuration: %r", mqtt_cfg.get("port") if isinstance(mqtt_cfg, dict) else None)
         sys.exit(1)
 
-    tg_conf = config.get("telegram", {})
+    raw_tg_conf = config.get("telegram")
+    tg_conf = raw_tg_conf if isinstance(raw_tg_conf, dict) else {}
     telegram_token = get_env("TELEGRAM_BOT_TOKEN") or tg_conf.get("token") or tg_conf.get("bot_token") or ""
     raw_tg_uid = get_env("TELEGRAM_USER_ID") or tg_conf.get("user_id") or 0
     try:
+        if isinstance(raw_tg_uid, bool):
+            raise ValueError("bool user_id is invalid")
         telegram_user_id = int(raw_tg_uid) if raw_tg_uid else 0
     except (TypeError, ValueError):
         log.error("Invalid TELEGRAM_USER_ID / telegram.user_id")

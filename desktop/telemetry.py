@@ -315,7 +315,6 @@ class TelemetryMixin:
     def publish_telemetry(self) -> None:
         telemetry = self.collect_telemetry()
         with self._get_state_lock():
-            self.last_telemetry = telemetry
             payload = json.dumps(telemetry, ensure_ascii=False)
         self.mqtt.publish(
             TOPIC_TELEMETRY,
