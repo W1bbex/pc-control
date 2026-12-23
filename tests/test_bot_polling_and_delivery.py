@@ -6,6 +6,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
+
 from vds_bot.bot import PcControlBotApp
 from vds_bot.physical_button import PhysicalButtonManager
 
@@ -434,3 +436,28 @@ def test_poll_telegram_updates_handles_retry_after_header_and_error_statuses():
         sleep_fn=sleeps.append, sanitize_error=lambda e: f"sanitized:{e}",
     )
     assert sleeps == [3]
+
+
+def test_business_handlers_ignore_non_dict_and_null_user():
+    from vds_bot.bot_lifecycle import handle_business_connection, handle_business_message
+
+    app = MagicMock()
+    handle_business_message(app, None)  # type: ignore[arg-type]
+    handle_business_message(app, {"text": None, "chat": None, "from": None})
+    handle_business_connection(app, None)  # type: ignore[arg-type]
+    handle_business_connection(app, {"id": "bc-null", "user": None, "is_enabled": True})
+    app.ui.send_message.assert_not_called()
+    app.player.send_player_card.assert_not_called()
+
+
+def test_vds_config_rejects_invalid_bool_and_port(monkeypatch):
+    from vds_bot.config import load_settings
+
+    monkeypatch.setenv("MQTT_USE_TLS", "maybe")
+    with pytest.raises(ValueError, match="MQTT_USE_TLS"):
+        load_settings()
+
+    monkeypatch.setenv("MQTT_USE_TLS", "true")
+    monkeypatch.setenv("MQTT_PORT", "70000")
+    with pytest.raises(ValueError, match="MQTT_PORT"):
+        load_settings()

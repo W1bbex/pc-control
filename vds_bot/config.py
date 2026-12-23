@@ -46,11 +46,13 @@ def get_history_db_path() -> Path:
 def _parse_bool_env(name: str, default: bool) -> bool:
     """Parse an optional boolean environment variable with a strict allowlist."""
     raw = get_env(name, "").strip().lower()
+    if not raw:
+        return default
     if raw in {"1", "true", "yes", "on"}:
         return True
     if raw in {"0", "false", "no", "off"}:
         return False
-    return default
+    raise ValueError(f"Invalid boolean value for {name}: {raw!r}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,7 +76,10 @@ class VdsBotSettings:
 def load_settings() -> VdsBotSettings:
     """Load VDS bot settings from the current process environment."""
     state_path = get_state_path()
-    mqtt_port = int(get_env("MQTT_PORT") or 1883)
+    raw_port = get_env("MQTT_PORT", "").strip()
+    mqtt_port = int(raw_port) if raw_port else 1883
+    if not (1 <= mqtt_port <= 65535):
+        raise ValueError(f"MQTT_PORT out of range (1..65535): {mqtt_port}")
     return VdsBotSettings(
         telegram_token=get_env("TELEGRAM_BOT_TOKEN", ""),
         allowed_user_id=get_allowed_user_id(),

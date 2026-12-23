@@ -235,10 +235,15 @@ def handle_physical_unlock_and_workspace_trigger(app: Any, chat_id: int) -> None
 
 def handle_business_message(app: Any, message: dict[str, Any]) -> None:
     """Handle Telegram Business commands such as /player."""
-    text = (message.get("text") or "").strip()
-    chat_id = (message.get("chat") or {}).get("id") if isinstance(message, dict) else None
+    if not isinstance(message, dict):
+        return
+    raw_text = message.get("text")
+    text = raw_text.strip() if isinstance(raw_text, str) else ""
+    chat_obj = message.get("chat")
+    chat_id = chat_obj.get("id") if isinstance(chat_obj, dict) else None
     conn_id = message.get("business_connection_id")
-    from_id = (message.get("from") or {}).get("id") if isinstance(message, dict) else None
+    from_obj = message.get("from")
+    from_id = from_obj.get("id") if isinstance(from_obj, dict) else None
 
     LOG.info(
         "Business message received: chat_id=%s conn_id=%s from_id=%s text_len=%d",
@@ -267,8 +272,11 @@ def handle_business_message(app: Any, message: dict[str, Any]) -> None:
 
 def handle_business_connection(app: Any, connection: dict[str, Any]) -> None:
     """Log Telegram Business connection changes and warn when can_reply is disabled."""
+    if not isinstance(connection, dict):
+        return
     conn_id = connection.get("id")
-    user_id = connection.get("user", {}).get("id")
+    user_obj = connection.get("user")
+    user_id = user_obj.get("id") if isinstance(user_obj, dict) else None
     is_enabled = connection.get("is_enabled", False)
     rights = connection.get("rights")
     if isinstance(rights, dict) and "can_reply" in rights:

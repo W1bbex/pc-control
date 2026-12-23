@@ -670,3 +670,60 @@ def test_bot_app_physical_unlock_and_workspace_trigger_branches():
     power_flow.prepare_unlock_waiting.assert_called_with(100, auto_launch_workspace=False)
     app.handle_physical_unlock_and_workspace_trigger(100)
     power_flow.prepare_unlock_waiting.assert_called_with(100, auto_launch_workspace=True)
+
+
+def test_bot_handle_callback_fails_closed_on_null_data_missing_id_and_invalid_owner():
+    from vds_bot.bot_state import sanitize_callback_for_log
+
+    ui = MagicMock()
+    bot = PcControlBotApp.create_for_tests(ui=ui, allowed_user_id=0)
+    bot.handle_callback({"id": "cb1", "from": {"id": 0}, "data": "menu"})
+    ui.answer_callback.assert_called_with("cb1", "Отказано", alert=True)
+
+    ui.reset_mock()
+    bot.allowed_user_id = None  # type: ignore[assignment]
+    bot.handle_callback({"id": "cb2", "from": None, "data": "menu"})
+    ui.answer_callback.assert_called_with("cb2", "Отказано", alert=True)
+
+    ui.reset_mock()
+    bot.allowed_user_id = 12345
+    bot.handle_callback({"from": {"id": 12345}, "data": "menu"})
+    ui.answer_callback.assert_not_called()
+
+    ui.reset_mock()
+    with patch("vds_bot.bot.route_power_callback", return_value=False) as mock_power:
+        bot.handle_callback({
+            "id": "cb3",
+            "from": {"id": 12345},
+            "message": {"chat": {"id": 99999}, "message_id": 10},
+            "business_connection_id": "biz-1",
+            "data": None,
+        })
+        mock_power.assert_not_called()
+        ui.answer_callback.assert_called_with("cb3", "Доступ запрещён", alert=True)
+
+    ui.reset_mock()
+    with patch("vds_bot.bot.route_power_callback", return_value=True) as mock_power:
+        bot.handle_callback({
+            "id": "cb4",
+            "from": {"id": 12345},
+            "message": {"chat": {"id": 99999}, "message_id": 11},
+            "business_connection_id": "biz-1",
+            "data": "power_menu",
+        })
+        mock_power.assert_not_called()
+        ui.answer_callback.assert_called_with("cb4", "Доступ запрещён", alert=True)
+
+    ui.reset_mock()
+    with patch("vds_bot.bot.route_player_callback", return_value=True) as mock_player:
+        bot.handle_callback({
+            "id": "cb5",
+            "from": {"id": 12345},
+            "message": {"chat": {"id": 99999}, "message_id": 12},
+            "business_connection_id": "biz-1",
+            "data": "player_toggle_play",
+        })
+        mock_player.assert_called_once()
+
+    assert sanitize_callback_for_log("unlock_pat_add:H") == "unlock_pat_add:<redacted>"
+    assert sanitize_callback_for_log("physical_add:C") == "physical_add:<redacted>"

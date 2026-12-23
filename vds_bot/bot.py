@@ -327,25 +327,32 @@ class PcControlBotApp:
         except Exception as exc:
             LOG.debug("Ignoring premium_checker error: %s", exc)
 
-    def _parse_callback_context(self, callback: dict[str, Any]) -> tuple[Any, Any, Any, Any, Any, Any]:
+    def _parse_callback_context(self, callback: dict[str, Any]) -> tuple[Any, Any, Any, Any, Any, str]:
         msg = callback.get("message") or {}
         is_msg = isinstance(msg, dict)
         chat_obj = msg.get("chat") if is_msg else None
-        from_user_id = (callback.get("from") or {}).get("id")
+        from_obj = callback.get("from")
+        from_user_id = from_obj.get("id") if isinstance(from_obj, dict) else None
         chat_id = chat_obj.get("id") if isinstance(chat_obj, dict) else None
         if chat_id is None:
             chat_id = from_user_id
         message_id = msg.get("message_id") if is_msg else None
         conn_id = callback.get("business_connection_id") or (msg.get("business_connection_id") if is_msg else None)
-        return callback["id"], chat_id, from_user_id, message_id, conn_id, callback.get("data", "")
+        raw_data = callback.get("data")
+        data = raw_data if isinstance(raw_data, str) else ""
+        return callback.get("id", ""), chat_id, from_user_id, message_id, conn_id, data
 
     def handle_callback(self, callback: dict[str, Any]) -> None:
+        if not isinstance(callback, dict):
+            return
         callback_id, chat_id, from_user_id, message_id, business_connection_id, data = self._parse_callback_context(callback)
+        if not callback_id:
+            return
         target_user = self.allowed_user_id
-        if from_user_id != target_user:
+        if type(target_user) is not int or target_user <= 0 or type(from_user_id) is not int or from_user_id != target_user:
             self.ui.answer_callback(callback_id, "Отказано", alert=True)
             return
-        if chat_id != target_user and not data.startswith("player_") and not business_connection_id:
+        if chat_id != target_user and not data.startswith("player_"):
             self.ui.answer_callback(callback_id, "Доступ запрещён", alert=True)
             return
 
