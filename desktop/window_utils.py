@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import threading
 import time
 from collections.abc import Callable
 from ctypes import wintypes
@@ -96,6 +97,19 @@ def _restore_thread_desktop(user32: Any, orig_desk: Any, hdesk: Any) -> None:
         LOG.debug("CloseDesktop failed: %s", exc)
 
 
+_ENUM_LOCK = threading.Lock()
+_ENUM_WINFUNC_CACHE: list[Any] = []
+
+
+def _get_enum_winfunc_type() -> Any:
+    if not _ENUM_WINFUNC_CACHE:
+        winfunc_type = getattr(ctypes, "WINFUNCTYPE", None)
+        if winfunc_type is None:
+            return None
+        _ENUM_WINFUNC_CACHE.append(winfunc_type(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM))
+    return _ENUM_WINFUNC_CACHE[0]
+
+
 def _enumerate_matching_window(
     user32: Any,
     matching_pids: set[Any],
@@ -119,13 +133,14 @@ def _enumerate_matching_window(
             return False
         return True
 
-    winfunc_type = getattr(ctypes, "WINFUNCTYPE", None)
-    if winfunc_type is None:
+    enum_proc = _get_enum_winfunc_type()
+    if enum_proc is None:
         return None
-    enum_proc = winfunc_type(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
-    user32.EnumWindows.argtypes = [enum_proc, wintypes.LPARAM]
-    user32.EnumWindows.restype = wintypes.BOOL
-    user32.EnumWindows(enum_proc(enum_cb), 0)
+    cb_instance = enum_proc(enum_cb)
+    with _ENUM_LOCK:
+        user32.EnumWindows.argtypes = [enum_proc, wintypes.LPARAM]
+        user32.EnumWindows.restype = wintypes.BOOL
+        user32.EnumWindows(cb_instance, 0)
     return window
 
 
@@ -176,8 +191,6 @@ def minimize_workspace_windows_impl(
     if cancel_event.wait(2.0):
         return False
 
-    user32.keybd_event.argtypes = [ctypes.c_ubyte, ctypes.c_ubyte, wintypes.DWORD, ctypes.c_size_t]
-    user32.keybd_event.restype = None
     user32.ShowWindowAsync.argtypes = [wintypes.HWND, ctypes.c_int]
     user32.ShowWindowAsync.restype = wintypes.BOOL
 
