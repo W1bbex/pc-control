@@ -265,6 +265,13 @@ class PowerScheduler:
         msg = queued_text if uncertain else "❌ MQTT недоступен. Выключение не отправлено."
         app.ui.send_message(chat_id, msg, reply_markup=back_markup, message_id=message_id)
 
+    def _rollback_rejected_shutdown_locked(self, cmd_id: str, prev_ts: float | None, next_seq: int | None) -> None:
+        sd = self.app.shutdown
+        if sd.pending_cmd_id == cmd_id:
+            self._clear_pending_shutdown_locked()
+        if prev_ts is not None and next_seq is not None and sd.seq == next_seq and sd.scheduled_ts is None:
+            sd.scheduled_ts = prev_ts
+
     def _dispatch_shutdown_with_id(self, publish_target: str, chat_id: int, source: str, now: float, message_id: int | None, expected_schedule: Any, back_markup: dict[str, Any]) -> bool:
         app = self.app
         app_lock = get_app_state_lock(app)
@@ -273,23 +280,22 @@ class PowerScheduler:
             if not self._matches_expected_schedule(source, expected_schedule):
                 return False
             already_pending = bool(app.shutdown.pending_cmd_id)
+            prev_scheduled_ts = app.shutdown.scheduled_ts if source == "schedule" else None
+            next_seq = None
             if not already_pending:
                 self._set_pending_shutdown_locked(cmd_id, now, source, expected_schedule)
+                next_seq = app.shutdown.seq if source == "schedule" else None
         if already_pending:
             app.ui.send_message(chat_id, "⏳ Команда выключения уже отправлена. Ожидаю подтверждение.", reply_markup=back_markup, message_id=message_id)
             return False
 
         if not self._publish_shutdown(publish_target, command_id=cmd_id):
-            uncertain = getattr(app.mqtt, "last_publish_outcome", "rejected") == "queued_uncertain"
-            if not uncertain:
+            if getattr(app.mqtt, "last_publish_outcome", "rejected") != "queued_uncertain":
                 with app_lock:
-                    if app.shutdown.pending_cmd_id == cmd_id:
-                        self._clear_pending_shutdown_locked()
+                    self._rollback_rejected_shutdown_locked(cmd_id, prev_scheduled_ts, next_seq)
             app.save_state()
             self._notify_shutdown_publish_failure(
-                chat_id,
-                message_id,
-                back_markup,
+                chat_id, message_id, back_markup,
                 queued_text="⚠️ Связь с MQTT нестабильна — команда выключения поставлена в очередь и может дойти до истечения срока. Ожидаю подтверждение.",
             )
             return False
@@ -330,8 +336,7 @@ class PowerScheduler:
         return True
 
     def _dispatch_shutdown_command(self, publish_target: str, chat_id: int, source: str, now: float, message_id: int | None, expected_schedule: Any, back_markup: dict[str, Any]) -> bool:
-        gen_id = getattr(type(self.app.mqtt), "generate_command_id", None)
-        if callable(gen_id):
+        if callable(getattr(type(self.app.mqtt), "generate_command_id", None)):
             return self._dispatch_shutdown_with_id(publish_target, chat_id, source, now, message_id, expected_schedule, back_markup)
         return self._dispatch_shutdown_legacy(publish_target, chat_id, source, now, message_id, expected_schedule, back_markup)
 
@@ -482,11 +487,7 @@ class PowerScheduler:
 
         if schedule_action == "save_stale":
             app.save_state()
-            app.ui.send_message(
-                target_user,
-                "ℹ️ Таймер выключения просрочен (агент был недоступен более 10 минут) и отменён.",
-                reply_markup=app.ui.templates.shutdown_menu_markup(),
-            )
+            app.ui.send_message(target_user, "ℹ️ Таймер выключения просрочен (агент был недоступен более 10 минут) и отменён.", reply_markup=app.ui.templates.shutdown_menu_markup())
         elif schedule_action == "evaluate":
             self._evaluate_scheduled_shutdown(now, target_user, sched_ts, sched_seq)
 

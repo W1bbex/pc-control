@@ -686,3 +686,24 @@ def test_dashboard_auto_refresh_aborts_if_screen_changes_before_delivery():
     ui.delivery.close(timeout=2.0)
 
     ui.call_raw.assert_not_called()
+
+
+def test_rejected_scheduled_shutdown_restores_scheduled_ts():
+    from vds_bot.bot_state import ShutdownState
+
+    target_ts = time.time() - 5.0
+    app = MagicMock()
+    app.allowed_user_id = 12345
+    app.shutdown = ShutdownState(scheduled_ts=target_ts, seq=3)
+    app.mqtt.generate_command_id.return_value = "sys-sched-1"
+    app.mqtt.publish_system_action.return_value = None
+    app.mqtt.last_publish_outcome = "rejected"
+    app.ui.templates.back_button.return_value = [{"text": "Назад", "callback_data": "menu"}]
+
+    sched = PowerScheduler(app)
+    ok = sched._dispatch_shutdown_with_id(
+        "system", 12345, "schedule", time.time(), None, (target_ts, 3), {"inline_keyboard": []}
+    )
+    assert ok is False
+    assert app.shutdown.pending_cmd_id is None
+    assert app.shutdown.scheduled_ts == target_ts
