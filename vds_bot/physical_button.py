@@ -247,7 +247,7 @@ class PhysicalButtonManager:
                 if self.mode != expected_mode:
                     return
                 if update_input_id:
-                    if (self.input_message_id or self.active_message_id) == target_msg_id:
+                    if not match_active_id or (self.input_message_id or self.active_message_id) == target_msg_id:
                         self.input_message_id = res["message_id"]
                         self.active_message_id = res["message_id"]
                 elif not match_active_id or self.active_message_id == target_msg_id:

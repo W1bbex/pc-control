@@ -474,3 +474,36 @@ def test_esp_status_heartbeat_syncs_pbtn_locked_after_reconnect():
     })
     assert app.physical_btn.esp_locked is True
     app.save_state.assert_called_once()
+
+
+def test_physical_start_test_ack_binds_message_id_for_press_updates():
+    ui = MagicMock()
+    ui.send_message.return_value = {"message_id": 888}
+    btn = PhysicalButtonManager(ui, MagicMock())
+    btn.pending_command_id = "cmd-test-1"
+    btn.pending_action_kind = "start_test"
+    btn.pending_action_message_id = 42
+    btn.input_message_id = None
+    btn.active_message_id = None
+
+    btn.handle_ack({"id": "cmd-test-1", "result": "executed"}, 123)
+    assert btn.mode == "test"
+    assert btn.input_message_id == 888
+    assert btn.active_message_id == 888
+
+
+def test_physical_router_rejects_invalid_pattern_symbols():
+    from vds_bot.routers.physical_router import route_physical_callback
+
+    app = MagicMock()
+    app.physical_btn = PhysicalButtonManager(app.ui, app.mqtt)
+    app.physical_btn.mode = "record_password"
+    assert route_physical_callback(app, "physical_add:X", 123, 42, "cb-bad1") is True
+    assert app.physical_btn.password_draft == []
+    assert app.ui.answer_callback.call_args.kwargs["alert"] is True
+
+    app.physical_btn.mode = "record_unlock_pattern"
+    app.physical_btn.unlock_draft = ["C"]
+    assert route_physical_callback(app, "unlock_pat_add:Z", 123, 42, "cb-bad2") is True
+    assert app.physical_btn.unlock_draft == ["C"]
+    assert app.ui.answer_callback.call_args.kwargs["alert"] is True

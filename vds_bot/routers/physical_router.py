@@ -311,8 +311,14 @@ def route_physical_callback(app: Any, data: str, chat_id: int, message_id: int, 
         return _handle_record_save(app, data, chat_id, message_id, callback_id)
     if data.startswith("physical_add:"):
         symbol = data.split(":", 1)[1]
+        if symbol not in {"C", "H"}:
+            app.ui.answer_callback(callback_id, "Некорректный символ", alert=True)
+            return True
         return _edit_password_draft(app, chat_id, message_id, callback_id, _mutate_add_password_symbol(symbol))
     if data.startswith("unlock_pat_add:"):
         symbol = data.split(":", 1)[1]
+        if symbol not in {"C", "H"}:
+            app.ui.answer_callback(callback_id, "Некорректный символ", alert=True)
+            return True
         return _edit_unlock_draft(app, chat_id, message_id, callback_id, _mutate_add_unlock_symbol(symbol))
     return False
