@@ -91,7 +91,18 @@ class MqttGateway:
         self.client.on_message = self._on_message
         self._pending_subscribe_mid: int | None = None
         self._esp_pbtn_locked: bool | None = None
-        self.last_publish_outcome = "rejected"
+        self._publish_local = threading.local()
+
+    @property
+    def last_publish_outcome(self) -> str:
+        local = getattr(self, "_publish_local", None)
+        return str(getattr(local, "outcome", "rejected")) if local is not None else "rejected"
+
+    @last_publish_outcome.setter
+    def last_publish_outcome(self, value: str) -> None:
+        if getattr(self, "_publish_local", None) is None:
+            self._publish_local = threading.local()
+        self._publish_local.outcome = value
 
     def start(self) -> None:
         self._stop_event.clear()
@@ -116,8 +127,8 @@ class MqttGateway:
         self._stop_event.set()
         try:
             if hasattr(self, "client") and self.client is not None:
-                self.client.loop_stop()
                 self.client.disconnect()
+                self.client.loop_stop()
         except Exception as e:
             LOG.warning("Error stopping MQTT client: %s", e)
         current = threading.current_thread()
@@ -148,18 +159,10 @@ class MqttGateway:
     def _on_connect(self, client: Any, userdata: Any, flags: Any, reason_code: Any, properties: Any = None) -> None:
         if reason_code == 0:
             topics = [
-                (TOPIC_SYSTEM_STATUS, 1),
-                (TOPIC_DESKTOP_STATUS, 1),
-                (TOPIC_ESP_STATUS, 1),
-                (TOPIC_PHYSICAL_INPUT, 1),
-                (TOPIC_SYSTEM_ACK, 1),
-                (TOPIC_DESKTOP_ACK, 1),
-                (TOPIC_GENERAL_ACK, 1),
-                (TOPIC_TELEMETRY, 1),
-                (TOPIC_SYSTEM_TELEMETRY, 1),
-                (TOPIC_TELEMETRY_LEGACY, 1),
-                (TOPIC_SCREENSHOT, 1),
-                (TOPIC_MEDIA_STATUS, 1),
+                (TOPIC_SYSTEM_STATUS, 1), (TOPIC_DESKTOP_STATUS, 1), (TOPIC_ESP_STATUS, 1),
+                (TOPIC_PHYSICAL_INPUT, 1), (TOPIC_SYSTEM_ACK, 1), (TOPIC_DESKTOP_ACK, 1),
+                (TOPIC_GENERAL_ACK, 1), (TOPIC_TELEMETRY, 1), (TOPIC_SYSTEM_TELEMETRY, 1),
+                (TOPIC_TELEMETRY_LEGACY, 1), (TOPIC_SCREENSHOT, 1), (TOPIC_MEDIA_STATUS, 1),
                 (TOPIC_ACTIVITY_RESPONSE, 1),
             ]
             try:
@@ -202,6 +205,7 @@ class MqttGateway:
     def _on_disconnect(self, client: Any, userdata: Any, flags: Any, reason_code: Any, properties: Any = None) -> None:
         LOG.warning("MQTT disconnected: %s", reason_code)
         self.mqtt_online = False
+        self._pending_subscribe_mid = None
         self._unlock_candidate = None
         self._esp_pbtn_locked = None
         with self.health.transaction():
@@ -275,18 +279,13 @@ class MqttGateway:
     def _on_telemetry_message(self, topic: str, payload: str, retain: bool) -> None:
         try:
             telemetry_data = self._parse_json_dict(payload, "Telemetry payload")
-            ts = telemetry_data.get("ts", telemetry_data.get("timestamp"))
-            boot_id = telemetry_data.get("boot_id")
+            ts, boot_id = telemetry_data.get("ts", telemetry_data.get("timestamp")), telemetry_data.get("boot_id")
             accepted = self.health.update("telemetry", "fresh", ts=ts, boot_id=boot_id, is_retained=retain)
             self._emit_health_state()
             if accepted and self.health.get_status("telemetry") == "fresh":
-                emitted_payload = {**telemetry_data, "_retained": True} if retain else telemetry_data
-                self._emit("telemetry", emitted_payload)
+                self._emit("telemetry", {**telemetry_data, "_retained": True} if retain else telemetry_data)
             else:
-                LOG.debug(
-                    "Ignoring stale/rejected telemetry on %s (retained=%s, status=%s)",
-                    topic, retain, self.health.get_status("telemetry"),
-                )
+                LOG.debug("Ignoring stale/rejected telemetry on %s (retained=%s, status=%s)", topic, retain, self.health.get_status("telemetry"))
         except Exception as e:
             LOG.warning("Failed parsing telemetry on %s: %s", topic, e)
 

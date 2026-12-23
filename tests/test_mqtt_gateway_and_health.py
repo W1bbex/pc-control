@@ -735,3 +735,25 @@ def test_mqtt_gateway_tls_configuration(monkeypatch):
     s_override = load_settings()
     assert s_override.mqtt_use_tls is False
     assert s_override.mqtt_ca_certs == "/tmp/ca.crt"
+
+
+def test_mqtt_gateway_thread_local_outcome_and_disconnect_before_loop_stop():
+    from vds_bot.mqtt_gateway import MqttGateway
+
+    call_order: list[str] = []
+    with patch("vds_bot.mqtt_gateway.mqtt.Client") as mock_cls:
+        client = mock_cls.return_value
+        client.disconnect.side_effect = lambda: call_order.append("disconnect")
+        client.loop_stop.side_effect = lambda: call_order.append("loop_stop")
+        gw = MqttGateway("u", "p")
+        gw.last_publish_outcome = "queued_uncertain"
+
+        other_thread_outcome: list[str] = []
+        t = threading.Thread(target=lambda: other_thread_outcome.append(gw.last_publish_outcome))
+        t.start()
+        t.join(timeout=2.0)
+        assert other_thread_outcome == ["rejected"]
+        assert gw.last_publish_outcome == "queued_uncertain"
+
+        gw.stop(timeout=0.5)
+        assert call_order == ["disconnect", "loop_stop"]
