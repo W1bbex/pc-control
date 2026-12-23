@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from core.agent_common import (
     execute_common_agent_action,
+    forget_command_id,
     get_bounded_pending_semaphore,
     parse_and_validate_command,
     submit_command_with_deadline,
@@ -331,6 +332,7 @@ class ActionDispatcherMixin:
             expires,
             acknowledge=self.acknowledge,
             pending_sem=pending_sem,
+            on_busy=lambda cid: forget_command_id(self, cid, log=LOG),
             log=LOG,
             label=f"desktop action={action}",
         )

@@ -221,6 +221,24 @@ def get_bounded_pending_semaphore(
     return sem
 
 
+def forget_command_id(owner: Any, command_id: str, *, log: logging.Logger = LOG) -> None:
+    """Best-effort rollback of a deduplication ID when rejected before execution (e.g. queue busy)."""
+    lock = getattr(owner, "state_lock", None)
+    if lock is None:
+        return
+    with lock:
+        processed = getattr(owner, "processed_ids", None)
+        if not isinstance(processed, list) or command_id not in processed:
+            return
+        owner.processed_ids = [cid for cid in processed if cid != command_id]
+        save_fn = getattr(owner, "save_state", None)
+        if callable(save_fn):
+            try:
+                save_fn()
+            except OSError as exc:
+                log.warning("Failed persisting rollback of command_id=%s: %s", command_id, exc)
+
+
 def submit_command_with_deadline(
     executor: Any,
     execute_fn: Callable[..., Any],
@@ -231,12 +249,15 @@ def submit_command_with_deadline(
     *,
     acknowledge: Callable[..., Any],
     pending_sem: threading.BoundedSemaphore | None = None,
+    on_busy: Callable[[str], None] | None = None,
     log: logging.Logger = LOG,
     label: str = "action",
 ) -> bool:
     """Enqueue an action only when capacity permits and drop it if TTL expires while queued."""
     if pending_sem is not None and not pending_sem.acquire(blocking=False):
         log.warning("Rejecting %s id=%s: pending queue is full", label, command_id)
+        if on_busy is not None:
+            on_busy(command_id)
         acknowledge(command_id, "busy", {"error": "action_queue_full"})
         return False
 

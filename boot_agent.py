@@ -18,6 +18,7 @@ import psutil
 from core.agent_common import (
     build_paho_mqtt_client,
     ensure_mqtt_thread,
+    forget_command_id,
     get_bounded_pending_semaphore,
     parse_and_validate_command,
     submit_command_with_deadline,
@@ -334,6 +335,7 @@ class SystemAgent(HardwareMonitorMixin, ProcessManagerMixin):
             expires,
             acknowledge=self.acknowledge,
             pending_sem=pending_sem,
+            on_busy=lambda cid: forget_command_id(self, cid, log=LOG),
             log=LOG,
             label=f"system action={action}",
         )
