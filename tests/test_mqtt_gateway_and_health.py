@@ -757,3 +757,18 @@ def test_mqtt_gateway_thread_local_outcome_and_disconnect_before_loop_stop():
 
         gw.stop(timeout=0.5)
         assert call_order == ["disconnect", "loop_stop"]
+
+
+def test_health_engine_propagates_boot_id_and_evaluate_is_pure():
+    he = HealthEngine()
+    now = time.time()
+    he.update("mqtt_broker", "online")
+    assert he.set_graceful_shutdown(reason="shutdown", boot_id="boot-1", ts=now) is True
+    assert he.components["windows_desktop"].boot_id == "boot-1"
+    assert he.components["telemetry"].boot_id == "boot-1"
+    assert he.update("windows_desktop", "online", boot_id="boot-1", ts=now - 5.0, is_retained=False) is False
+
+    # Querying evaluate_pc_state while one component is online must NOT mutate shutdown flags
+    he.components["windows_system"].status = "online"
+    he.evaluate_pc_state(telemetry_age=5.0, now=now + 1.0)
+    assert he.graceful_shutdown_until > 0.0

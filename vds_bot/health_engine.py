@@ -307,8 +307,10 @@ class HealthEngine:
                 if key in self.components:
                     self.components[key].status = "offline"
                     self.components[key].last_ts = max(self.components[key].last_ts, now_ts)
-            if boot_id and "windows_system" in self.components:
-                self.components["windows_system"].boot_id = boot_id
+            if boot_id:
+                for key in PC_LIFECYCLE_COMPONENTS:
+                    if key in self.components:
+                        self.components[key].boot_id = boot_id
             if "windows_session" in self.components:
                 self.components["windows_session"].status = "unknown"
             self._record_log(logging.INFO, "Graceful shutdown recorded at %.2f (reason=%s)", now_ts, reason)
@@ -374,10 +376,6 @@ class HealthEngine:
         offline_statuses = ("offline", "unknown", "stale", "shutdown", "graceful_shutdown")
         is_both_offline = sys_status in offline_statuses and desk_status in offline_statuses
         if not is_both_offline:
-            if now < self.shutdown_observed_until:
-                self.clear_shutdown_observed()
-            if now < self.graceful_shutdown_until:
-                self.clear_graceful_shutdown()
             return None
 
         if now < self.shutdown_observed_until:
