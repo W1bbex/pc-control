@@ -6,6 +6,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from .auto_led import AUTO_LED_SEND_LOCK
 from .bot_state import get_app_state_lock
 
 LOG = logging.getLogger("pc-control-bot.action_helpers")
@@ -41,21 +42,22 @@ def apply_led_power(app: Any, turn_on: bool) -> Any:
     """Apply LED on/off state and publish corresponding ESP MQTT command."""
     state = "on" if turn_on else "off"
     app_lock = get_app_state_lock(app)
-    with app_lock:
-        color = getattr(app, "user_led_color", None) if turn_on else None
-    if turn_on:
-        cmd_id = app.mqtt.publish_esp_action("LED_COLOR", value=color) if color else app.mqtt.publish_esp_action("LED_ON")
-    else:
-        cmd_id = app.mqtt.publish_esp_action("LED_OFF")
+    with AUTO_LED_SEND_LOCK:
+        with app_lock:
+            color = getattr(app, "user_led_color", None) if turn_on else None
+        if turn_on:
+            cmd_id = app.mqtt.publish_esp_action("LED_COLOR", value=color) if color else app.mqtt.publish_esp_action("LED_ON")
+        else:
+            cmd_id = app.mqtt.publish_esp_action("LED_OFF")
 
-    if not cmd_id:
-        LOG.warning("Failed to publish LED action to ESP via MQTT")
-        return None
+        if not cmd_id:
+            LOG.warning("Failed to publish LED action to ESP via MQTT")
+            return None
 
-    with app_lock:
-        app.user_led_state = state
-        app.last_auto_led_state = state
-        app._auto_led_seq = getattr(app, "_auto_led_seq", 0) + 1
+        with app_lock:
+            app.user_led_state = state
+            app.last_auto_led_state = state
+            app._auto_led_seq = getattr(app, "_auto_led_seq", 0) + 1
     if hasattr(app, "save_state"):
         app.save_state()
     return cmd_id
@@ -67,16 +69,17 @@ def apply_led_preset(app: Any, preset_id: str) -> tuple[str, str, Any] | None:
     if not entry:
         return None
     rgb, name = entry
-    cmd_id = app.mqtt.publish_esp_action("LED_COLOR", value=rgb)
-    if not cmd_id:
-        LOG.warning("Failed to publish LED_COLOR to ESP via MQTT")
-        return None
+    with AUTO_LED_SEND_LOCK:
+        cmd_id = app.mqtt.publish_esp_action("LED_COLOR", value=rgb)
+        if not cmd_id:
+            LOG.warning("Failed to publish LED_COLOR to ESP via MQTT")
+            return None
 
-    with get_app_state_lock(app):
-        app.user_led_state = "on"
-        app.last_auto_led_state = "on"
-        app.user_led_color = rgb
-        app._auto_led_seq = getattr(app, "_auto_led_seq", 0) + 1
+        with get_app_state_lock(app):
+            app.user_led_state = "on"
+            app.last_auto_led_state = "on"
+            app.user_led_color = rgb
+            app._auto_led_seq = getattr(app, "_auto_led_seq", 0) + 1
     if hasattr(app, "save_state"):
         app.save_state()
     return rgb, name, cmd_id
