@@ -311,6 +311,77 @@ def test_unauthorized_user_metadata_not_recorded_and_expired_cache_pruned(tmp_pa
     assert reloaded.get_cached_status(100, allow_stale=False) is True
 
 
+def test_poller_clamps_non_finite_retry_after_and_skips_malformed_updates():
+    import math
+
+    from vds_bot.telegram_poller import _extract_retry_after, poll_telegram_updates
+
+    assert _extract_retry_after({"parameters": {"retry_after": float("nan")}}, default=5.0) == 5.0
+    assert _extract_retry_after({"parameters": {"retry_after": float("inf")}}, default=5.0) == 5.0
+    assert _extract_retry_after({"parameters": {"retry_after": 1e9}}, default=5.0) == 300.0
+    assert _extract_retry_after({"parameters": {"retry_after": True}}, default=5.0) == 5.0
+
+    sleeps: list[float] = []
+    updates: list[dict] = []
+    offsets: list[int] = []
+    sess = MagicMock()
+
+    # Non-dict JSON body
+    bad_body = MagicMock(status_code=200, headers={})
+    bad_body.json.return_value = ["not-a-dict"]
+    sess.post.return_value = bad_body
+    poll_telegram_updates(
+        sess, "123:ABC", 10,
+        is_running=lambda: True,
+        on_update=updates.append,
+        on_offset=offsets.append,
+        sleep_fn=sleeps.append,
+        sanitize_error=str,
+    )
+    assert updates == [] and offsets == [] and sleeps == [2.0]
+
+    # Null result & malformed updates mixed with valid update
+    mixed = MagicMock(status_code=200, headers={})
+    mixed.json.return_value = {"ok": True, "result": [None, {"no_id": True}, {"update_id": True}, {"update_id": 42}]}
+    sess.post.return_value = mixed
+    poll_telegram_updates(
+        sess, "123:ABC", 10,
+        is_running=lambda: True,
+        on_update=updates.append,
+        on_offset=offsets.append,
+        sleep_fn=sleeps.append,
+        sanitize_error=str,
+    )
+    assert updates == [{"update_id": 42}]
+    assert offsets == [43]
+    assert math.isfinite(_extract_retry_after({"parameters": {"retry_after": "nan"}}, default=5.0))
+
+
+def test_business_handlers_ignore_non_dict_and_null_user():
+    from vds_bot.bot_lifecycle import handle_business_connection, handle_business_message
+
+    app = MagicMock()
+    handle_business_message(app, None)  # type: ignore[arg-type]
+    handle_business_message(app, {"text": None, "chat": None, "from": None})
+    handle_business_connection(app, None)  # type: ignore[arg-type]
+    handle_business_connection(app, {"id": "bc-null", "user": None, "is_enabled": True})
+    app.ui.send_message.assert_not_called()
+    app.player.send_player_card.assert_not_called()
+
+
+def test_vds_config_rejects_invalid_bool_and_port(monkeypatch):
+    from vds_bot.config import load_settings
+
+    monkeypatch.setenv("MQTT_USE_TLS", "maybe")
+    with pytest.raises(ValueError, match="MQTT_USE_TLS"):
+        load_settings()
+
+    monkeypatch.setenv("MQTT_USE_TLS", "true")
+    monkeypatch.setenv("MQTT_PORT", "70000")
+    with pytest.raises(ValueError, match="MQTT_PORT"):
+        load_settings()
+
+
 def test_register_commands_warns_when_api_returns_none(caplog):
     """Verify register_commands does not log success when Telegram returns None."""
     import logging
@@ -436,28 +507,3 @@ def test_poll_telegram_updates_handles_retry_after_header_and_error_statuses():
         sleep_fn=sleeps.append, sanitize_error=lambda e: f"sanitized:{e}",
     )
     assert sleeps == [3]
-
-
-def test_business_handlers_ignore_non_dict_and_null_user():
-    from vds_bot.bot_lifecycle import handle_business_connection, handle_business_message
-
-    app = MagicMock()
-    handle_business_message(app, None)  # type: ignore[arg-type]
-    handle_business_message(app, {"text": None, "chat": None, "from": None})
-    handle_business_connection(app, None)  # type: ignore[arg-type]
-    handle_business_connection(app, {"id": "bc-null", "user": None, "is_enabled": True})
-    app.ui.send_message.assert_not_called()
-    app.player.send_player_card.assert_not_called()
-
-
-def test_vds_config_rejects_invalid_bool_and_port(monkeypatch):
-    from vds_bot.config import load_settings
-
-    monkeypatch.setenv("MQTT_USE_TLS", "maybe")
-    with pytest.raises(ValueError, match="MQTT_USE_TLS"):
-        load_settings()
-
-    monkeypatch.setenv("MQTT_USE_TLS", "true")
-    monkeypatch.setenv("MQTT_PORT", "70000")
-    with pytest.raises(ValueError, match="MQTT_PORT"):
-        load_settings()

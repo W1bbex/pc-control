@@ -6,8 +6,10 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import threading
+import time
 import weakref
 from collections.abc import Callable
 from typing import Any
@@ -165,22 +167,53 @@ class TelegramBotApi:
             ]
         return sanitized
 
+    @staticmethod
+    def _extract_retry_delay(method: str, response: Any, data: Any, attempt: int) -> float | None:
+        status_code = getattr(response, "status_code", None)
+        if status_code == 429 or (isinstance(data, dict) and data.get("error_code") == 429):
+            params = data.get("parameters") if isinstance(data, dict) else None
+            raw = params.get("retry_after") if isinstance(params, dict) else None
+            if raw is None:
+                headers = getattr(response, "headers", None)
+                raw = headers.get("Retry-After") if headers is not None and hasattr(headers, "get") else None
+            if raw is None or isinstance(raw, bool):
+                return 1.0
+            try:
+                delay = float(raw)
+            except (TypeError, ValueError):
+                return 1.0
+            if not math.isfinite(delay) or delay > 5.0:
+                return None
+            return max(0.1, delay)
+        if status_code in (502, 503, 504) and method.startswith(("edit", "answer", "delete", "get")):
+            return float(0.5 * (2**attempt))
+        return None
+
     def call_raw(self, method: str, payload: dict[str, Any] | None = None, timeout: float = 25) -> dict[str, Any]:
         url = f"{self.api_url}/{method}"
         if payload and isinstance(payload, dict) and "reply_markup" in payload:
             payload = dict(payload)
             payload["reply_markup"] = self._sanitize_reply_markup(payload["reply_markup"])
-        try:
-            response = self.session.post(url, json=payload or {}, timeout=timeout)
+        max_retries = 2
+        for attempt in range(max_retries + 1):
             try:
-                data = response.json()
-                if not isinstance(data, dict):
-                    return {"ok": False, "description": f"Unexpected JSON type: {type(data).__name__}"}
+                response = self.session.post(url, json=payload or {}, timeout=timeout)
+                try:
+                    data = response.json()
+                    if not isinstance(data, dict):
+                        return {"ok": False, "description": f"Unexpected JSON type: {type(data).__name__}"}
+                except Exception:
+                    data = {"ok": False, "description": f"HTTP {response.status_code}"}
+                if not data.get("ok") and attempt < max_retries:
+                    delay = self._extract_retry_delay(method, response, data, attempt)
+                    if delay is not None:
+                        LOG.warning("Telegram API %s transient error (attempt %d/%d); retrying in %.2fs", method, attempt + 1, max_retries + 1, delay)
+                        time.sleep(delay)
+                        continue
                 return data
-            except Exception:
-                return {"ok": False, "description": f"HTTP {response.status_code}"}
-        except Exception as e:
-            return {"ok": False, "description": self.sanitize_error(e)}
+            except Exception as e:
+                return {"ok": False, "description": self.sanitize_error(e)}
+        return {"ok": False, "description": f"Telegram API {method} exhausted retries"}
 
     def call(self, method: str, payload: dict[str, Any] | None = None, timeout: float = 25) -> Any:
         data = self.call_raw(method, payload, timeout=timeout)

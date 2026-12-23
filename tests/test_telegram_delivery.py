@@ -538,3 +538,47 @@ def test_telegram_ui_media_document_caption_and_error_paths():
         assert cb_calls[0][1]["show_alert"] is True
     finally:
         ui.close_sessions()
+
+
+def test_call_raw_retries_429_and_idempotent_5xx_only():
+    ui = TelegramBotApi("123:TOKEN")
+    try:
+        r429 = MagicMock(status_code=429, headers={"Retry-After": "0.1"})
+        r429.json.return_value = {"ok": False, "error_code": 429, "parameters": {"retry_after": 0.1}}
+        r_ok = MagicMock(status_code=200, headers={})
+        r_ok.json.return_value = {"ok": True, "result": {"message_id": 99}}
+
+        ui._session_override = MagicMock()
+        ui._session_override.post.side_effect = [r429, r_ok]
+        with patch("vds_bot.telegram_client.time.sleep") as mock_sleep:
+            res = ui.call_raw("sendMessage", {"chat_id": 1, "text": "hi"})
+        assert res["ok"] is True
+        assert ui._session_override.post.call_count == 2
+        mock_sleep.assert_called_once()
+
+        # Idempotent edit retries 503
+        r503 = MagicMock(status_code=503, headers={})
+        r503.json.return_value = {"ok": False, "description": "Bad Gateway"}
+        ui._session_override.post.side_effect = [r503, r_ok]
+        with patch("vds_bot.telegram_client.time.sleep"):
+            res_edit = ui.call_raw("editMessageText", {"chat_id": 1, "message_id": 1, "text": "x"})
+        assert res_edit["ok"] is True
+        assert ui._session_override.post.call_count == 4
+
+        # Non-idempotent sendMessage does NOT retry 503
+        ui._session_override.post.side_effect = [r503, r_ok]
+        with patch("vds_bot.telegram_client.time.sleep"):
+            res_send = ui.call_raw("sendMessage", {"chat_id": 1, "text": "x"})
+        assert res_send["ok"] is False
+        assert ui._session_override.post.call_count == 5
+
+        # Excessively long retry_after (>5s) returns immediately without blocking worker
+        r429_long = MagicMock(status_code=429, headers={})
+        r429_long.json.return_value = {"ok": False, "error_code": 429, "parameters": {"retry_after": 60}}
+        ui._session_override.post.side_effect = [r429_long]
+        with patch("vds_bot.telegram_client.time.sleep") as mock_sleep:
+            res_long = ui.call_raw("sendMessage", {"chat_id": 1, "text": "x"})
+        assert res_long["ok"] is False
+        mock_sleep.assert_not_called()
+    finally:
+        ui.close_sessions()

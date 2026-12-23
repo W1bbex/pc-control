@@ -112,6 +112,16 @@ class TelegramDelivery:
         finally:
             del self._local.worker_chat
 
+    @staticmethod
+    def _wait_for_slot(chat_id: Any, ready: threading.Event, result: Future[Any], timeout: float = 30.0) -> None:
+        deadline = time.monotonic() + timeout
+        while not ready.wait(0.1):
+            if result.done():
+                result.result()
+            if time.monotonic() >= deadline:
+                result.cancel()
+                raise TimeoutError(f"Timed out waiting for Telegram delivery slot for chat {chat_id}")
+
     def run(self, chat_id: Any, operation: Callable[[], Any], callback: Callable[[Any], Any] | None = None) -> Any:
         if hasattr(self._local, "worker_chat") and self._local.worker_chat == chat_id:
             value = operation()
@@ -130,9 +140,7 @@ class TelegramDelivery:
             finished.wait()
 
         result = self.submit(chat_id, reserve)
-        while not ready.wait(0.1):
-            if result.done():
-                result.result()
+        self._wait_for_slot(chat_id, ready, result)
         prev_worker_chat = getattr(self._local, "worker_chat", None)
         had_worker_chat = hasattr(self._local, "worker_chat")
         self._local.worker_chat = chat_id
