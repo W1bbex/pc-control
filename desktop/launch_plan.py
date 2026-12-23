@@ -91,19 +91,30 @@ RunStep = Callable[[int, LaunchOutcome], bool]
 
 def _run_parallel(indices: range, run: RunStep, total: LaunchOutcome) -> None:
     """Join verified results in plan order before starting the next group."""
+    first_error: BaseException | None = None
     with ThreadPoolExecutor(max_workers=len(indices), thread_name_prefix="workspace") as pool:
         outcomes = [LaunchOutcome() for _ in indices]
         futures = [pool.submit(run, idx, item) for idx, item in zip(indices, outcomes, strict=True)]
         for future, item in zip(futures, outcomes, strict=True):
-            future.result()
+            try:
+                future.result()
+            except BaseException as exc:
+                if first_error is None:
+                    first_error = exc
+                continue
             total.launched.extend(item.launched)
             total.verified.extend(item.verified)
             total.warnings.extend(item.warnings)
             total.codex_verified |= item.codex_verified
             if item.early is not None and (total.early is None or item.early.get("cancelled")):
                 total.early = item.early
+    if first_error is not None:
+        raise first_error
     if total.early is not None:
-        total.early = dict(total.early, launched=total.launched, verified_steps=total.verified)
+        extras: dict[str, Any] = {"launched": total.launched, "verified_steps": total.verified}
+        if total.warnings:
+            extras["warnings"] = total.warnings
+        total.early = dict(total.early, **extras)
 
 
 def run_launch_plan(steps: list[Step], concurrent: int, run: RunStep, delay: float) -> LaunchOutcome:

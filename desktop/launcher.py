@@ -463,7 +463,8 @@ class LauncherMixin:
         finally:
             if cancel_event and workspace_id:
                 with self._get_workspace_lock():
-                    self.workspace_cancellations.pop(workspace_id, None)
+                    if self.workspace_cancellations.get(workspace_id) is cancel_event:
+                        self.workspace_cancellations.pop(workspace_id, None)
 
     def cancel_workspace(self, workspace_id: str) -> dict[str, Any]:
         with self._get_workspace_lock():
