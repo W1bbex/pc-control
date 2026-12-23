@@ -407,3 +407,26 @@ def test_launch_ide_raises_runtime_error_when_binary_missing(tmp_path, monkeypat
             launch_ide()
 
 
+def test_switch_all_rolls_back_ide_files_when_switch_agy_fails(tmp_path):
+    from core.antigravity.native_store import get_ide_state_db_path, get_standalone_token_path
+    from core.antigravity.writers import switch_all, write_ide_state_db
+
+    home = tmp_path / "home"
+    appdata = tmp_path / "appdata"
+    old_acc = AccountRecord("1", "old@example.com", "Old", TokenData("at-old", "rt-old", 2000000000))
+    new_acc = AccountRecord("2", "new@example.com", "New", TokenData("at-new", "rt-new", 2000000000))
+    db_path = get_ide_state_db_path(appdata)
+    write_ide_state_db(db_path, old_acc)
+    standalone = get_standalone_token_path(home)
+    standalone.parent.mkdir(parents=True, exist_ok=True)
+    standalone.write_text("old-token", encoding="utf-8")
+    before_db = db_path.read_bytes()
+
+    with patch("core.antigravity.writers.switch_agy", side_effect=RuntimeError("vault boom")):
+        with pytest.raises(RuntimeError, match="vault boom"):
+            switch_all(new_acc, home=home, appdata=appdata)
+
+    assert db_path.read_bytes() == before_db
+    assert standalone.read_text(encoding="utf-8") == "old-token"
+
+

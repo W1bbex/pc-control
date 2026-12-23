@@ -3,7 +3,9 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import os
 import sqlite3
+import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -104,27 +106,34 @@ def _apply_ide_state_items(con: sqlite3.Connection, account: AccountRecord, oaut
         con.execute("DELETE FROM ItemTable WHERE key = ?", (stale_key,))
 
 
+def _atomic_backup_sqlite(con: sqlite3.Connection, backup_path: Path) -> None:
+    fd, tmp_name = tempfile.mkstemp(prefix=".tmp-bak-", dir=str(backup_path.parent))
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        bak_con = sqlite3.connect(str(tmp_path))
+        try:
+            con.backup(bak_con)
+        finally:
+            bak_con.close()
+        os.replace(tmp_path, backup_path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def write_ide_state_db(db_path: Path, account: AccountRecord) -> None:
     """Back up and update Antigravity IDE state.vscdb with account credentials."""
     target = Path(db_path)
     existed = target.is_file()
-    if existed:
-        ro = sqlite3.connect(f"file:{target.resolve().as_posix()}?mode=ro", uri=True, timeout=3.0)
-        try:
-            existing_oauth = _read_item(ro, "antigravityUnifiedStateSync.oauthToken")
-            if existing_oauth:
-                decode_unified_state_topic_entries(base64.b64decode(existing_oauth, validate=True))
-        finally:
-            ro.close()
     target.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(str(target), timeout=3.0)
     try:
         if existed:
-            bak_con = sqlite3.connect(str(target.with_name(target.name + ".account-switch.backup")))
-            try:
-                con.backup(bak_con)
-            finally:
-                bak_con.close()
+            existing_oauth = _read_item(con, "antigravityUnifiedStateSync.oauthToken")
+            if existing_oauth:
+                decode_unified_state_topic_entries(base64.b64decode(existing_oauth, validate=True))
+            _atomic_backup_sqlite(con, target.with_name(target.name + ".account-switch.backup"))
         else:
             con.execute("CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT)")
         token = account.token
@@ -284,7 +293,11 @@ def switch_all(
     write_cred: Callable[[str], None] = write_windows_credential,
     write_unified_cred: Callable[[str], None] | None = None,
 ) -> None:
-    """Switch active account for IDE, Antigravity 2.0, and CLI agy with a single vault write."""
+    """Switch active account for IDE, Antigravity 2.0, and CLI agy with rollback on error."""
+    ide_db = get_ide_state_db_path(appdata)
+    standalone = get_standalone_token_path(home)
+    ide_files = [ide_db, ide_db.with_name(ide_db.name + "-wal"), ide_db.with_name(ide_db.name + "-shm"), standalone]
+    before_ide = [(p, _read_bounded_bytes(p)) for p in ide_files]
     switch_ide(
         account,
         home=home,
@@ -293,15 +306,26 @@ def switch_all(
         write_unified_cred=write_unified_cred,
         write_vault=False,
     )
-    switch_agy(
-        account,
-        home=home,
-        read_snapshot=read_snapshot,
-        restore_snapshot=restore_snapshot,
-        write_cred=write_cred,
-        write_unified_cred=write_unified_cred,
-        include_legacy_if_absent=True,
-    )
+    try:
+        switch_agy(
+            account,
+            home=home,
+            read_snapshot=read_snapshot,
+            restore_snapshot=restore_snapshot,
+            write_cred=write_cred,
+            write_unified_cred=write_unified_cred,
+            include_legacy_if_absent=True,
+        )
+    except Exception:
+        for path, prev_bytes in reversed(before_ide):
+            try:
+                if prev_bytes is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    write_file_atomically(path, prev_bytes)
+            except Exception as rb_err:
+                LOG.warning("Failed rolling back IDE file %s after switch_all error: %s", path, rb_err)
+        raise
 
 
 def switch_account(
@@ -429,13 +453,18 @@ def detect_current_accounts(
     appdata: Path | None = None,
     read_cred: Callable[[], str | None] = read_active_windows_credential,
     accounts: Sequence[AccountRecord] | None = None,
+    capture_native: bool = False,
 ) -> dict[str, str | None]:
     """Detect currently active account emails across Windows Vault, IDE, and CLI."""
     cred_email: str | None = None
     try:
         raw_cred = read_cred()
         cred_email = extract_email_from_credential_payload(raw_cred, accounts=accounts)
-        should_capture = home is not None or read_cred is read_active_windows_credential or bool(get_env("AG_NATIVE_TOKENS_PATH", "").strip())
+        should_capture = capture_native and (
+            home is not None
+            or read_cred is read_active_windows_credential
+            or bool(get_env("AG_NATIVE_TOKENS_PATH", "").strip())
+        )
         if raw_cred and should_capture:
             try:
                 capture_native_unified_credential(raw_cred, home=home, accounts=accounts)
