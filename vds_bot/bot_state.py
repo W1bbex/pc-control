@@ -76,7 +76,7 @@ LOG = logging.getLogger("pc-control-bot.state")
 _SENSITIVE_CALLBACK_PREFIXES = (
     "physical_record_save:",
     "physical_add:",
-    "physical_unlock_add:",
+    "unlock_pat_add:",
 )
 
 _EXACT_MENU_VIEWS = {
@@ -120,7 +120,6 @@ _PREFIX_MENU_VIEWS = (
     ("history:", "history_menu"),
     ("led_", "led_menu"),
     ("console_", "console"),
-    ("ag_", "antigravity_menu"),
     ("flow_game", "game_menu"),
     ("direct_game", "game_menu"),
     ("workspace_vpn:", "workspace_menu"),
