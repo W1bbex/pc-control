@@ -26,6 +26,7 @@ from .card_ownership import (
     pop_card_lease,
     send_card_guarded,
 )
+from .power_ui import get_ag_timeout_card
 
 LOG = logging.getLogger("pc-control-bot.antigravity_ack")
 
@@ -55,20 +56,38 @@ def extract_ag_error(ack_data: Any, fallback: str) -> Any:
     return raw_err if raw_err is not None else fallback
 
 
+def _ag_back_markup(app: Any, has_message_id: bool) -> dict[str, Any] | None:
+    templates = getattr(getattr(app, "ui", None), "templates", None)
+    back_fn = getattr(templates, "back_button", None)
+    if not callable(back_fn):
+        return None
+    target = "antigravity_menu" if has_message_id else "menu"
+    return {"inline_keyboard": [back_fn(target)]}
+
+
 def notify_antigravity_timeout(app: Any, pending_ag: Any, target_user: int, *, ag_lease: Any = None) -> None:
     if not pending_ag:
         return
     if isinstance(pending_ag, (tuple, list)):
         ag_chat_id = pending_ag[0] if len(pending_ag) > 0 and pending_ag[0] else target_user
         ag_msg_id = pending_ag[1] if len(pending_ag) > 1 else None
+        action_kind = str(pending_ag[2]) if len(pending_ag) > 2 and pending_ag[2] else ""
     else:
-        ag_chat_id, ag_msg_id = target_user, None
+        ag_chat_id, ag_msg_id, action_kind = target_user, None, ""
+    templates = getattr(getattr(app, "ui", None), "templates", None)
+    back_fn = getattr(templates, "back_button", None)
+    if callable(back_fn):
+        text, markup = get_ag_timeout_card(action_kind, ag_msg_id is not None, back_fn)
+    else:
+        text = f"{tg_icon('clock')} <b>Таймаут запроса к Antigravity.</b>\nDesktop-агент не ответил вовремя."
+        markup = None
     send_card_guarded(
         app,
         ag_chat_id,
-        f"{tg_icon('clock')} <b>Таймаут запроса к Antigravity.</b>\nDesktop-агент не ответил вовремя.",
+        text,
         lease=ag_lease,
         lock=get_app_state_lock(app),
+        reply_markup=markup,
         message_id=ag_msg_id,
     )
 
@@ -112,7 +131,7 @@ def _render_overview_or_notice(
         f"{tg_icon('check')} {html.escape(notice)}",
         lease=lease,
         lock=app_lock,
-        reply_markup=fallback_markup,
+        reply_markup=fallback_markup if fallback_markup is not None else _ag_back_markup(app, req_msg_id is not None),
         message_id=req_msg_id,
     )
 
@@ -139,6 +158,7 @@ def _ack_ag_list(app: Any, req_chat_id: int, req_msg_id: int | None, result: Any
         f"{tg_icon('cross')} Ошибка получения профилей Antigravity: {html.escape(str(err))}",
         lease=lease,
         lock=app_lock,
+        reply_markup=_ag_back_markup(app, req_msg_id is not None),
         message_id=req_msg_id,
     )
 
@@ -169,6 +189,7 @@ def _ack_ag_switch(app: Any, req_chat_id: int, req_msg_id: int | None, result: A
             f"{tg_icon('check')} <b>{html.escape(notice)}</b>",
             lease=lease,
             lock=app_lock,
+            reply_markup=_ag_back_markup(app, req_msg_id is not None),
             message_id=req_msg_id,
         )
         refresh = getattr(app, "refresh_antigravity_menu", None)
@@ -185,6 +206,7 @@ def _ack_ag_switch(app: Any, req_chat_id: int, req_msg_id: int | None, result: A
         f"{tg_icon('cross')} Ошибка смены профиля Antigravity: {html.escape(str(err))}",
         lease=lease,
         lock=app_lock,
+        reply_markup=_ag_back_markup(app, req_msg_id is not None),
         message_id=req_msg_id,
     )
 
@@ -221,6 +243,7 @@ def _ack_ag_warmup(app: Any, req_chat_id: int, req_msg_id: int | None, _result: 
         f"{tg_icon('cross')} Ошибка прогрева Antigravity: {html.escape(str(err))}",
         lease=lease,
         lock=get_app_state_lock(app),
+        reply_markup=_ag_back_markup(app, req_msg_id is not None),
         message_id=req_msg_id,
     )
 
@@ -260,6 +283,7 @@ def _ack_ag_settings(app: Any, req_chat_id: int, req_msg_id: int | None, result:
         f"{tg_icon('cross')} Ошибка настроек Antigravity: {html.escape(str(err))}",
         lease=lease,
         lock=app_lock,
+        reply_markup=_ag_back_markup(app, req_msg_id is not None),
         message_id=req_msg_id,
     )
 
@@ -282,12 +306,14 @@ def _ack_ag_restart(app: Any, req_chat_id: int, req_msg_id: int | None, result: 
         text,
         lease=lease,
         lock=get_app_state_lock(app),
+        reply_markup=_ag_back_markup(app, req_msg_id is not None),
         message_id=req_msg_id,
     )
 
 
 def _ack_ag_export(app: Any, req_chat_id: int, req_msg_id: int | None, result: Any, ack_data: Any, *, lease: Any = None) -> None:
     app_lock = get_app_state_lock(app)
+    back_markup = _ag_back_markup(app, req_msg_id is not None)
     if result == "executed" and isinstance(ack_data, dict):
         cnt = ack_data.get("accounts_count", 0)
         path = html.escape(str(ack_data.get("export_path") or ""))
@@ -297,6 +323,7 @@ def _ack_ag_export(app: Any, req_chat_id: int, req_msg_id: int | None, result: A
             f"<b>Экспорт сохранён локально на ПК.</b>\nАккаунтов: {cnt}\nФайл: <code>{path}</code>",
             lease=lease,
             lock=app_lock,
+            reply_markup=back_markup,
             message_id=req_msg_id,
         )
         return
@@ -307,6 +334,7 @@ def _ack_ag_export(app: Any, req_chat_id: int, req_msg_id: int | None, result: A
         f"Не удалось сохранить экспорт: <code>{error}</code>",
         lease=lease,
         lock=app_lock,
+        reply_markup=back_markup,
         message_id=req_msg_id,
     )
 

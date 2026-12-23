@@ -309,3 +309,33 @@ def test_delivery_queue_guard_drops_stale_mqtt_card_edits_at_send_time():
         ui.call_raw.assert_not_called()
     finally:
         ui.close_sessions()
+
+
+def test_new_antigravity_slash_card_captures_lease_on_target_msg_id():
+    from vds_bot.card_ownership import navigate_card
+    from vds_bot.routers.antigravity_router import open_antigravity_menu
+
+    ui = MagicMock()
+    ui.send_message.return_value = {"message_id": 777}
+    mqtt = MagicMock(desktop_status="online")
+    mqtt.publish_desktop_action.side_effect = lambda *_a, **kw: kw.get("command_id")
+    app = PcControlBotApp.create_for_tests(
+        ui=ui,
+        mqtt=mqtt,
+        power_flow=MagicMock(),
+        physical_btn=MagicMock(),
+        allowed_user_id=123,
+    )
+    open_antigravity_menu(app, 123, message_id=None)
+    cmd_id = next(iter(app.pending.antigravity_cmd_ids))
+    assert cmd_id in app.pending_card_leases
+    assert app.pending_card_leases[cmd_id].message_id == 777
+
+    # User navigates back to menu on the same card before ACK arrives
+    navigate_card(app, "main", chat_id=123, message_id=777)
+    ui.send_message.reset_mock()
+    app.mqtt_dispatcher.on_mqtt_event(
+        "ack",
+        {"id": cmd_id, "result": "executed", "data": {"accounts": [], "settings": {}}},
+    )
+    ui.send_message.assert_not_called()

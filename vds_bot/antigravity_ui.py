@@ -24,9 +24,11 @@ from .antigravity_ui_format import (
     mask_email,
     notice_block,
     resolve_acc_from_data,
+    safe_float,
     settings_from_data,
     short_tier,
     tg_icon,
+    truncate_raw,
 )
 from .ui_icons import ICONS
 
@@ -76,7 +78,8 @@ def _build_active_clients_lines(
     ping_state = "Авто-пинг ВКЛ" if auto_warmup else "Авто-пинг ВЫКЛ"
     lines.append(f"{tg_icon('clock')} <i>{html.escape(sync_str, quote=False)} · {ping_state}</i>")
     if payload.get("last_warmup_event"):
-        lines.append(f" └ <i>Последний пинг: {html.escape(str(payload['last_warmup_event']), quote=False)}</i>")
+        event_text = truncate_raw(str(payload["last_warmup_event"]), 200)
+        lines.append(f" └ <i>Последний пинг: {html.escape(event_text, quote=False)}</i>")
     lines.append("")
     return lines
 
@@ -174,19 +177,25 @@ def antigravity_card_text(data: dict[str, Any], notice: str = "") -> str:
 
     lines.extend(kept_blocks)
     lines.append(footer.lstrip("\n"))
-    return "\n".join(lines)[:4000]
+    return "\n".join(lines)
 
 
 def _format_account_button_stat(acc: dict[str, Any]) -> str:
     if acc.get("restricted"):
         return "Restricted"
-    if acc.get("g5h") or acc.get("gwk"):
-        g5 = acc.get("g5h") or {}
-        gw = acc.get("gwk") or {}
-        p5 = g5.get("pct")
-        pw = gw.get("pct")
-        p5_s = format_pct(float(g5.get("pct_exact", p5 or 0)), exact_percent=False) if p5 is not None else "--"
-        pw_s = format_pct(float(gw.get("pct_exact", pw or 0)), exact_percent=False) if pw is not None else "--"
+    raw_g5 = acc.get("g5h")
+    raw_gw = acc.get("gwk")
+    if isinstance(raw_g5, dict) or isinstance(raw_gw, dict):
+        g5 = raw_g5 if isinstance(raw_g5, dict) else {}
+        gw = raw_gw if isinstance(raw_gw, dict) else {}
+        p5_val = safe_float(g5.get("pct_exact"))
+        if p5_val is None:
+            p5_val = safe_float(g5.get("pct"))
+        pw_val = safe_float(gw.get("pct_exact"))
+        if pw_val is None:
+            pw_val = safe_float(gw.get("pct"))
+        p5_s = format_pct(p5_val, exact_percent=False) if p5_val is not None else "--"
+        pw_s = format_pct(pw_val, exact_percent=False) if pw_val is not None else "--"
         return f"5h {p5_s} · Wk {pw_s}"
     if acc.get("has_quota_data", True) and acc.get("min_quota") is not None:
         return f"{acc.get('min_quota')}%"
@@ -289,13 +298,13 @@ def antigravity_account_text(data: dict[str, Any], account_ref: str, notice: str
     cfg = settings_from_data(payload)
     email_mode = cfg["email_display"]
     exact_pct = cfg["exact_percent"]
-    name = str(acc.get("name") or acc.get("email") or "Аккаунт")
+    name = truncate_raw(str(acc.get("name") or acc.get("email") or "Аккаунт"), 120)
     raw_email = str(acc.get("email") or "")
-    shown_email = mask_email(raw_email, email_mode, name=name) if raw_email else "—"
+    shown_email = truncate_raw(mask_email(raw_email, email_mode, name=name), 160) if raw_email else "—"
     restricted = bool(acc.get("restricted"))
-    tier = short_tier(str(acc.get("tier") or ""), restricted)
+    tier = truncate_raw(short_tier(str(acc.get("tier") or ""), restricted), 40)
     clients = acc.get("active_clients") or ()
-    clients_str = ", ".join(str(c) for c in clients) if clients else "не активен"
+    clients_str = truncate_raw(", ".join(str(c) for c in clients), 120) if clients else "не активен"
 
     lines: list[str] = [
         f"{tg_icon('user')} <b>{html.escape(name, quote=False)}</b>",
@@ -328,7 +337,7 @@ def antigravity_account_text(data: dict[str, Any], account_ref: str, notice: str
 
     lines.append("")
     lines.append("<i>Выберите клиент для переключения или отправьте тест-пинг:</i>")
-    return "\n".join(lines)[:4000]
+    return "\n".join(lines)
 
 
 def antigravity_account_markup(data: dict[str, Any], account_ref: str) -> dict[str, Any]:
@@ -420,7 +429,7 @@ def antigravity_settings_text(data: dict[str, Any], notice: str = "") -> str:
 
     lines.append("")
     lines.append("<i>Нажмите на параметр, чтобы переключить (сохраняется на ПК):</i>")
-    return "\n".join(lines)[:4000]
+    return "\n".join(lines)
 
 
 def antigravity_settings_markup(data: dict[str, Any]) -> dict[str, Any]:

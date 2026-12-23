@@ -212,11 +212,20 @@ def format_age(stamp: Any, now: float) -> str:
     return "Обновлено только что"
 
 
+def truncate_raw(text: str, max_len: int) -> str:
+    """Slice plain text before HTML escaping and tag wrapping to preserve valid markup."""
+    if len(text) <= max_len:
+        return text
+    if max_len <= 1:
+        return text[:max_len]
+    return text[: max_len - 1].rstrip() + "…"
+
+
 def notice_block(notice: str) -> str:
     clean = (notice or "").strip()
     if not clean:
         return ""
-    return f"{tg_icon('check')} <i>{html.escape(clean, quote=False)}</i>\n\n"
+    return f"{tg_icon('check')} <i>{html.escape(truncate_raw(clean, 400), quote=False)}</i>\n\n"
 
 
 def settings_from_data(data: dict[str, Any]) -> dict[str, Any]:

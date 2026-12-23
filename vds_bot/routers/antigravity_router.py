@@ -320,7 +320,7 @@ def open_antigravity_menu(
         {"live": bool(refresh_live)},
         (chat_id, target_msg_id, "list"),
         timeout=timeout_sec,
-        capture_lease=(message_id is not None),
+        capture_lease=(target_msg_id is not None),
     )
     if not cmd_id:
         app.ui.send_message(
@@ -345,13 +345,13 @@ def _run_ag_action(
     error_text: str = "Не удалось отправить команду: MQTT недоступен.",
     timeout: int | None = None,
     capture_on_msg_id: bool = True,
-) -> bool:
+) -> str | None:
     """Shared offline-check, placeholder-card, publish, and error-reply flow."""
     resolved_back = back_target or ("antigravity_menu" if message_id else "menu")
     back_markup = _back_markup(app, resolved_back)
     if getattr(app.mqtt, "desktop_status", None) != "online":
         app.ui.send_message(chat_id, f"{tg_icon('cross')} {offline_text}", reply_markup=back_markup, message_id=message_id)
-        return False
+        return None
 
     target_msg_id = message_id
     if target_msg_id is None and pending_text is not None:
@@ -361,12 +361,12 @@ def _run_ag_action(
 
     cmd_id = _publish_ag_cmd(
         app, action, args, (chat_id, target_msg_id, kind),
-        timeout=timeout, capture_lease=(capture_on_msg_id and message_id is not None),
+        timeout=timeout, capture_lease=(capture_on_msg_id and target_msg_id is not None),
     )
     if not cmd_id:
         app.ui.send_message(chat_id, f"{tg_icon('cross')} {error_text}", reply_markup=back_markup, message_id=target_msg_id)
-        return False
-    return True
+        return None
+    return str(cmd_id)
 
 
 def switch_antigravity_account(
@@ -431,20 +431,34 @@ def heal_antigravity(app: Any, chat_id: int, message_id: int | None = None) -> N
         if getattr(app, "current_menu_view", None) == "apps_menu"
         else ("antigravity_menu" if message_id else "menu")
     )
-    ok = _run_ag_action(
-        app, chat_id, action="heal_antigravity", args={"attempts": 3}, kind="heal",
-        message_id=message_id, back_target=back_target, timeout=ANTIGRAVITY_HEAL_TIMEOUT_SECONDS,
-        offline_text="Desktop-агент не в сети. Лечение недоступно при выключенном ПК.",
-        error_text="Не удалось запустить лечение: MQTT недоступен.",
+    pending_text = (
+        f"{tg_icon('wifi')} <b>Запущено авто-лечение Antigravity &amp; VPN:</b>\n"
+        " ├ Завершаю зависшие процессы IDE...\n"
+        " ├ Переключаю сервер INCY VPN на рабочую страну...\n"
+        " ├ Проверяю HTTPS-связь с серверами Google...\n"
+        " └ Перезапускаю Antigravity IDE."
     )
-    if ok:
+    if message_id is not None and getattr(app.mqtt, "desktop_status", None) == "online":
         app.ui.send_message(
             chat_id,
-            f"{tg_icon('wifi')} <b>Запущено авто-лечение Antigravity &amp; VPN:</b>\n"
-            " ├ Завершаю зависшие процессы IDE...\n"
-            " ├ Переключаю сервер INCY VPN на рабочую страну...\n"
-            " ├ Проверяю HTTPS-связь с серверами Google...\n"
-            " └ Перезапускаю Antigravity IDE.",
+            pending_text,
             reply_markup=_back_markup(app, back_target),
             message_id=message_id,
         )
+    cmd_id = _run_ag_action(
+        app, chat_id, action="heal_antigravity", args={"attempts": 3}, kind="heal",
+        message_id=message_id, back_target=back_target, timeout=ANTIGRAVITY_HEAL_TIMEOUT_SECONDS,
+        offline_text="Desktop-агент не в сети. Лечение недоступно при выключенном ПК.",
+        pending_text=None,
+        error_text="Не удалось запустить лечение: MQTT недоступен.",
+    )
+    if cmd_id and message_id is None:
+        res = app.ui.send_message(
+            chat_id,
+            pending_text,
+            reply_markup=_back_markup(app, back_target),
+        )
+        if isinstance(res, dict) and res.get("message_id"):
+            with get_app_state_lock(app):
+                if cmd_id in app.pending.antigravity_cmd_ids:
+                    app.pending.antigravity_cmd_ids[cmd_id] = (chat_id, res["message_id"], "heal")

@@ -208,3 +208,23 @@ def test_player_router_seek_like_sound_volume_and_errors() -> None:
     app.mqtt.publish_desktop_action.return_value = False
     assert route_player_callback(app, "volume:75", 123, 50, "cb10") is True
     assert route_player_callback(app, "other", 123, 50, "cb11") is False
+
+
+def test_antigravity_ack_errors_and_timeouts_preserve_back_markup() -> None:
+    from vds_bot.antigravity_ack import handle_antigravity_ack, notify_antigravity_timeout
+
+    app = _make_app()
+    app.ui.templates.back_button.return_value = [{"text": "Назад", "callback_data": "antigravity_menu"}]
+
+    for idx, kind in enumerate(("list", "switch", "warmup", "settings", "restart", "export")):
+        app.ui.send_message.reset_mock()
+        cmd_id = f"ag-err-{idx}"
+        app.pending.antigravity_cmd_ids[cmd_id] = (123, 50 + idx, kind)
+        handle_antigravity_ack(app, cmd_id, "failed", {"error": "boom"})
+        markup = app.ui.send_message.call_args.kwargs.get("reply_markup")
+        assert isinstance(markup, dict) and "inline_keyboard" in markup
+
+    app.ui.send_message.reset_mock()
+    notify_antigravity_timeout(app, (123, 77, "list"), 123)
+    markup = app.ui.send_message.call_args.kwargs.get("reply_markup")
+    assert isinstance(markup, dict) and "inline_keyboard" in markup

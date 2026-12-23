@@ -303,3 +303,27 @@ def test_antigravity_router_commands_offline_and_mqtt_failure_cleanup():
     assert not app.pending.antigravity_cmd_ids
     assert not app.pending.timestamps
     assert not app.pending.deadlines
+
+
+def test_antigravity_ui_handles_null_pct_exact_and_preserves_html_tags_on_long_strings():
+    overview = _sample_overview()
+    overview["accounts"][0]["g5h"] = {"pct": 50, "pct_exact": None, "timer": "1h"}
+    overview["accounts"][0]["gwk"] = "invalid-non-dict"
+    overview["last_warmup_event"] = "A&B<" * 200
+    markup = antigravity_card_markup(overview)
+    assert markup["inline_keyboard"]
+
+    long_notice = ("<script>&" * 600)
+    card_html = antigravity_card_text(overview, notice=long_notice)
+    assert card_html.count("<i>") == card_html.count("</i>")
+    assert card_html.count("<b>") == card_html.count("</b>")
+    assert "<script>" not in card_html
+    assert len(card_html) <= 4096
+
+    account_html = antigravity_account_text(overview, "acc-1", notice=long_notice)
+    assert account_html.count("<i>") == account_html.count("</i>")
+    assert account_html.count("<code>") == account_html.count("</code>")
+
+    settings_html = antigravity_settings_text(overview, notice=long_notice)
+    assert settings_html.count("<i>") == settings_html.count("</i>")
+    assert settings_html.count("<code>") == settings_html.count("</code>")
