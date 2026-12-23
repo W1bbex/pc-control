@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import time
 import urllib.error
 import urllib.request
@@ -179,7 +180,7 @@ def _parse_models_response(data: dict[str, Any]) -> dict[str, dict[str, Any]]:
         if not isinstance(qinfo, dict):
             continue
         frac = qinfo.get("remainingFraction")
-        if not isinstance(frac, (int, float)) or isinstance(frac, bool):
+        if not isinstance(frac, (int, float)) or isinstance(frac, bool) or not math.isfinite(frac):
             continue
         out[name] = {
             "percentage": int(frac * 100),
@@ -201,7 +202,7 @@ def _parse_quota_summary(data: dict[str, Any]) -> tuple[QuotaBucket, ...]:
             if not isinstance(b, dict):
                 continue
             frac = b.get("remainingFraction")
-            if not isinstance(frac, (int, float)) or isinstance(frac, bool):
+            if not isinstance(frac, (int, float)) or isinstance(frac, bool) or not math.isfinite(frac):
                 continue
             buckets.append(
                 QuotaBucket(

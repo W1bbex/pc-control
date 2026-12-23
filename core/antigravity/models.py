@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass, replace
 from typing import Any, Literal
@@ -63,7 +64,7 @@ class AccountRecord:
 
 def normalize_expiry_timestamp(raw_expiry: int | float) -> int:
     """Normalize epoch seconds/milliseconds into integer seconds."""
-    if isinstance(raw_expiry, bool) or not isinstance(raw_expiry, (int, float)):
+    if isinstance(raw_expiry, bool) or not isinstance(raw_expiry, (int, float)) or not math.isfinite(raw_expiry):
         raise ValueError("Selected account has an invalid token expiry")
     value = int(raw_expiry)
     if value > MAX_EPOCH_SECONDS:

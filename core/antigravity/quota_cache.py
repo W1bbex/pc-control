@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import tempfile
 from dataclasses import replace
@@ -66,25 +67,42 @@ def save_quota_cache(accounts: list[AccountRecord], cache_path: Path | None = No
 
 
 def _parse_cached_summary(entry: dict[str, Any]) -> QuotaSummary:
-    buckets = tuple(
-        QuotaBucket(
-            bucket_id=str(b.get("bucket_id") or ""),
-            window=str(b.get("window") or ""),
-            remaining_fraction=float(b.get("remaining_fraction", 0.0)),
-            reset_time=str(b.get("reset_time") or ""),
-            display_name=str(b.get("display_name") or ""),
-            group_name=str(b.get("group_name") or ""),
-            timer_state=str(b.get("timer_state") or ""),
+    buckets_list: list[QuotaBucket] = []
+    for b in entry.get("buckets") or ():
+        if not isinstance(b, dict):
+            continue
+        raw_frac = b.get("remaining_fraction", 0.0)
+        if raw_frac is None or isinstance(raw_frac, bool):
+            continue
+        try:
+            frac = float(raw_frac)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(frac):
+            continue
+        buckets_list.append(
+            QuotaBucket(
+                bucket_id=str(b.get("bucket_id") or ""),
+                window=str(b.get("window") or ""),
+                remaining_fraction=max(0.0, min(1.0, frac)),
+                reset_time=str(b.get("reset_time") or ""),
+                display_name=str(b.get("display_name") or ""),
+                group_name=str(b.get("group_name") or ""),
+                timer_state=str(b.get("timer_state") or ""),
+            )
         )
-        for b in (entry.get("buckets") or ())
-        if isinstance(b, dict)
+    raw_fetched = entry.get("fetched_at")
+    fetched_at = (
+        int(raw_fetched)
+        if isinstance(raw_fetched, (int, float)) and not isinstance(raw_fetched, bool) and math.isfinite(raw_fetched)
+        else None
     )
     return QuotaSummary(
         subscription_tier=str(entry.get("subscription_tier") or ""),
         is_forbidden=bool(entry.get("is_forbidden", False)),
-        buckets=buckets,
+        buckets=tuple(buckets_list),
         models=None,
-        fetched_at=entry.get("fetched_at"),
+        fetched_at=fetched_at,
     )
 
 

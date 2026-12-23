@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from datetime import datetime
 from pathlib import Path
@@ -31,7 +32,7 @@ def _extract_expiry_timestamp(payload: dict[str, Any]) -> int | None:
         if raw is not None and not isinstance(raw, bool):
             try:
                 return normalize_expiry_timestamp(float(raw))
-            except (TypeError, ValueError):
+            except (OverflowError, TypeError, ValueError):
                 return None
     raw_iso = payload.get("expiry")
     if isinstance(raw_iso, str) and raw_iso.strip():
@@ -83,10 +84,10 @@ def _parse_quota_buckets(raw_groups: object) -> tuple[tuple[QuotaBucket, ...], i
             if not isinstance(b, dict):
                 continue
             frac = b.get("remaining_fraction")
-            if not isinstance(frac, (int, float)) or isinstance(frac, bool):
+            if not isinstance(frac, (int, float)) or isinstance(frac, bool) or not math.isfinite(frac):
                 continue
             obs = b.get("observed_at")
-            if isinstance(obs, (int, float)) and not isinstance(obs, bool):
+            if isinstance(obs, (int, float)) and not isinstance(obs, bool) and math.isfinite(obs):
                 ts = int(obs // 1000 if obs > 10_000_000_000 else obs)
                 observed_ts = max(observed_ts or 0, ts)
             buckets.append(

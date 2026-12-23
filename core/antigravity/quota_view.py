@@ -48,7 +48,10 @@ WARMUP_WORDS: tuple[str, ...] = (
 
 def fraction_to_pct_exact(fraction: float) -> float:
     """Convert [0, 1] fraction to percentage without falsely rounding <1.0 up to 100.00%."""
-    clamped = max(0.0, min(1.0, float(fraction)))
+    raw = float(fraction)
+    if not math.isfinite(raw):
+        return 0.0
+    clamped = max(0.0, min(1.0, raw))
     if clamped >= 0.999999:
         return 100.0
     floored = math.floor(clamped * 10000.0) / 100.0
@@ -243,10 +246,10 @@ def make_bucket_view(
 
 def _extract_model_fraction(chosen: dict[str, Any]) -> float | None:
     raw_frac = chosen.get("remaining_fraction")
-    if isinstance(raw_frac, (int, float)) and not isinstance(raw_frac, bool):
+    if isinstance(raw_frac, (int, float)) and not isinstance(raw_frac, bool) and math.isfinite(raw_frac):
         return max(0.0, min(1.0, float(raw_frac)))
     pct = chosen.get("percentage")
-    if isinstance(pct, (int, float)) and not isinstance(pct, bool):
+    if isinstance(pct, (int, float)) and not isinstance(pct, bool) and math.isfinite(pct):
         return max(0.0, min(1.0, float(pct) / 100.0))
     return None
 
