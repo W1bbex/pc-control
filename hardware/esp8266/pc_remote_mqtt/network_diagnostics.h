@@ -72,7 +72,8 @@ class NetworkDiagnostics {
     // One record per loop so relay release and physical input remain responsive.
     const size_t position = replayFile.position();
     char lineBuf[480];
-    size_t bytesRead = replayFile.readBytesUntil('\n', lineBuf, sizeof(lineBuf) - 1);
+    size_t rawBytesRead = replayFile.readBytesUntil('\n', lineBuf, sizeof(lineBuf) - 1);
+    size_t bytesRead = rawBytesRead;
     lineBuf[bytesRead] = '\0';
     while (bytesRead > 0 && (lineBuf[bytesRead - 1] == '\r' || lineBuf[bytesRead - 1] == ' ' || lineBuf[bytesRead - 1] == '\t')) {
       lineBuf[--bytesRead] = '\0';
@@ -81,14 +82,20 @@ class NetworkDiagnostics {
       replayRetryCount = 0;
       return;
     }
-    if (bytesRead >= sizeof(lineBuf) - 4) {
-      Serial.println("DIAG replay skip oversized line");
-      replayRetryCount = 0;
-      while (replayFile.available()) {
-        int c = replayFile.read();
-        if (c == '\n' || c == -1) break;
+    if (rawBytesRead == sizeof(lineBuf) - 1) {
+      int nextChar = replayFile.peek();
+      if (nextChar != '\n' && nextChar != -1) {
+        Serial.println("DIAG replay skip oversized line");
+        replayRetryCount = 0;
+        while (replayFile.available()) {
+          int c = replayFile.read();
+          if (c == '\n' || c == -1) break;
+        }
+        return;
       }
-      return;
+      if (nextChar == '\n') {
+        replayFile.read();
+      }
     }
     if (!client.publish("pc/main/esp/status", lineBuf)) {
       if (!client.connected()) {

@@ -75,3 +75,23 @@ def test_check_esp_timeouts_accepts_real_firmware_sketch():
     with pytest.raises(SystemExit) as exc:
         check_timeouts(str(ino))
     assert exc.value.code == 0
+
+
+def test_check_esp_timeouts_ignores_braces_in_comments_and_strings(tmp_path):
+    ino = tmp_path / "comments.ino"
+    ino.write_text(
+        """
+void connectMqtt() {
+  // closing brace } in line comment
+  /* closing brace } in block comment */
+  const char* msg = "}";
+  secureClient.stop();
+  secureClient.setTimeout(3000);
+  mqtt.connect("esp");
+}
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(SystemExit) as exc:
+        check_timeouts(str(ino))
+    assert exc.value.code == 0

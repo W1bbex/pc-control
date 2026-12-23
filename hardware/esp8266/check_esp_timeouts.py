@@ -2,6 +2,30 @@ import re
 import sys
 
 
+def _skip_comment_or_string(content: str, idx: int) -> int | None:
+    length = len(content)
+    ch = content[idx]
+    nxt = content[idx + 1] if idx + 1 < length else ""
+    if ch == "/" and nxt == "/":
+        nl = content.find("\n", idx + 2)
+        return length if nl == -1 else nl + 1
+    if ch == "/" and nxt == "*":
+        end_c = content.find("*/", idx + 2)
+        return length if end_c == -1 else end_c + 2
+    if ch in ('"', "'"):
+        quote = ch
+        pos = idx + 1
+        while pos < length:
+            if content[pos] == "\\":
+                pos += 2
+                continue
+            if content[pos] == quote:
+                return pos + 1
+            pos += 1
+        return length
+    return None
+
+
 def _extract_function_body(content: str, func_name: str) -> str | None:
     match = re.search(rf"\bvoid\s+{re.escape(func_name)}\s*\([^)]*\)\s*\{{", content)
     if not match:
@@ -9,11 +33,15 @@ def _extract_function_body(content: str, func_name: str) -> str | None:
     start = match.end()
     depth = 1
     idx = start
-    while idx < len(content) and depth > 0:
-        ch = content[idx]
-        if ch == "{":
+    length = len(content)
+    while idx < length and depth > 0:
+        skipped = _skip_comment_or_string(content, idx)
+        if skipped is not None:
+            idx = skipped
+            continue
+        if content[idx] == "{":
             depth += 1
-        elif ch == "}":
+        elif content[idx] == "}":
             depth -= 1
         idx += 1
     if depth != 0:
