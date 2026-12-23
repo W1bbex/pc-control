@@ -4,10 +4,12 @@ import logging
 import threading
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from core.antigravity.models import AccountRecord
 from core.antigravity.native_store import keep_active_vault_token_fresh
+from core.antigravity.quota_cache import save_quota_cache
 from core.antigravity.quota_client import (
     find_warmup_candidates,
     is_restricted_account,
@@ -29,6 +31,7 @@ class BackgroundQuotaWorker:
         initial_accounts: list[AccountRecord],
         settings: AppSettings,
         *,
+        home: Path | None = None,
         refresh_fn: Callable[..., Any] = refresh_all_quotas,
         ping_fn: Callable[..., Any] = send_warmup_ping,
         load_fn: Callable[..., Any] | None = None,
@@ -37,6 +40,7 @@ class BackgroundQuotaWorker:
     ) -> None:
         self._accounts: list[AccountRecord] = list(initial_accounts or ())
         self._settings: AppSettings = settings
+        self._home = home
         self._refresh_fn = refresh_fn
         self._ping_fn = ping_fn
         self._load_fn = load_fn
@@ -211,7 +215,7 @@ class BackgroundQuotaWorker:
 
                 if self._refresh_fn is refresh_all_quotas and not self._stop_event.is_set():
                     try:
-                        keep_active_vault_token_fresh(list(updated))
+                        keep_active_vault_token_fresh(list(updated), home=self._home)
                     except Exception as exc:
                         LOG.warning("Failed to refresh active vault token: %s", exc)
                 return updated, errors
@@ -270,9 +274,17 @@ class BackgroundQuotaWorker:
             self._stop_event.wait(self._post_ping_delay_sec)
         subset = [updated_accounts[idx] for idx in pinged_indices]
         try:
-            refreshed_subset, _ = self._refresh_fn(subset)
+            if self._refresh_fn is refresh_all_quotas:
+                refreshed_subset, _ = self._refresh_fn(subset, persist_cache=False)
+            else:
+                refreshed_subset, _ = self._refresh_fn(subset)
             for idx, ref_acc in zip(pinged_indices, refreshed_subset, strict=False):
                 updated_accounts[idx] = ref_acc
+            if self._refresh_fn is refresh_all_quotas:
+                try:
+                    save_quota_cache(updated_accounts)
+                except OSError as exc:
+                    LOG.debug("Failed saving full quota cache after warmup: %s", exc)
         except Exception as exc:
             LOG.warning("Post-warmup quota refresh failed: %s", exc)
 
@@ -413,6 +425,3 @@ class BackgroundQuotaWorker:
                     self.warmup_now()
             except Exception as exc:
                 LOG.warning("Background Antigravity cycle failed: %s", exc)
-
-            if self._wake_event.is_set() and not self._stop_event.is_set():
-                continue

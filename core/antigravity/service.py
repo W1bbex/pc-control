@@ -95,6 +95,7 @@ class AntigravityService:
         self.worker = BackgroundQuotaWorker(
             initial_accounts,
             self._settings,
+            home=self._home,
             refresh_fn=refresh_fn,
             ping_fn=ping_fn,
             load_fn=self._safe_load_accounts,
@@ -121,7 +122,7 @@ class AntigravityService:
                     and prev.quota.fetched_at
                     and (not acc.quota or not acc.quota.fetched_at or prev.quota.fetched_at > acc.quota.fetched_at)
                 ):
-                    merged.append(replace(acc, token=prev.token, quota=prev.quota))
+                    merged.append(replace(acc, quota=prev.quota))
                 else:
                     merged.append(acc)
             return merged, skipped
@@ -311,7 +312,10 @@ class AntigravityService:
                         f"Cannot switch {TARGET_LABELS[eff_target]} while {', '.join(blocking)} is running; "
                         "enable 'auto_close_clients' or close the client first"
                     )
-                stop_target_processes("ide")
+                if not stop_target_processes("ide"):
+                    raise RuntimeError(
+                        f"Could not stop {', '.join(blocking)} before switching {TARGET_LABELS[eff_target]}"
+                    )
             hot_swapped = eff_target == "all" and not blocking
         else:
             hot_swapped = True

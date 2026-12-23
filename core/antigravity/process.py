@@ -98,19 +98,33 @@ def kill_ide(timeout_sec: float = 8.0, process_names: Sequence[str] = IDE_PROCES
     )
 
 
+def _ide_launch_candidates() -> list[Path]:
+    candidates: list[Path] = []
+    local_app_data = get_env("LOCALAPPDATA", "").strip()
+    if local_app_data:
+        base_local = Path(local_app_data)
+        candidates.extend([
+            base_local / "Programs" / "antigravity" / "Antigravity.exe",
+            base_local / "Programs" / "Antigravity IDE" / "Antigravity IDE.exe",
+            base_local / "Programs" / "Antigravity IDE" / "Antigravity.exe",
+        ])
+    program_files = get_env("PROGRAMFILES", "").strip()
+    if program_files:
+        base_pf = Path(program_files)
+        candidates.extend([
+            base_pf / "Antigravity" / "Antigravity.exe",
+            base_pf / "Antigravity IDE" / "Antigravity IDE.exe",
+        ])
+    return candidates
+
+
 def launch_ide() -> bool:
     """Launch Antigravity executable non-blocking or raise RuntimeError on Windows if missing."""
     if sys.platform != "win32":
         LOG.info("launch_ide called on non-win32 platform; skipping GUI launch.")
         return True
 
-    candidates = [
-        Path(get_env("LOCALAPPDATA", "")) / "Programs" / "antigravity" / "Antigravity.exe",
-        Path(get_env("LOCALAPPDATA", "")) / "Programs" / "Antigravity IDE" / "Antigravity IDE.exe",
-        Path(get_env("LOCALAPPDATA", "")) / "Programs" / "Antigravity IDE" / "Antigravity.exe",
-        Path(get_env("PROGRAMFILES", "")) / "Antigravity" / "Antigravity.exe",
-        Path(get_env("PROGRAMFILES", "")) / "Antigravity IDE" / "Antigravity IDE.exe",
-    ]
+    candidates = _ide_launch_candidates()
     flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
     for candidate in candidates:
         if candidate.exists():
