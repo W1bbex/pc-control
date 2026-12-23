@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import json
 
 PERSONAL_DOMAINS = (
     "@gmail.com",
@@ -129,6 +130,10 @@ def create_unified_state_entry(sentinel_key: str, payload: bytes) -> str:
     return base64.b64encode(topic).decode("ascii")
 
 
+def _reject_nonstandard_json_constant(token: str) -> None:
+    raise ValueError(f"Invalid JSON constant in inline auth context: {token}")
+
+
 def _decode_topic_data_entry(data_entry: bytes) -> tuple[str, bytes]:
     sentinel_key_bytes = get_field(data_entry, 1)
     if sentinel_key_bytes is None:
@@ -140,11 +145,21 @@ def _decode_topic_data_entry(data_entry: bytes) -> tuple[str, bytes]:
     if encoded_payload_bytes is None:
         raise ValueError("Topic row value not found")
     sentinel_key = sentinel_key_bytes.decode("utf-8")
+    if sentinel_key == "authStateWithContextSentinelKey" and encoded_payload_bytes.lstrip().startswith(b"{"):
+        # IDE stores this context as inline JSON alongside Base64 protobuf rows.
+        json.loads(encoded_payload_bytes.decode("utf-8"), parse_constant=_reject_nonstandard_json_constant)
+        return sentinel_key, encoded_payload_bytes
     payload = base64.b64decode(encoded_payload_bytes.decode("ascii"), validate=True)
     return sentinel_key, payload
 
 
 def decode_unified_state_topic_entries(topic_blob: bytes) -> list[tuple[str, bytes]]:
+    """Decode entries from a unified state topic blob.
+
+    Note: ``authStateWithContextSentinelKey`` may carry validated raw UTF-8 JSON bytes
+    rather than base64-decoded protobuf bytes; callers must not feed it back into
+    ``create_unified_topic_entry`` directly.
+    """
     entries: list[tuple[str, bytes]] = []
     offset = 0
     while offset < len(topic_blob):
