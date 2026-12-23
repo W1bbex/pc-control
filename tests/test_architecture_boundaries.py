@@ -248,6 +248,18 @@ def _is_silent_fallback_stmt(stmt: ast.stmt) -> bool:
     return False
 
 
+def _is_broad_exception_type(exc_type: ast.expr | None) -> str | None:
+    if exc_type is None:
+        return "bare except"
+    if isinstance(exc_type, ast.Name) and exc_type.id in {"Exception", "BaseException"}:
+        return f"except {exc_type.id}"
+    if isinstance(exc_type, ast.Tuple):
+        for elt in exc_type.elts:
+            if isinstance(elt, ast.Name) and elt.id in {"Exception", "BaseException"}:
+                return f"except ({elt.id}, ...)"
+    return None
+
+
 def test_no_silent_broad_except_pass() -> None:
     violations: list[str] = []
     for path in _iter_prod_files():
@@ -258,11 +270,8 @@ def test_no_silent_broad_except_pass() -> None:
                 continue
             if len(node.body) != 1 or not _is_silent_fallback_stmt(node.body[0]):
                 continue
-            is_broad = node.type is None or (
-                isinstance(node.type, ast.Name) and node.type.id in {"Exception", "BaseException"}
-            )
-            if is_broad:
-                kind = "bare except" if node.type is None else f"except {node.type.id}"
+            kind = _is_broad_exception_type(node.type)
+            if kind is not None:
                 violations.append(f"{rel}:{node.lineno} {kind}: {ast.unparse(node.body[0])}")
     assert not violations, f"Silent broad except fallback found: {violations}"
 
