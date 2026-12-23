@@ -224,7 +224,12 @@ def _handle_game_start_direct(app: Any, data: str, chat_id: int, message_id: int
         safe_label = html.escape(str(pc_state.label or "Ограниченная работа"))
         safe_reason = html.escape(str(pc_state.reason or "Системный агент не подтверждает состояние ПК"))
         text = f"<b>{safe_label}</b>\n\n{safe_reason}\n\nДождитесь восстановления системного агента перед запуском."
-        app.ui.send_message(chat_id, text, reply_markup=app.ui.templates.back_button("menu"), message_id=message_id)
+        app.ui.send_message(
+            chat_id,
+            text,
+            reply_markup={"inline_keyboard": [app.ui.templates.back_button("menu")]},
+            message_id=message_id,
+        )
     elif pc_state.state in (PCState.LOCKED, PCState.BOOTING):
         app.ui.answer_callback(callback_id)
         _prompt_locked_screen(
@@ -313,7 +318,12 @@ def _handle_workspace_start_direct(app: Any, data: str, chat_id: int, message_id
         safe_label = html.escape(str(pc_state.label or "Ограниченная работа"))
         safe_reason = html.escape(str(pc_state.reason or "Системный агент не подтверждает состояние ПК"))
         text = f"<b>{safe_label}</b>\n\n{safe_reason}\n\nДождитесь восстановления системного агента перед запуском."
-        app.ui.send_message(chat_id, text, reply_markup=app.ui.templates.back_button("menu"), message_id=message_id)
+        app.ui.send_message(
+            chat_id,
+            text,
+            reply_markup={"inline_keyboard": [app.ui.templates.back_button("menu")]},
+            message_id=message_id,
+        )
     elif pc_state.state in (PCState.LOCKED, PCState.BOOTING):
         app.ui.answer_callback(callback_id)
         _prompt_locked_screen(

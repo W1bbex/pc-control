@@ -5,6 +5,8 @@ import re
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from vds_bot.routers.command_router import route_message
 from vds_bot.routers.monitoring_router import route_monitoring_callback
 from vds_bot.routers.power_router import route_power_callback
@@ -364,6 +366,27 @@ def test_command_router_cancels_shutdown_time_input():
     route_message(app, {"chat": {"id": 123}, "text": "отмена", "from": {"id": 123}})
     assert app.shutdown.awaiting_time_chat_id is None
     app.ui.send_message.assert_called_with(123, "Ввод времени отменён.", reply_markup={})
+
+
+@pytest.mark.parametrize("callback_data", ["game_start_direct", "workspace_start_direct"])
+def test_workspace_router_degraded_back_markup_is_inline_keyboard(callback_data):
+    from vds_bot.health_engine import PCState
+    from vds_bot.routers.workspace_router import route_workspace_callback
+    from vds_bot.ui_templates import UiTemplatesMixin
+
+    app = MagicMock()
+    app.ui.templates = UiTemplatesMixin()
+    app.mqtt.health.evaluate_pc_state.return_value = MagicMock(
+        state=PCState.DEGRADED,
+        system_status="offline",
+        session_status="unlocked",
+        label="Ограниченно",
+        reason="Системный агент недоступен",
+    )
+    assert route_workspace_callback(app, callback_data, 123, 55, "cb-deg") is True
+    markup = app.ui.send_message.call_args.kwargs["reply_markup"]
+    assert isinstance(markup, dict) and isinstance(markup.get("inline_keyboard"), list)
+    assert markup["inline_keyboard"][0][0]["callback_data"] == "menu"
 
 
 
