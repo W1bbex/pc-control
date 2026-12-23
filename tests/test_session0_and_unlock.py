@@ -652,3 +652,66 @@ def test_install_boot_agent_write_mask_allows_read_execute_and_protects_secrets_
     secret_idx = script.index("foreach ($secretName in @(\".env\", \"config.json\"))")
     secret_snippet = script[secret_idx : secret_idx + 600]
     assert secret_snippet.index("Set-SystemAdminOnlyAcl -Path $dstSecret") < secret_snippet.index("WriteAllBytes($dstSecret")
+
+
+def test_protected_system_path_rejects_non_admin_owner_sid(tmp_path):
+    import shutil
+    import subprocess
+
+    pwsh = shutil.which("powershell") or shutil.which("pwsh")
+    if not pwsh:
+        pytest.skip("PowerShell not available")
+
+    script = (ROOT_DIR / "scripts" / "install" / "install_boot_agent.ps1").read_text(encoding="utf-8")
+    start = script.index("function Test-ProtectedSystemPath {")
+    end = script.index("\nfunction Sync-SystemSubtree {")
+    func_def = script[start:end]
+
+    harness = tmp_path / "test_acl_owner.ps1"
+    harness.write_text(
+        func_def
+        + """
+function Get-Acl {
+    param([string]$LiteralPath)
+    $sid = New-Object System.Security.Principal.SecurityIdentifier($env:TEST_OWNER_SID)
+    $obj = [PSCustomObject]@{ Owner = $env:TEST_OWNER_SID; Access = @() }
+    $obj | Add-Member -MemberType ScriptMethod -Name GetOwner -Value { param($t) return $sid }.GetNewClosure()
+    return $obj
+}
+if ($env:TEST_WARN_ONLY -eq '1') {
+    $res = Test-ProtectedSystemPath -Path 'C:\\fake' -WarnOnly
+    Write-Output "WARN_RESULT=$res"
+} else {
+    $res = Test-ProtectedSystemPath -Path 'C:\\fake'
+    Write-Output "OK_RESULT=$res"
+}
+""",
+        encoding="utf-8",
+    )
+
+    def _run(owner_sid: str, warn_only: bool = False) -> subprocess.CompletedProcess:
+        import os
+
+        env = os.environ.copy()
+        env["TEST_OWNER_SID"] = owner_sid
+        env["TEST_WARN_ONLY"] = "1" if warn_only else "0"
+        return subprocess.run(
+            [pwsh, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(harness)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=env,
+            timeout=20,
+        )
+
+    bad = _run("S-1-5-32-545")
+    assert bad.returncode != 0
+    assert "non-admin principal" in (bad.stderr + bad.stdout)
+
+    warn = _run("S-1-5-32-545", warn_only=True)
+    assert warn.returncode == 0
+    assert "WARN_RESULT=False" in warn.stdout
+
+    ok = _run("S-1-5-18")
+    assert ok.returncode == 0, ok.stderr + ok.stdout
+    assert "OK_RESULT=True" in ok.stdout

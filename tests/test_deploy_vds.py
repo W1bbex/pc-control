@@ -326,6 +326,32 @@ def test_build_deploy_command_aborts_when_current_is_non_symlink_and_swaps_atomi
     assert marker.read_text(encoding="utf-8") == "restarted"
 
 
+def test_build_deploy_command_keeps_previous_release_markers_when_restart_fails(tmp_path):
+    sh_bin = _find_working_posix_shell()
+    if sh_bin is None:
+        pytest.skip("Working POSIX shell unavailable")
+    if not _shell_supports_posix_symlinks(sh_bin, tmp_path / "sym_probe2"):
+        pytest.skip("POSIX symlinks unavailable on host")
+
+    remote_base = tmp_path / "prod2"
+    r1 = remote_base / "releases" / "rel-1"
+    r2 = remote_base / "releases" / "rel-2"
+    r1.mkdir(parents=True)
+    r2.mkdir(parents=True)
+    (r2 / "release_manifest.json").write_text('{"files":{}}', encoding="utf-8")
+    (remote_base / "current_release").write_text("rel-1\n", encoding="utf-8")
+    (remote_base / "previous_release").write_text("rel-0\n", encoding="utf-8")
+    subprocess.run([sh_bin, "-c", f'ln -s "releases/rel-1" {shlex.quote((remote_base / "current").as_posix())}'], check=True)
+
+    cmd = deploy_vds.build_deploy_command(
+        "rel-2", r2.as_posix(), prev_tag="rel-1", remote_base=remote_base.as_posix(), restart_cmd="exit 1",
+    )
+    res = subprocess.run([sh_bin, "-c", cmd], capture_output=True, text=True, timeout=15)
+    assert res.returncode != 0
+    assert (remote_base / "current_release").read_text(encoding="utf-8").strip() == "rel-1"
+    assert (remote_base / "previous_release").read_text(encoding="utf-8").strip() == "rel-0"
+
+
 def test_build_deploy_command_uses_single_symlink_swap_without_per_file_moves():
     cmd_str = deploy_vds.build_deploy_command(
         "20261211-210000",

@@ -737,3 +737,30 @@ def test_run_backup_dry_run_skips_archive_and_state_creation(tmp_path, monkeypat
     assert auto_backup.run_backup(dry_run=True, skip_vds=True) == 0
     assert list(backups.glob("pc_control_backup_*.zip")) == []
     assert not (backups / ".backup_state.json").exists()
+
+
+def test_collect_vds_code_files_rejects_unexpected_tar_members_and_quotes_ssh_args():
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name in backup_collectors.VDS_MANIFEST_FILES:
+            body = b"ok\n"
+            info = tarfile.TarInfo(name=f"./{name}")
+            info.size = len(body)
+            tar.addfile(info, io.BytesIO(body))
+        for evil in ("../../etc/passwd", "/etc/shadow", "unexpected/evil.py", "a/../bot.py"):
+            body = b"evil\n"
+            info = tarfile.TarInfo(name=evil)
+            info.size = len(body)
+            tar.addfile(info, io.BytesIO(body))
+
+    ok_proc = MagicMock(returncode=0, stdout=buf.getvalue(), stderr=b"")
+    logger = MagicMock()
+    with patch.object(backup_collectors.subprocess, "run", return_value=ok_proc) as mock_run:
+        res = backup_collectors.collect_vds_code_files(logger)
+
+    assert set(res) == set(backup_collectors.VDS_MANIFEST_FILES)
+    assert "../../etc/passwd" not in res
+    assert "etc/passwd" not in res
+    assert "unexpected/evil.py" not in res
+    ssh_cmd = mock_run.call_args.args[0][-1]
+    assert "-C /opt/pc-control-bot/current" in ssh_cmd or "-C '/opt/pc-control-bot/current'" in ssh_cmd

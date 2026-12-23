@@ -17,9 +17,11 @@ Log-Msg "Stopping scheduled tasks..."
 Stop-ScheduledTask -TaskName "PC Control System Agent" -ErrorAction SilentlyContinue
 Stop-ScheduledTask -TaskName "PC Control Desktop Agent" -ErrorAction SilentlyContinue
 
-Log-Msg "Finding python processes running PC Control agents inside $installDir..."
+$systemInstallDir = Join-Path $env:ProgramFiles "PCControl"
+Log-Msg "Finding python processes running PC Control agents inside $installDir or $systemInstallDir..."
 $escapedDir = [Regex]::Escape($installDir)
-$agentPattern = "$escapedDir[\\/]+(boot_agent|agent)\.py"
+$escapedSysDir = [Regex]::Escape($systemInstallDir)
+$agentPattern = "($escapedDir|$escapedSysDir)[\\/]+(boot_agent|agent)\.py"
 $procs = Get-CimInstance Win32_Process | Where-Object {
     ($_.Name -in @("python.exe", "pythonw.exe")) -and
     $_.CommandLine -and

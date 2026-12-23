@@ -118,6 +118,23 @@ function Test-ProtectedSystemPath {
         [System.Security.AccessControl.FileSystemRights]::TakeOwnership
     )
     $acl = Get-Acl -LiteralPath $Path
+    $ownerSid = $null
+    try {
+        $ownerRef = $acl.GetOwner([System.Security.Principal.SecurityIdentifier])
+        if ($ownerRef) {
+            $ownerSid = $ownerRef.Value
+        }
+    } catch {
+        $ownerSid = $acl.Owner
+    }
+    if (-not $ownerSid -or ($allowedWriteSids -notcontains $ownerSid)) {
+        $msg = "Protected SYSTEM path '$Path' is owned by non-admin principal '$($acl.Owner)' ($ownerSid)."
+        if ($WarnOnly) {
+            Write-Warning $msg
+            return $false
+        }
+        throw $msg
+    }
     foreach ($rule in $acl.Access) {
         if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) {
             continue

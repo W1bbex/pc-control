@@ -382,6 +382,10 @@ def build_deploy_command(
         'mv -Tf "$LINK_TMP" "$REMOTE_DIR/current"',
         'trap - EXIT',
     ]
+    lines.extend([
+        'echo "DEPLOY_START_TS=$(date +%s)"',
+        build_service_restart_command() if restart_cmd is None else restart_cmd,
+    ])
     if prev_tag:
         lines.extend([
             'PREV_TMP=$(mktemp "$REMOTE_DIR/.previous_release.tmp.XXXXXX")',
@@ -394,8 +398,6 @@ def build_deploy_command(
         f'printf \'%s\\n\' {shlex.quote(release_tag)} > "$CURR_TMP"',
         'chmod 0644 "$CURR_TMP"',
         'mv -f "$CURR_TMP" "$REMOTE_DIR/current_release"',
-        'echo "DEPLOY_START_TS=$(date +%s)"',
-        build_service_restart_command() if restart_cmd is None else restart_cmd,
     ])
     return "\n".join(lines)
 
@@ -537,9 +539,15 @@ def pull_remote():
     downloaded = {}
     failed = []
     for filename in MANIFEST_FILES:
-        res = run_ssh(f"cat {shlex.quote(f'{REMOTE_CURRENT}/{filename}')}", check=False)
+        res = run_ssh(f"cat {shlex.quote(f'{REMOTE_CURRENT}/{filename}')}", check=False, decode=False)
         if res.returncode == 0 and res.stdout is not None:
-            downloaded[filename] = res.stdout.replace("\r\n", "\n").encode("utf-8")
+            raw_bytes = res.stdout if isinstance(res.stdout, bytes) else res.stdout.encode("utf-8")
+            try:
+                raw_bytes.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                failed.append(f"{filename} (invalid utf-8: {exc})")
+                continue
+            downloaded[filename] = raw_bytes.replace(b"\r\n", b"\n")
         else:
             failed.append(filename)
             print(f"  [!] Failed to fetch remote {filename} (exit={res.returncode})")

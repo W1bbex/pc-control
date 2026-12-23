@@ -6,6 +6,7 @@ import fnmatch
 import io
 import logging
 import os
+import shlex
 import subprocess
 import sys
 import tarfile
@@ -38,7 +39,8 @@ EXCLUDE_FILES = {
     "*.tar", "*.gz", "*.7z", "*.iso", "*.pyc", "*.pyo",
     "*.png", "*.jpg", "*.jpeg", "*.ico", "*.svg", "*.webp",
     "*.mp3", "*.wav", "*.flac", "*.log",
-    ".env", "*.env", "config.json", "secrets.h", "*secrets.h*",
+    ".env", ".env.*", "*.env", "config.json", "config.yaml", "secrets.json",
+    "secrets.h", "*.pem", "*.key",
 }
 
 VDS_MANIFEST_FILES = list(_VDS_MANIFEST_FILES)
@@ -168,14 +170,15 @@ def collect_vds_code_files(logger: logging.Logger) -> dict[str, bytes]:
     logger.info("Connecting to VDS (%s) to fetch live production code in single batch...", VDS_HOST)
     vds_files: dict[str, bytes] = {}
     all_targets = [*VDS_MANIFEST_FILES, *VDS_OPTIONAL_FILES]
+    allowed_targets = set(all_targets)
 
     # 1. Batch fetch via single SSH command and compressed tar stream
     try:
         kwargs = {}
         if sys.platform == "win32":
             kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-        file_args = " ".join(all_targets)
-        remote_cmd = f"tar --ignore-failed-read -czf - -C {REMOTE_VDS_DIR} {file_args} 2>/dev/null"
+        file_args = " ".join(shlex.quote(fn) for fn in all_targets)
+        remote_cmd = f"tar --ignore-failed-read -czf - -C {shlex.quote(REMOTE_VDS_DIR)} {file_args} 2>/dev/null"
         proc = subprocess.run(
             ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", VDS_HOST, remote_cmd],
             capture_output=True,
@@ -186,10 +189,17 @@ def collect_vds_code_files(logger: logging.Logger) -> dict[str, bytes]:
             with tarfile.open(fileobj=io.BytesIO(proc.stdout), mode="r:gz") as tar:
                 for member in tar.getmembers():
                     if member.isfile():
+                        clean_name = member.name.removeprefix("./").replace("\\", "/")
+                        if (
+                            clean_name not in allowed_targets
+                            or clean_name.startswith("/")
+                            or ".." in Path(clean_name).parts
+                        ):
+                            logger.warning("Skipping unexpected remote tar entry: %s", member.name)
+                            continue
                         f = tar.extractfile(member)
                         if f is not None:
                             with f:
-                                clean_name = member.name.lstrip("./")
                                 vds_files[clean_name] = f.read()
                                 logger.debug("Fetched remote %s (%d bytes)", clean_name, len(vds_files[clean_name]))
         elif proc.returncode != 0:
@@ -206,7 +216,8 @@ def collect_vds_code_files(logger: logging.Logger) -> dict[str, bytes]:
     missing_required = [fn for fn in VDS_MANIFEST_FILES if fn not in vds_files]
     fallback_targets = missing_required if vds_files else all_targets
     for fn in fallback_targets:
-        code, stdout, _stderr = run_ssh_command(f"cat {REMOTE_VDS_DIR}/{fn} 2>/dev/null", timeout=10, decode=False)
+        remote_file = shlex.quote(f"{REMOTE_VDS_DIR}/{fn}")
+        code, stdout, _stderr = run_ssh_command(f"cat {remote_file} 2>/dev/null", timeout=10, decode=False)
         if code == 0 and stdout is not None:
             raw_bytes = stdout if isinstance(stdout, bytes) else stdout.encode("utf-8")
             vds_files[fn] = raw_bytes
