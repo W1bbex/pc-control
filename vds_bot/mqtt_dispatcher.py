@@ -217,6 +217,9 @@ class MqttDispatcher:
         try:
             header_data, jpeg_bytes = unpack_screenshot_payload(data)
             cmd_id = header_data.get("id")
+            if not isinstance(cmd_id, str) or not cmd_id:
+                LOG.info("Ignored unsolicited screenshot with missing or invalid id: %r", cmd_id)
+                return
             with get_app_state_lock(app):
                 pending = app.pending.screenshots.pop(cmd_id, None)
             if pending is None and cmd_id == getattr(app, "pending_screenshot_cmd_id", None):
@@ -251,6 +254,7 @@ class MqttDispatcher:
         app = self.app
         pending_screenshot = app.pending.screenshots.pop(cmd_id, None)
         app.pending.telemetry_cmd_ids.pop(cmd_id, None)
+        app.pending.telemetry_views.pop(cmd_id, None)
         app.pending.timestamps.pop(cmd_id, None)
         app.pending.deadlines.pop(cmd_id, None)
         pending_ag = app.pending.antigravity_cmd_ids.pop(cmd_id, None)
@@ -320,7 +324,7 @@ class MqttDispatcher:
         self._handle_workspace_ack(cmd_id, result, ack_data)
 
         pending_min = getattr(app, "pending_minimize_cmd_id", None)
-        if pending_min and cmd_id == pending_min:
+        if pending_min and cmd_id == pending_min and result != "progress":
             LOG.info("minimize_all ACK received: result=%s", result)
             app.minimize_ack_result = result
             app.minimize_ack_event.set()

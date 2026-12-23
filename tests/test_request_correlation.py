@@ -243,3 +243,13 @@ def test_antigravity_heal_ack_and_timeout_edit_req_msg_id_and_handle_null_error(
     app.mqtt_dispatcher.on_mqtt_event("command_timeout", {"id": "cmd-ag-to"})
     assert app.ui.send_message.call_args.kwargs.get("message_id") == 557
 
+
+@pytest.mark.parametrize("bad_header", [{"format": "jpeg", "width": 1, "height": 1}, {"id": None, "format": "jpeg"}, {"id": "", "format": "jpeg"}, {"id": 42, "format": "jpeg"}])
+def test_screenshot_with_missing_or_null_id_is_rejected(app, bad_header):
+    app.pending.screenshots = {}
+    app.pending_screenshot_cmd_id = None
+    header = json.dumps(bad_header).encode()
+    image = b"\xff\xd8offline\xff\xd9"
+    app.mqtt_dispatcher.on_mqtt_event("screenshot_image", len(header).to_bytes(4, "big") + header + image)
+    app.ui.send_photo.assert_not_called()
+
