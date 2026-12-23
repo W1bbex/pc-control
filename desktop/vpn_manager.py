@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 import psutil
 
 from core.process_utils import shell_execute_runas
+from core.runtime_config import sanitized_child_env
 from desktop.vpn_probes import (
     check_happ_vpn_active,
     check_incy_vpn_active,
@@ -78,7 +79,12 @@ class VpnManagerMixin:
             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         )
         try:
-            subprocess.Popen(cmd, cwd=str(Path(resolved_exe).parent), creationflags=creationflags)
+            subprocess.Popen(
+                cmd,
+                cwd=str(Path(resolved_exe).parent),
+                env=sanitized_child_env(),
+                creationflags=creationflags,
+            )
             return True, None
         except OSError as e:
             if getattr(e, "winerror", None) == 740:
@@ -318,6 +324,7 @@ class VpnManagerMixin:
                     subprocess.Popen(
                         [ag_exe],
                         cwd=str(Path(ag_exe).parent),
+                        env=sanitized_child_env(),
                         creationflags=getattr(subprocess, "DETACHED_PROCESS", 0),
                     )
                     restarted = True

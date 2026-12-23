@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from core.runtime_config import get_env
+from core.runtime_config import get_env, sanitized_child_env
 from desktop.constants import BASE_DIR
 
 LOG = logging.getLogger("pc-control-agent")
@@ -34,6 +34,7 @@ class SensorHelper:
             self.process = subprocess.Popen(
                 [str(self.executable)],
                 cwd=str(self.executable.parent),
+                env=sanitized_child_env(),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,

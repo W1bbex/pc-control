@@ -11,7 +11,7 @@ from typing import Any
 
 import psutil
 
-from core.runtime_config import get_env
+from core.runtime_config import get_env, sanitized_child_env
 
 LOG = logging.getLogger("pc-control-agent")
 _launch_lock = threading.Lock()
@@ -76,6 +76,7 @@ def diagnose_codex_launch(
         process = subprocess.Popen(
             commands[variant],
             cwd=(os.path.dirname(alias) or None) if variant == "1" else None,
+            env=sanitized_child_env(),
             creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
         )
         return _wait_codex_window(variant, process, has_visible_window, timeout, cancel_event)
