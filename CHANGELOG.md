@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.1] - 2026-12-24
+
+### Added
+- Added optional TLS configuration (`MQTT_USE_TLS`, `MQTT_CA_CERTS`, auto-TLS on port `8883`) in `vds_bot/config.py` and `vds_bot/mqtt_gateway.py`.
+- Added strict `mypy` checks with `types-psutil` and narrow Win32 overrides across both Windows and Linux VDS targets.
+
+### Fixed
+- Hardened child process env sanitization (`TELEGRAM_USER_ID`, `codex_launch`, `vpn_manager`, `sensors`), callback authentication (`bot.py`), business payload guards (`bot_lifecycle.py`), gesture log redaction (`unlock_pat_add:`), screenshot ID correlation, and backup tar/SSH quoting plus ACL Owner SID checks.
+- Fixed Antigravity reliability: inline `authStateWithContextSentinelKey` JSON validation rejecting `NaN`/`Infinity`, non-finite quota/expiry guards, locked CAS updates for `native_tokens.json`, `switch_all` rollback on failure, DB token preservation, `home` scoping in `BackgroundQuotaWorker`, and full quota cache persistence after warmup.
+- Fixed VDS runtime stability: thread-local MQTT publish outcomes, `disconnect()` before `loop_stop()`, `boot_id` propagation and pure `evaluate_pc_state()`, `OperationToken` ownership guards in `workspace_runner` and `power_flow`, scheduled shutdown timestamp recovery on rejected publishes, `AUTO_LED_SEND_LOCK` serialization for manual LED calls, safe raw-text truncation before HTML escaping in Antigravity cards, `CardLease` capture for slash-command cards, poller `Retry-After`/JSON validation, bounded client retries, and bounded `TelegramDelivery` slot waits.
+- Fixed `desktop/launcher` cancel identity pops, `launch_plan` warning preservation, `window_utils` `EnumWindows` signature locking, `premium_checker` atomic writes, `agent_common` rollback of busy command IDs, `deploy_vds` release marker ordering and binary `pull_remote()`, restart script UAC quoting and Program Files matching, ESP8266 `network_diagnostics.h` line drain, and comment-aware brace parsing in `check_esp_timeouts.py`.
+
 ## [2.2.0] - 2026-12-21
 
 ### Added
