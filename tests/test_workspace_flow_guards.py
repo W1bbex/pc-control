@@ -501,3 +501,42 @@ def test_operation_token_generation_pinning_and_stale_runner_isolation(tmp_path,
 
     assert flow.reset_flow(expected_token=tok2) is True
     assert flow.stage == PowerFlowStage.IDLE
+
+
+def test_workspace_runner_skips_stale_token_and_resets_duplicate_rejected_start():
+    from unittest.mock import patch
+
+    from vds_bot.workspace_runner import WorkspaceRunner
+
+    ui = MagicMock()
+    mqtt = MagicMock(desktop_status="online", system_status="online", system_session="unlocked")
+    with patch.object(PowerFlowManager, "load_state"), patch.object(PowerFlowManager, "save_state"):
+        flow = PowerFlowManager(ui, mqtt)
+        app = SimpleNamespace(
+            ui=ui,
+            mqtt=mqtt,
+            power_flow=flow,
+            workspace_cancel_event=threading.Event(),
+            workspace_executed_event=threading.Event(),
+            minimize_ack_event=threading.Event(),
+            current_workspace_steps=[],
+            app_statuses={},
+            active_workspace_cmd_id="active-cmd",
+            pending_minimize_cmd_id="active-min",
+            chosen_vpn="incy",
+        )
+        runner = WorkspaceRunner(app)
+        ws2 = flow.start_direct_setup(123, prefix="ws")
+        tok2 = flow.current_operation_token()
+        assert ws2 is not None and tok2 is not None
+
+        # Stale runner for ws-old must abort without clearing active flow's cmd IDs
+        runner.run_workspace_setup_steps(123, card_message_id=10, workspace_id="ws-old", vpn="incy")
+        assert app.active_workspace_cmd_id == "active-cmd"
+        assert app.pending_minimize_cmd_id == "active-min"
+        assert flow.current_operation_token() == tok2
+
+        # Duplicate async start while running resets the newly issued workspace token
+        runner._workspace_running = True
+        assert runner.start_async_workspace_setup(123, workspace_id=ws2, vpn="incy") is False
+        assert flow.stage == PowerFlowStage.IDLE

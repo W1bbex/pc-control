@@ -451,18 +451,26 @@ class PowerFlowManager:
 
     def handle_unlock_cancel(self, chat_id: int) -> None:
         with self._lock:
+            op_token = self._current_token_locked()
             mid = self.message_id
         text, markup = get_unlock_cancelled_card(self.ui.templates.back_button)
         self.ui.send_message(chat_id, text, reply_markup=markup, message_id=mid)
-        self.reset_flow()
+        if op_token is not None:
+            self.reset_flow(expected_token=op_token)
+        else:
+            self.reset_flow()
 
     def handle_workspace_decision(self, choice: str, chat_id: int, runner_func: Any, message_id: int | None = None) -> None:
         if choice == "flow_workspace_no":
             with self._lock:
+                op_token = self._current_token_locked()
                 mid = self.message_id or message_id
             text, markup = get_workspace_skipped_card(self.ui.templates.back_button)
             self.ui.send_message(chat_id, text, reply_markup=markup, message_id=mid)
-            self.reset_flow()
+            if op_token is not None:
+                self.reset_flow(expected_token=op_token)
+            else:
+                self.reset_flow()
             return
 
         if choice == "flow_workspace_yes":

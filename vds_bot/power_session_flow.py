@@ -191,7 +191,9 @@ def _step_system_session_locked(
     return None, None, False, False
 
 
-def _dispatch_session_action(flow: Any, action: str, chat_id: int, mid: int | None, session: str) -> None:
+def _dispatch_session_action(
+    flow: Any, action: str, chat_id: int, mid: int | None, session: str, *, expected_token: Any = None,
+) -> None:
     if action == "unlock_success":
         flow.on_unlock_success(chat_id)
         return
@@ -212,7 +214,10 @@ def _dispatch_session_action(flow: Any, action: str, chat_id: int, mid: int | No
     if action == "reboot_done":
         text, markup = get_reboot_done_card(session, flow.ui.templates.back_button)
         flow.ui.send_message(chat_id, text, reply_markup=markup, message_id=mid)
-        flow.reset_flow()
+        if expected_token is not None:
+            flow.reset_flow(expected_token=expected_token)
+        else:
+            flow.reset_flow()
 
 
 def on_system_session_update(flow: Any, session: str, chat_id: int) -> None:
@@ -230,6 +235,7 @@ def on_system_session_update(flow: Any, session: str, chat_id: int) -> None:
             flow.pending_unlock_command_id,
             flow.unlock_attempts,
         )
+        session_token = flow._current_token_locked()
         action, mid, save_needed, update_power_card = _step_system_session_locked(flow, sys_status, session, now)
 
     if update_power_card:
@@ -237,7 +243,7 @@ def on_system_session_update(flow: Any, session: str, chat_id: int) -> None:
     if save_needed:
         flow.save_state()
     if action and action != "return":
-        _dispatch_session_action(flow, action, chat_id, mid, session)
+        _dispatch_session_action(flow, action, chat_id, mid, session, expected_token=session_token)
 
 
 def check_timeout(flow: Any, now: float | None = None) -> bool:

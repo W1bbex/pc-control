@@ -169,10 +169,16 @@ def handle_unlock_ack_result(
 
 def handle_unlock_decision(flow: Any, choice: str, chat_id: int, now: float, message_id: int | None = None) -> None:
     if choice == "flow_unlock_no":
-        mid, stage = flow.snapshot_skip_unlock(message_id)
+        with flow._lock:
+            op_token = flow._current_token_locked()
+            mid = flow.message_id or message_id
+            stage = flow.stage
         text, markup = get_unlock_skipped_card(stage == PowerFlowStage.POWERING_ON, flow.ui.templates.back_button)
         flow.ui.send_message(chat_id, text, reply_markup=markup, message_id=mid)
-        flow.reset_flow()
+        if op_token is not None:
+            flow.reset_flow(expected_token=op_token)
+        else:
+            flow.reset_flow()
         return
 
     if choice not in {"flow_unlock_yes", "flow_unlock_and_workspace", "flow_unlock_and_game", "flow_unlock_retry"}:

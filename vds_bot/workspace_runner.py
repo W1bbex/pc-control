@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-"""
-Workspace and Game Launch Automation Runner for PC Control Bot.
-Handles launching applications, VPN connectivity verification, and progress reporting.
-"""
+"""Workspace and Game Launch Automation Runner for PC Control Bot."""
 
 from __future__ import annotations
 
@@ -115,33 +112,34 @@ class WorkspaceRunner:
         target_user = getattr(app, "workspace_card_chat_id", None) or getattr(app, "allowed_user_id", None)
         app.ui.send_message(target_user, text, reply_markup=markup, message_id=msg_id)
 
-    def _start_async_runner(self, runner_fn: Any, thread_name: str, log_label: str) -> None:
+    def _start_async_runner(self, runner_fn: Any, thread_name: str, log_label: str, *, ws_id: str | None = None) -> bool:
         with self._workspace_start_lock:
             if self._workspace_running:
                 LOG.warning("%s runner is already active, ignoring duplicate start request", log_label)
-                return
+                if ws_id is not None:
+                    self._reset_flow_for_workspace(ws_id)
+                return False
             self._workspace_running = True
+            self._crash_reset_done = False
 
         def _runner() -> None:
             try:
                 runner_fn()
             except Exception:
                 LOG.exception("%s runner crashed unexpectedly", log_label)
-                try:
-                    self._reset_flow_for_workspace(op_token=self._active_token)
-                except Exception as exc:
-                    LOG.debug("Failed resetting flow after runner crash: %s", exc)
+                if not getattr(self, "_crash_reset_done", False):
+                    try:
+                        self._reset_flow_for_workspace(ws_id, op_token=self._active_token)
+                    except Exception as exc:
+                        LOG.debug("Failed resetting flow after runner crash: %s", exc)
             finally:
                 with self._workspace_start_lock:
                     self._workspace_running = False
 
-        threading.Thread(
-            target=_runner,
-            name=thread_name,
-            daemon=True,
-        ).start()
+        threading.Thread(target=_runner, name=thread_name, daemon=True).start()
+        return True
 
-    def start_async_workspace_setup(self, chat_id: int, card_message_id: int | None = None, workspace_id: str | None = None, vpn: str | None = None) -> None:
+    def start_async_workspace_setup(self, chat_id: int, card_message_id: int | None = None, workspace_id: str | None = None, vpn: str | None = None) -> bool:
         selected_vpn = vpn or getattr(self.app, "chosen_vpn", None) or "incy"
 
         def _invoke() -> None:
@@ -151,7 +149,7 @@ class WorkspaceRunner:
             else:
                 self.run_workspace_setup_steps(chat_id, card_message_id, workspace_id)
 
-        self._start_async_runner(_invoke, "workspace-runner-thread", "Workspace setup")
+        return self._start_async_runner(_invoke, "workspace-runner-thread", "Workspace setup", ws_id=workspace_id)
 
     def _wait_desktop_online(self, *, op_token: OperationToken | None = None) -> str:
         app = self.app
@@ -418,6 +416,13 @@ class WorkspaceRunner:
     def _run_setup_flow(self, chat_id: int, *, active_vpn: str, steps: Any, title: str, launch_app_name: str, ws_id: str, retry_label: str, retry_callback: str, vpn_fail_note: str, cancelled_header: str, exec_fail_header: str, incomplete_header: str, success_body: str, minimize_windows: bool = False, include_esc: bool = False, card_message_id: int | None = None) -> None:
         app = self.app
         op_token = self._bind_operation_token(ws_id)
+        if op_token is None:
+            pf = getattr(app, "power_flow", None)
+            getter = getattr(pf, "current_operation_token", None)
+            cur_token = getter() if callable(getter) else None
+            if isinstance(cur_token, OperationToken) and cur_token.workspace_id != ws_id:
+                LOG.info("Skipping stale workspace runner %s (active token belongs to %s)", ws_id, cur_token.workspace_id)
+                return
         if op_token is not None and self._is_operation_cancelled(op_token):
             self._reset_flow_for_workspace(ws_id, op_token=op_token)
             return
@@ -439,6 +444,10 @@ class WorkspaceRunner:
         }
         try:
             self._execute_setup_steps(chat_id, msg_id, render_checklist, cfg, op_token)
+        except Exception:
+            self._crash_reset_done = True
+            self._reset_flow_for_workspace(ws_id, op_token=op_token)
+            raise
         finally:
             if op_token is None or self._active_token == op_token:
                 app.active_workspace_cmd_id = None
@@ -465,11 +474,11 @@ class WorkspaceRunner:
             minimize_windows=True, include_esc=False, card_message_id=card_message_id,
         )
 
-    def start_async_game_setup(self, chat_id: int, card_message_id: int | None = None, game: str = "gta5", vpn: str | None = None, workspace_id: str | None = None) -> None:
+    def start_async_game_setup(self, chat_id: int, card_message_id: int | None = None, game: str = "gta5", vpn: str | None = None, workspace_id: str | None = None) -> bool:
         selected_vpn = vpn or getattr(self.app, "chosen_vpn", None) or "incy"
-        self._start_async_runner(
+        return self._start_async_runner(
             lambda: self.run_game_setup_steps(chat_id, card_message_id, game=game, vpn=selected_vpn, workspace_id=workspace_id),
-            "game-runner-thread", "Game setup",
+            "game-runner-thread", "Game setup", ws_id=workspace_id,
         )
 
     def run_game_setup_steps(self, chat_id: int, card_message_id: int | None = None, game: str = "gta5", vpn: str | None = None, workspace_id: str | None = None) -> None:
